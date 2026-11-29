@@ -235,12 +235,14 @@ fun FavoritesScreen(
                 }
             }
 
+            val adaptiveMetrics = LocalAdaptiveMetrics.current
             LazyColumn(
                 state = listState,
                 modifier = Modifier
                     .fillMaxSize()
-                    .padding(horizontal = 16.dp),
-                contentPadding = PaddingValues(top = 8.dp, bottom = 120.dp),
+                    .widthIn(max = adaptiveMetrics.listContentMaxWidth)
+                    .padding(horizontal = adaptiveMetrics.horizontalPadding),
+                contentPadding = PaddingValues(top = 8.dp, bottom = adaptiveMetrics.bottomBarClearance),
                 verticalArrangement = Arrangement.spacedBy(14.dp)
             ) {
             // 1. Hero Header Banner

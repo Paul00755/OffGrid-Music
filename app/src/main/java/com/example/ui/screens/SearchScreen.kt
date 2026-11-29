@@ -209,6 +209,8 @@ fun SearchScreen(
     val matchingFolders = searchComputed.folders
     val matchingPlaylists = searchComputed.playlists
 
+    val adaptiveMetrics = LocalAdaptiveMetrics.current
+
     Box(
         modifier = modifier
             .fillMaxSize()
@@ -218,7 +220,8 @@ fun SearchScreen(
         Column(
             modifier = Modifier
                 .fillMaxSize()
-                .padding(horizontal = 16.dp)
+                .widthIn(max = adaptiveMetrics.listContentMaxWidth)
+                .padding(horizontal = adaptiveMetrics.horizontalPadding)
         ) {
         Spacer(modifier = Modifier.height(16.dp))
 

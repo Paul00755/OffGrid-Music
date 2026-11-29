@@ -418,6 +418,7 @@ fun LibraryScreen(
         }
     }
 
+    val adaptiveMetrics = LocalAdaptiveMetrics.current
     Box(
         modifier = modifier
             .fillMaxSize()
@@ -426,13 +427,13 @@ fun LibraryScreen(
     ) {
         Column(
             modifier = Modifier
-                .widthIn(max = 840.dp)
+                .widthIn(max = adaptiveMetrics.listContentMaxWidth)
                 .fillMaxSize()
         ) {
             Column(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .padding(horizontal = 16.dp)
+                    .padding(horizontal = adaptiveMetrics.horizontalPadding)
             ) {
                 Spacer(modifier = Modifier.height(16.dp))
 

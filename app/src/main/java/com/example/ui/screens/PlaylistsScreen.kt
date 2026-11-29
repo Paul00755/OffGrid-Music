@@ -786,17 +786,19 @@ fun PlaylistsScreen(
                 }
             }
 
+            val adaptiveMetrics = LocalAdaptiveMetrics.current
             Box(
                 modifier = modifier.fillMaxSize(),
                 contentAlignment = Alignment.TopCenter
             ) {
                 if (playlists.isEmpty()) {
                     LazyColumn(
-                        contentPadding = PaddingValues(top = 14.dp, bottom = 120.dp),
+                        contentPadding = PaddingValues(top = 14.dp, bottom = adaptiveMetrics.bottomBarClearance),
                         verticalArrangement = Arrangement.spacedBy(12.dp),
                         modifier = Modifier
                             .fillMaxSize()
-                            .padding(horizontal = 16.dp)
+                            .widthIn(max = adaptiveMetrics.listContentMaxWidth)
+                            .padding(horizontal = adaptiveMetrics.horizontalPadding)
                     ) {
                         item(key = "bento_scrollable_header", contentType = "header") {
                             bentoHeaderContent()
@@ -843,17 +845,19 @@ fun PlaylistsScreen(
                         onReorderPlaylists = onReorderPlaylists
                     )
                     Box(
-                        modifier = Modifier.fillMaxSize()
+                        modifier = Modifier.fillMaxSize(),
+                        contentAlignment = Alignment.TopCenter
                     ) {
                         LazyVerticalGrid(
                             state = gridState,
-                            columns = GridCells.Fixed(2),
-                            contentPadding = PaddingValues(top = 14.dp, bottom = 120.dp),
+                            columns = GridCells.Fixed(adaptiveMetrics.gridColumns),
+                            contentPadding = PaddingValues(top = 14.dp, bottom = adaptiveMetrics.bottomBarClearance),
                             horizontalArrangement = Arrangement.spacedBy(12.dp),
                             verticalArrangement = Arrangement.spacedBy(12.dp),
                             modifier = Modifier
                                 .fillMaxSize()
-                                .padding(horizontal = 16.dp)
+                                .widthIn(max = adaptiveMetrics.listContentMaxWidth)
+                                .padding(horizontal = adaptiveMetrics.horizontalPadding)
                         ) {
                             item(
                                 key = "bento_scrollable_header",
@@ -897,15 +901,17 @@ fun PlaylistsScreen(
                         onReorderPlaylists = onReorderPlaylists
                     )
                     Box(
-                        modifier = Modifier.fillMaxSize()
+                        modifier = Modifier.fillMaxSize(),
+                        contentAlignment = Alignment.TopCenter
                     ) {
                         LazyColumn(
                             state = listState,
-                            contentPadding = PaddingValues(top = 14.dp, bottom = 120.dp),
+                            contentPadding = PaddingValues(top = 14.dp, bottom = adaptiveMetrics.bottomBarClearance),
                             verticalArrangement = Arrangement.spacedBy(12.dp),
                             modifier = Modifier
                                 .fillMaxSize()
-                                .padding(horizontal = 16.dp)
+                                .widthIn(max = adaptiveMetrics.listContentMaxWidth)
+                                .padding(horizontal = adaptiveMetrics.horizontalPadding)
                         ) {
                             item(key = "bento_scrollable_header", contentType = "header") {
                                 bentoHeaderContent()

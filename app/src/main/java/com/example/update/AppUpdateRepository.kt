@@ -225,14 +225,14 @@ class AppUpdateRepository(
 
     /**
      * Fetches and returns update notes for the currently installed version plus the last
-     * [maxCount - 1] previous versions (default: 3 versions total — current + 2 previous),
+     * [maxCount - 1] previous versions (default: 6 versions total — current + 5 previous),
      * using GitHub releases with local caching and bundled fallback when offline.
      */
     suspend fun getRecentUpdateNotes(
-        maxCount: Int = 3,
+        maxCount: Int = 6,
         forceRefresh: Boolean = false
     ): List<ReleaseInfo> = withContext(Dispatchers.IO) {
-        val targetCount = maxCount.coerceIn(1, 5)
+        val targetCount = maxCount.coerceIn(1, 10)
         val currentInstalled = installedVersion
         var parsedReleases = runCatching {
             ReleaseInfo.parseReleaseListJson(preferences.cachedRecentReleasesJson.first())
@@ -257,7 +257,7 @@ class AppUpdateRepository(
                             val list = ReleaseInfo.parseReleaseListJson(raw)
                             if (list.isNotEmpty()) {
                                 preferences.setCachedRecentReleasesJson(
-                                    ReleaseInfo.serializeReleaseListJson(list.take(10))
+                                    ReleaseInfo.serializeReleaseListJson(list.take(15))
                                 )
                             }
                             list
@@ -442,7 +442,7 @@ class AppUpdateRepository(
         const val GITHUB_RELEASES_URL = "https://github.com/Paul00755/OffGrid-Music/releases"
         const val LATEST_APK_DOWNLOAD_URL = "https://github.com/Paul00755/OffGrid-Music/releases/latest/download/OffGrid-Music.apk"
         const val GITHUB_LATEST_RELEASE_URL = "https://api.github.com/repos/Paul00755/OffGrid-Music/releases/latest"
-        const val GITHUB_RELEASES_API_URL = "https://api.github.com/repos/Paul00755/OffGrid-Music/releases?per_page=10"
+        const val GITHUB_RELEASES_API_URL = "https://api.github.com/repos/Paul00755/OffGrid-Music/releases?per_page=15"
         const val UPDATE_TOPIC = "offgrid_updates"
         const val COOLDOWN_MS = 4 * 3600 * 1000L // 4 hours
 
@@ -475,9 +475,9 @@ class AppUpdateRepository(
         internal fun selectRecentUpdateNotes(
             releases: List<ReleaseInfo>,
             installedVersion: AppVersion,
-            maxCount: Int = 3
+            maxCount: Int = 6
         ): List<ReleaseInfo> {
-            val limit = maxCount.coerceIn(1, 5)
+            val limit = maxCount.coerceIn(1, 10)
             val dedupedBySemver = LinkedHashMap<String, ReleaseInfo>()
 
             val eligible = releases
@@ -511,14 +511,15 @@ class AppUpdateRepository(
                     if (targetPatch >= 0) {
                         AppVersion.parse("${installedVersion.major}.${installedVersion.minor}.$targetPatch")
                             .takeIf { it.isValid }
+                            ?.let { it to offset }
                     } else null
                 }
 
                 // Prefer real GitHub notes when present; only synthesize fallback for missing slots
-                for (ver in expectedVersions) {
+                for ((ver, offset) in expectedVersions) {
                     val key = "${ver.major}.${ver.minor}.${ver.patch}"
                     if (!dedupedBySemver.containsKey(key) && dedupedBySemver.size < limit) {
-                        dedupedBySemver[key] = buildBundledFallbackRelease(ver, ver == expectedVersions.first())
+                        dedupedBySemver[key] = buildBundledFallbackRelease(ver, offset)
                     }
                 }
             }
@@ -534,22 +535,30 @@ class AppUpdateRepository(
                 .take(limit)
         }
 
-        private fun buildBundledFallbackRelease(version: AppVersion, isCurrent: Boolean): ReleaseInfo {
+        private fun buildBundledFallbackRelease(version: AppVersion, offsetFromCurrent: Int): ReleaseInfo {
             val label = "v${version.major}.${version.minor}.${version.patch}"
-            val body = if (isCurrent) {
-                """
+            val body = when (offsetFromCurrent) {
+                0 -> """
+                ### Highlights
+                - Polished Light Mode Hero Spotlight card, richer Dark & AMOLED Double Tone Gradients, and smoother Crossfade audio transitions
+                - Upgraded Onboarding experience with Neon Studio set as the default Now Playing screen across all themes
+                - Improved responsive layout scaling across small phones, foldables, and tablets
+                - Expanded Update Notes in Settings to display the current release plus the last 5 previous versions
+
+                ### Fixes
+                - Eliminated Crossfade audio transition stutters and added quick toggle guidance in Audio settings
+                """.trimIndent()
+                1 -> """
                 ### Highlights
                 - Refined OffGrid Jam synchronization to stay locked without audio pauses, speed jitter, or echo
                 - Upgraded cross-device Jam song matching using audio fingerprints, phonetic titles, filenames, and album duration matching
                 - Added automatic 2-day cloud cleanup for expired Jam sessions and invitations
-                - Added Update Notes in Settings to review highlights for the current version and recent releases
+                - Added Update Notes in Settings to review release highlights
 
                 ### Fixes
                 - Fixed playback speed processor crashes and stale media URI file-not-found recovery
-                - Improved casting notification artwork quality and Neon Studio dual-tone artwork theming
                 """.trimIndent()
-            } else {
-                """
+                2 -> """
                 ### Highlights
                 - Compact Sleep Timer redesign with interactive clock dial and dedicated track queue selector
                 - Added Double Tone Gradient Look toggle under UI Gradient Effect settings
@@ -557,6 +566,27 @@ class AppUpdateRepository(
 
                 ### Improvements
                 - Sharper casting notification artwork, smoother Home sidebar navigation, and refined artwork color extraction
+                """.trimIndent()
+                3 -> """
+                ### Highlights
+                - Faster TV & Cast connection handshake with live Playing in TV indicators across all Now Playing styles
+                - Added breaking-heart undo favorite animation across the app and widgets
+                - Fixed Play All ordering when Shuffle mode is enabled and monochrome artwork color extraction
+
+                ### Improvements
+                - Higher-resolution Suggestions feed artwork and crisp monochrome notification icons
+                """.trimIndent()
+                4 -> """
+                ### Highlights
+                - Introduced OffGrid Jam multi-device listening rooms with QR invites and shared song queues
+                - Added real-time synced launcher widgets and improved Home Screen layout customization
+                - Enhanced Smart Playlists and M3U import/export reliability
+                """.trimIndent()
+                else -> """
+                ### Highlights
+                - Upgraded Neon Studio, Minimalist Glass, Vinyl Turntable, and Modern Bento Now Playing stages
+                - Added Sonic Studio DSP controls, synced lyrics customization, and cloud preferences backup
+                - Improved offline library scanning speed and artwork caching performance
                 """.trimIndent()
             }
             return ReleaseInfo(

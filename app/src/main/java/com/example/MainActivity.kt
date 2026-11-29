@@ -184,6 +184,7 @@ class MainActivity : ComponentActivity() {
                     useDarkColors = useDarkColors,
                     isDynamicArtworkEnabled = isDynamicArtworkTheme
                 ) {
+                    com.example.ui.theme.ProvideAdaptiveLayoutMetrics {
                     val showSplash by viewModel.showSplash.collectAsStateWithLifecycle()
                     val isOnboardingCompleted by viewModel.isOnboardingCompleted.collectAsStateWithLifecycle()
                     val isSystemDark = androidx.compose.foundation.isSystemInDarkTheme()
@@ -1295,6 +1296,7 @@ class MainActivity : ComponentActivity() {
                                 )
                             }
                         }
+                    }
                     }
                 }
             }

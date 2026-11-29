@@ -102,15 +102,16 @@ fun HomeScreenHeroSpotlight(
             .background(com.example.ui.theme.BentoScreenBackground)
     ) {
 
+        val adaptiveMetrics = LocalAdaptiveMetrics.current
         LazyColumn(
             state = listState,
             modifier = Modifier
                 .align(Alignment.TopCenter)
-                .widthIn(max = 840.dp)
+                .widthIn(max = adaptiveMetrics.listContentMaxWidth)
                 .fillMaxSize()
-                .padding(horizontal = 16.dp),
-            contentPadding = PaddingValues(top = 14.dp, bottom = 120.dp),
-            verticalArrangement = Arrangement.spacedBy(18.dp)
+                .padding(horizontal = adaptiveMetrics.horizontalPadding),
+            contentPadding = PaddingValues(top = 14.dp, bottom = adaptiveMetrics.bottomBarClearance),
+            verticalArrangement = Arrangement.spacedBy(adaptiveMetrics.sectionSpacing + 2.dp)
         ) {
             // 1. Floating Pastel Editorial Header
             item(key = "hero_spotlight_header", contentType = "header") {

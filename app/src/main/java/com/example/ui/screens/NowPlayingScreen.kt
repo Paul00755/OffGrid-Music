@@ -220,8 +220,8 @@ fun NowPlayingScreen(
     var showSonicStudioSheet by remember { mutableStateOf(false) }
     var userIsScrollingLyrics by rememberSaveable { mutableStateOf(false) }
 
-    val configuration = LocalConfiguration.current
-    val isLandscape = configuration.orientation == Configuration.ORIENTATION_LANDSCAPE
+    val adaptiveMetrics = LocalAdaptiveMetrics.current
+    val isLandscape = adaptiveMetrics.isLandscape
 
     // Keep screen awake when lyrics are displayed on screen (in portrait overlay or landscape split view)
     val lyricsVisibleOnScreen = showLyricsView || isLandscape
@@ -1694,10 +1694,10 @@ fun NowPlayingScreen(
                         // Subtle Frosted Top Collapse Button Over Full-Bleed Artwork (legible on light & dark covers)
                         Row(
                             modifier = Modifier
-                                .widthIn(max = 560.dp)
+                                .widthIn(max = adaptiveMetrics.playerContentMaxWidth)
                                 .fillMaxWidth()
                                 .statusBarsPadding()
-                                .padding(horizontal = 18.dp, vertical = 10.dp)
+                                .padding(horizontal = if (adaptiveMetrics.isCompactNarrow) 12.dp else 18.dp, vertical = if (adaptiveMetrics.isShortScreen) 6.dp else 10.dp)
                                 .align(Alignment.TopCenter),
                             horizontalArrangement = Arrangement.SpaceBetween,
                             verticalAlignment = Alignment.CenterVertically
@@ -1812,17 +1812,20 @@ fun NowPlayingScreen(
                         }
 
                         // 2. Lower Seamless Controls Overlay harmonized with the atmospheric velvet stage
-                        val isDenseClassicOverlay = showVolumeBar && (showAdvancedSongInfo || showSeekButtons)
+                        val isDenseClassicOverlay = (showVolumeBar && (showAdvancedSongInfo || showSeekButtons)) || adaptiveMetrics.isShortScreen
                         Column(
                             modifier = Modifier
-                                .widthIn(max = 560.dp)
+                                .widthIn(max = adaptiveMetrics.playerContentMaxWidth)
                                 .fillMaxWidth()
                                 .align(Alignment.BottomCenter)
                                 .navigationBarsPadding()
-                                .padding(horizontal = 24.dp, vertical = if (isDenseClassicOverlay) 10.dp else 14.dp),
+                                .padding(
+                                    horizontal = if (adaptiveMetrics.isCompactNarrow) 16.dp else 24.dp,
+                                    vertical = if (isDenseClassicOverlay) 8.dp else 14.dp
+                                ),
                             verticalArrangement = Arrangement.spacedBy(
                                 when {
-                                    isDenseClassicOverlay -> 8.dp
+                                    isDenseClassicOverlay -> 7.dp
                                     showVolumeBar -> 10.dp
                                     else -> 14.dp
                                 }

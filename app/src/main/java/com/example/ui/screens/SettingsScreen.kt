@@ -1749,6 +1749,7 @@ fun SettingsScreen(
     val searchTokens = remember(searchQuery) { tokenizeSettingsQuery(searchQuery) }
     val isHubSpacing = selectedSection == SettingsSection.ALL && searchTokens.isEmpty()
 
+    val adaptiveMetrics = LocalAdaptiveMetrics.current
     Box(
         modifier = modifier.fillMaxSize(),
         contentAlignment = Alignment.TopCenter
@@ -1758,10 +1759,10 @@ fun SettingsScreen(
             modifier = Modifier
                 .fillMaxHeight()
                 .fillMaxWidth()
-                .widthIn(max = 720.dp)
-                .padding(horizontal = 16.dp)
+                .widthIn(max = adaptiveMetrics.formContentMaxWidth)
+                .padding(horizontal = adaptiveMetrics.horizontalPadding)
                 .testTag("settings_lazy_column"),
-            contentPadding = PaddingValues(top = 10.dp, bottom = 120.dp),
+            contentPadding = PaddingValues(top = 10.dp, bottom = adaptiveMetrics.bottomBarClearance),
             verticalArrangement = Arrangement.spacedBy(if (isHubSpacing) 4.dp else 14.dp)
         ) {
             val isSearching = searchTokens.isNotEmpty()
@@ -2508,7 +2509,7 @@ fun SettingsScreen(
                                     if (!isSearching || matchAudioCrossfade || broadAudioMatch) {
                                         SettingsSliderRow(
                                             title = "Crossfade Audio Duration",
-                                            subtitle = "Smoothly blend tracks into one another during playback transitions",
+                                            subtitle = "Smoothly blend tracks into one another during playback transitions. If you face any audio issues, please turn it off.",
                                             value = crossfadeDurationSec.toFloat(),
                                             onValueChange = { onSetCrossfadeDurationSec(it.toInt()) },
                                             valueRange = 0f..12f,
@@ -5925,7 +5926,7 @@ fun SettingsScreen(
                                                 try {
                                                     val repo = com.example.update.AppUpdateRepository.getInstance(context)
                                                     recentUpdateNotes = repo.getRecentUpdateNotes(
-                                                        maxCount = 3,
+                                                        maxCount = 6,
                                                         forceRefresh = updateNotesRefreshTick > 0
                                                     )
                                                 } catch (e: Exception) {

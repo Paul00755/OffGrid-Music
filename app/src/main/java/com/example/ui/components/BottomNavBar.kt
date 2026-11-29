@@ -64,6 +64,10 @@ fun FloatingPillNavBar(
     modifier: Modifier = Modifier
 ) {
     val context = androidx.compose.ui.platform.LocalContext.current
+    val metrics = LocalAdaptiveMetrics.current
+    val outerHorizontalPad = if (metrics.isCompactNarrow) 8.dp else 14.dp
+    val pillInnerPad = if (metrics.isCompactNarrow) 4.dp else 8.dp
+    val itemHorizontalPad = if (metrics.isCompactNarrow) 8.dp else 12.dp
     val bottomTabs = androidx.compose.runtime.remember(tabs, isSignedIn) {
         val valid = tabs.filter { it in DEFAULT_BOTTOM_NAV_TABS }.distinct().toMutableList()
         for (req in DEFAULT_BOTTOM_NAV_TABS) {
@@ -73,52 +77,60 @@ fun FloatingPillNavBar(
     }
 
     Box(
-        modifier = modifier
-            .fillMaxWidth()
-            .padding(horizontal = 14.dp, vertical = 6.dp)
-            .height(58.dp)
-            .clip(CircleShape)
-            .background(BentoCardSurface.copy(alpha = 0.95f))
-            .border(BorderStroke(1.dp, BentoBorder), CircleShape)
-            .padding(horizontal = 8.dp),
+        modifier = modifier.fillMaxWidth(),
         contentAlignment = Alignment.Center
     ) {
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.SpaceEvenly,
-            verticalAlignment = Alignment.CenterVertically
+        Box(
+            modifier = Modifier
+                .fillMaxWidth()
+                .widthIn(max = 600.dp)
+                .padding(horizontal = outerHorizontalPad, vertical = 6.dp)
+                .height(if (metrics.isCompactNarrow) 54.dp else 58.dp)
+                .clip(CircleShape)
+                .background(BentoCardSurface.copy(alpha = 0.95f))
+                .border(BorderStroke(1.dp, BentoBorder), CircleShape)
+                .padding(horizontal = pillInnerPad),
+            contentAlignment = Alignment.Center
         ) {
-            bottomTabs.forEach { tab ->
-                val isSelected = selectedTab == tab
-                Box(
-                    modifier = Modifier
-                        .height(44.dp)
-                        .clip(CircleShape)
-                        .background(if (isSelected) BentoPrimary else Color.Transparent)
-                        .clickable {
-                            com.example.util.HapticUtils.performClickHaptic(context)
-                            onTabSelected(tab)
-                        }
-                        .padding(horizontal = 12.dp),
-                    contentAlignment = Alignment.Center
-                ) {
-                    Row(
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(4.dp)
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceEvenly,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                bottomTabs.forEach { tab ->
+                    val isSelected = selectedTab == tab
+                    Box(
+                        modifier = Modifier
+                            .height(44.dp)
+                            .clip(CircleShape)
+                            .background(if (isSelected) BentoPrimary else Color.Transparent)
+                            .clickable {
+                                com.example.util.HapticUtils.performClickHaptic(context)
+                                onTabSelected(tab)
+                            }
+                            .padding(horizontal = itemHorizontalPad),
+                        contentAlignment = Alignment.Center
                     ) {
-                        Icon(
-                            imageVector = tab.icon,
-                            contentDescription = tab.title,
-                            tint = if (isSelected) BentoOnPrimary else BentoTextSecondary,
-                            modifier = Modifier.size(20.dp)
-                        )
-                        if (isSelected) {
-                            Text(
-                                text = tab.title,
-                                fontSize = 12.sp,
-                                fontWeight = FontWeight.Bold,
-                                color = BentoOnPrimary
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(if (metrics.isCompactNarrow) 3.dp else 4.dp)
+                        ) {
+                            Icon(
+                                imageVector = tab.icon,
+                                contentDescription = tab.title,
+                                tint = if (isSelected) BentoOnPrimary else BentoTextSecondary,
+                                modifier = Modifier.size(if (metrics.isCompactNarrow) 19.dp else 20.dp)
                             )
+                            if (isSelected) {
+                                Text(
+                                    text = tab.title,
+                                    fontSize = if (metrics.isCompactNarrow) 11.sp else 12.sp,
+                                    fontWeight = FontWeight.Bold,
+                                    color = BentoOnPrimary,
+                                    maxLines = 1,
+                                    softWrap = false
+                                )
+                            }
                         }
                     }
                 }

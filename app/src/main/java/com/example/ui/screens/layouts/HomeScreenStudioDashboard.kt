@@ -154,15 +154,16 @@ fun HomeScreenStudioDashboard(
                 )
         )
 
+        val adaptiveMetrics = LocalAdaptiveMetrics.current
         LazyColumn(
             state = listState,
             modifier = Modifier
                 .align(Alignment.TopCenter)
-                .widthIn(max = 840.dp)
+                .widthIn(max = adaptiveMetrics.listContentMaxWidth)
                 .fillMaxSize()
-                .padding(horizontal = 16.dp),
-            contentPadding = PaddingValues(top = 14.dp, bottom = 120.dp),
-            verticalArrangement = Arrangement.spacedBy(16.dp)
+                .padding(horizontal = adaptiveMetrics.horizontalPadding),
+            contentPadding = PaddingValues(top = 14.dp, bottom = adaptiveMetrics.bottomBarClearance),
+            verticalArrangement = Arrangement.spacedBy(adaptiveMetrics.sectionSpacing)
         ) {
             // 1. Subtle, Clean & Elegant Studio Deck Header
             item(key = "studio_deck_header", contentType = "header") {

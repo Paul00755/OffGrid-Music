@@ -243,10 +243,12 @@ fun RecentlyPlayedScreen(
             )
         }
     ) { paddingValues ->
+        val adaptiveMetrics = LocalAdaptiveMetrics.current
         Box(
             modifier = Modifier
                 .fillMaxSize()
-                .padding(paddingValues)
+                .padding(paddingValues),
+            contentAlignment = Alignment.TopCenter
         ) {
             if (recentlyPlayedSongs.isEmpty()) {
                 // Empty State
@@ -299,8 +301,15 @@ fun RecentlyPlayedScreen(
             } else {
                 LazyColumn(
                     state = listState,
-                    contentPadding = PaddingValues(start = 16.dp, end = 24.dp, top = 8.dp, bottom = 120.dp),
-                    modifier = Modifier.fillMaxSize()
+                    contentPadding = PaddingValues(
+                        start = adaptiveMetrics.horizontalPadding,
+                        end = adaptiveMetrics.horizontalPadding + 8.dp,
+                        top = 8.dp,
+                        bottom = adaptiveMetrics.bottomBarClearance
+                    ),
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .widthIn(max = adaptiveMetrics.listContentMaxWidth)
                 ) {
                     // 7-Day Visual Summary Bar Chart Section
                     if (dailyStats.isNotEmpty()) {

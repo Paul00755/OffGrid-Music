@@ -40,6 +40,7 @@ data class GlassThemeConfig(
     val useDarkColors: Boolean = false,
     val isDynamicArtworkEnabled: Boolean = false,
     val isCustomDarkAccent: Boolean = false,
+    val isAmoled: Boolean = false,
     val doubleToneGradientEnabled: Boolean = false,
     val dualGradientTopColor: Color? = null,
     val dualGradientBottomColor: Color? = null
@@ -234,6 +235,91 @@ fun Color.toAdaptiveCompanionHue(
 }
 
 /**
+ * Shapes an artwork or accent color for the Dark / AMOLED Double Tone Gradient backdrop.
+ * Preserves monochrome neutrality for B&W artwork while lifting dark or muted chromatic tones
+ * just enough so both top and bottom hues remain unmistakably rich against Dark or AMOLED surfaces.
+ */
+fun Color.toDarkDoubleToneBloom(
+    isAmoled: Boolean,
+    preserveExactDark: Boolean = false
+): Color {
+    val hsv = FloatArray(3)
+    android.graphics.Color.colorToHSV(this.toArgb(), hsv)
+    if (hsv[1] < 0.05f) {
+        hsv[1] = 0f
+        hsv[2] = if (isAmoled) 0.24f else 0.34f
+        return Color(android.graphics.Color.HSVToColor(hsv))
+    }
+    if (preserveExactDark && hsv[2] < 0.62f) {
+        hsv[1] = hsv[1].coerceIn(0.45f, 0.90f)
+        hsv[2] = if (isAmoled) hsv[2].coerceIn(0.32f, 0.48f) else hsv[2].coerceIn(0.42f, 0.58f)
+        return Color(android.graphics.Color.HSVToColor(hsv))
+    }
+    hsv[1] = if (isAmoled) hsv[1].coerceIn(0.58f, 0.90f) else hsv[1].coerceIn(0.58f, 0.90f)
+    hsv[2] = if (isAmoled) hsv[2].coerceIn(0.44f, 0.58f) else hsv[2].coerceIn(0.48f, 0.66f)
+    return Color(android.graphics.Color.HSVToColor(hsv))
+}
+
+internal data class DarkDoubleToneStops(
+    val topStart: Color,
+    val topMid: Color,
+    val centerAnchor: Color,
+    val bottomMid: Color,
+    val bottomEnd: Color,
+    val topBloomTint: Color,
+    val bottomBloomTint: Color
+)
+
+internal fun computeDarkDoubleToneStops(
+    baseBg: Color,
+    rawTop: Color,
+    rawBottom: Color,
+    isAmoled: Boolean,
+    useRichDark: Boolean,
+    preserveExactDark: Boolean
+): DarkDoubleToneStops {
+    val topBloom = rawTop.toDarkDoubleToneBloom(
+        isAmoled = isAmoled,
+        preserveExactDark = preserveExactDark
+    )
+    val bottomBloom = rawBottom.toDarkDoubleToneBloom(
+        isAmoled = isAmoled,
+        preserveExactDark = false
+    )
+    val bridgeColor = lerp(topBloom, bottomBloom, 0.5f)
+
+    return if (isAmoled) {
+        // AMOLED keeps a true pitch-black center band while framing top & bottom with vivid jewel glows
+        val amoledAnchor = Color(0xFF000000)
+        val topStrength = if (useRichDark) 0.60f else 0.54f
+        val bottomStrength = if (useRichDark) 0.58f else 0.52f
+        DarkDoubleToneStops(
+            topStart = lerp(amoledAnchor, topBloom, topStrength),
+            topMid = lerp(amoledAnchor, topBloom, topStrength * 0.44f),
+            centerAnchor = amoledAnchor,
+            bottomMid = lerp(amoledAnchor, bottomBloom, bottomStrength * 0.46f),
+            bottomEnd = lerp(amoledAnchor, bottomBloom, bottomStrength),
+            topBloomTint = topBloom,
+            bottomBloomTint = bottomBloom
+        )
+    } else {
+        // Dark mode delivers an unmistakable Neon-Studio dual-tone sweep while keeping dark theme depth
+        val topStrength = if (useRichDark) 0.72f else 0.66f
+        val midStrength = if (useRichDark) 0.20f else 0.16f
+        val bottomStrength = if (useRichDark) 0.70f else 0.64f
+        DarkDoubleToneStops(
+            topStart = lerp(baseBg, topBloom, topStrength),
+            topMid = lerp(baseBg, topBloom, topStrength * 0.62f),
+            centerAnchor = lerp(baseBg, bridgeColor, midStrength),
+            bottomMid = lerp(baseBg, bottomBloom, bottomStrength * 0.64f),
+            bottomEnd = lerp(baseBg, bottomBloom, bottomStrength),
+            topBloomTint = topBloom,
+            bottomBloomTint = bottomBloom
+        )
+    }
+}
+
+/**
  * Full-screen production-grade ambient Gradient backdrop.
  * Honors "Use dark colors" (deep rich dark tones) vs Palette Lite (soft pastel tones),
  * while respecting Dark, AMOLED, and Light modes with zero overdraw when effects are off.
@@ -249,6 +335,7 @@ fun GlassGradientBackdrop(
     val primaryTint = tintOverride ?: glassConfig.tintColor
     val secondaryTint = secondaryOverride ?: glassConfig.secondaryTintColor
     val isDark = glassConfig.isDark
+    val isAmoled = glassConfig.isAmoled
     val gradientActive = glassConfig.gradientEnabled
     val glassActive = glassConfig.glassEnabled
     val doubleToneActive = gradientActive && glassConfig.doubleToneGradientEnabled
@@ -268,36 +355,54 @@ fun GlassGradientBackdrop(
     if (doubleToneActive) {
         val rawTop = tintOverride ?: glassConfig.dualGradientTopColor ?: primaryTint
         val rawBottom = secondaryOverride ?: glassConfig.dualGradientBottomColor ?: secondaryTint
-        val doubleToneBrush = remember(
+        val doubleToneLayers = remember(
             baseBg,
             rawTop,
             rawBottom,
             isDark,
+            isAmoled,
             useRichDark,
             preserveExactDark
         ) {
             if (isDark) {
-                val topTone = if (useRichDark) {
-                    rawTop.toRichDarkAccent(preserveExactIfAlreadyDark = preserveExactDark)
-                } else {
-                    rawTop
-                }
-                val bottomTone = if (useRichDark) {
-                    rawBottom.toRichDarkAccent(preserveExactIfAlreadyDark = false)
-                } else {
-                    rawBottom
-                }
-                val topBlend = if (useRichDark) 0.56f else 0.44f
-                val midBlend = if (useRichDark) 0.24f else 0.18f
-                val bottomBlend = if (useRichDark) 0.52f else 0.42f
-                val bridgeColor = lerp(topTone, bottomTone, 0.5f)
-                Brush.verticalGradient(
-                    0.0f to lerp(baseBg, topTone, topBlend),
-                    0.34f to lerp(baseBg, topTone, topBlend * 0.62f),
-                    0.54f to lerp(baseBg, bridgeColor, midBlend),
-                    0.76f to lerp(baseBg, bottomTone, bottomBlend * 0.68f),
-                    1.0f to lerp(baseBg, bottomTone, bottomBlend)
+                val stops = computeDarkDoubleToneStops(
+                    baseBg = baseBg,
+                    rawTop = rawTop,
+                    rawBottom = rawBottom,
+                    isAmoled = isAmoled,
+                    useRichDark = useRichDark,
+                    preserveExactDark = preserveExactDark
                 )
+                val verticalBrush = if (isAmoled) {
+                    Brush.verticalGradient(
+                        0.00f to stops.topStart,
+                        0.22f to stops.topMid,
+                        0.44f to stops.centerAnchor,
+                        0.58f to stops.centerAnchor,
+                        0.78f to stops.bottomMid,
+                        1.00f to stops.bottomEnd
+                    )
+                } else {
+                    Brush.verticalGradient(
+                        0.00f to stops.topStart,
+                        0.28f to stops.topMid,
+                        0.50f to stops.centerAnchor,
+                        0.72f to stops.bottomMid,
+                        1.00f to stops.bottomEnd
+                    )
+                }
+                val ambientAccentAlpha = if (isAmoled) 0.14f else 0.18f
+                val diagonalBloom = Brush.linearGradient(
+                    colorStops = arrayOf(
+                        0.00f to stops.topBloomTint.copy(alpha = ambientAccentAlpha),
+                        0.38f to Color.Transparent,
+                        0.62f to Color.Transparent,
+                        1.00f to stops.bottomBloomTint.copy(alpha = ambientAccentAlpha)
+                    ),
+                    start = Offset(0f, 0f),
+                    end = Offset(1100f, 2200f)
+                )
+                verticalBrush to diagonalBloom
             } else {
                 val topGlow = if (useRichDark) {
                     lerp(baseBg, rawTop.toRichDarkAccent(preserveExactIfAlreadyDark = preserveExactDark), 0.28f)
@@ -310,20 +415,25 @@ fun GlassGradientBackdrop(
                     rawBottom.toPastelBackground(saturationTarget = 0.26f, valueTarget = 0.93f)
                 }
                 val midBridge = lerp(lerp(topGlow, bottomGlow, 0.5f), baseBg, 0.35f)
-                Brush.verticalGradient(
+                val verticalBrush = Brush.verticalGradient(
                     0.0f to topGlow,
                     0.38f to lerp(topGlow, midBridge, 0.55f),
                     0.56f to midBridge,
                     0.78f to lerp(midBridge, bottomGlow, 0.65f),
                     1.0f to bottomGlow
                 )
+                verticalBrush to null
             }
         }
         Box(
             modifier = modifier
                 .fillMaxSize()
                 .background(baseBg)
-                .background(doubleToneBrush)
+                .background(doubleToneLayers.first)
+                .let { baseMod ->
+                    val bloom = doubleToneLayers.second
+                    if (bloom != null) baseMod.background(bloom) else baseMod
+                }
         )
         return
     }
@@ -1106,6 +1216,7 @@ fun MyApplicationTheme(
         animatedDualTop,
         animatedDualBottom,
         isDark,
+        isExtraDark,
         harmonizedColorScheme.background,
         harmonizedColorScheme.surface,
         harmonizedColorScheme.surfaceVariant,
@@ -1126,6 +1237,7 @@ fun MyApplicationTheme(
             useDarkColors = useDarkColors,
             isDynamicArtworkEnabled = isDynamicArtworkEnabled,
             isCustomDarkAccent = isCustomDarkAccent,
+            isAmoled = isExtraDark,
             doubleToneGradientEnabled = effectiveDoubleTone,
             dualGradientTopColor = animatedDualTop,
             dualGradientBottomColor = animatedDualBottom

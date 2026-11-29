@@ -326,14 +326,22 @@ fun PlaylistDetailScreen(
     val totalDurationMs = remember(playlistSongs) { playlistSongs.sumOf { it.durationMs } }
     val totalMinutes = totalDurationMs / 1000 / 60
 
+    val adaptiveMetrics = LocalAdaptiveMetrics.current
     Box(
         modifier = modifier.fillMaxSize(),
         contentAlignment = Alignment.TopCenter
     ) {
         LazyColumn(
             state = listState,
-            modifier = Modifier.fillMaxSize(),
-            contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 12.dp, bottom = 120.dp),
+            modifier = Modifier
+                .fillMaxSize()
+                .widthIn(max = adaptiveMetrics.listContentMaxWidth),
+            contentPadding = PaddingValues(
+                start = adaptiveMetrics.horizontalPadding,
+                end = adaptiveMetrics.horizontalPadding,
+                top = 12.dp,
+                bottom = adaptiveMetrics.bottomBarClearance
+            ),
             verticalArrangement = Arrangement.spacedBy(12.dp)
         ) {
             // Top Bar

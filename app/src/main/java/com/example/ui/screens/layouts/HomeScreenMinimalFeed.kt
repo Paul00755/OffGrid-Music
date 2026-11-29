@@ -87,15 +87,16 @@ fun HomeScreenMinimalFeed(
     val listState = rememberLazyListState()
 
     Box(modifier = modifier.fillMaxSize()) {
+        val adaptiveMetrics = LocalAdaptiveMetrics.current
         LazyColumn(
             state = listState,
             modifier = Modifier
                 .align(Alignment.TopCenter)
-                .widthIn(max = 840.dp)
+                .widthIn(max = adaptiveMetrics.listContentMaxWidth)
                 .fillMaxSize()
-                .padding(horizontal = 18.dp),
-            contentPadding = PaddingValues(top = 14.dp, bottom = 120.dp),
-            verticalArrangement = Arrangement.spacedBy(20.dp)
+                .padding(horizontal = adaptiveMetrics.horizontalPadding),
+            contentPadding = PaddingValues(top = 14.dp, bottom = adaptiveMetrics.bottomBarClearance),
+            verticalArrangement = Arrangement.spacedBy(adaptiveMetrics.sectionSpacing + 4.dp)
         ) {
             // 1. Frameless Editorial Typographic Header (Zero Boxy Cards!)
             item(key = "minimal_stream_header", contentType = "header") {

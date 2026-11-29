@@ -62,15 +62,21 @@ fun PlaylistsScreenGlowCards(
         onReorderPlaylists = onReorderPlaylists
     )
 
+    val adaptiveMetrics = LocalAdaptiveMetrics.current
+    Box(
+        modifier = modifier.fillMaxSize(),
+        contentAlignment = Alignment.TopCenter
+    ) {
     LazyVerticalGrid(
         state = gridState,
-        columns = GridCells.Adaptive(minSize = 160.dp),
-        modifier = modifier
+        columns = GridCells.Fixed(adaptiveMetrics.gridColumns),
+        modifier = Modifier
             .fillMaxSize()
-            .padding(horizontal = 16.dp),
-        contentPadding = PaddingValues(top = 16.dp, bottom = 120.dp),
-        horizontalArrangement = Arrangement.spacedBy(14.dp),
-        verticalArrangement = Arrangement.spacedBy(14.dp)
+            .widthIn(max = adaptiveMetrics.listContentMaxWidth)
+            .padding(horizontal = adaptiveMetrics.horizontalPadding),
+        contentPadding = PaddingValues(top = 16.dp, bottom = adaptiveMetrics.bottomBarClearance),
+        horizontalArrangement = Arrangement.spacedBy(if (adaptiveMetrics.isCompactNarrow) 10.dp else 14.dp),
+        verticalArrangement = Arrangement.spacedBy(if (adaptiveMetrics.isCompactNarrow) 10.dp else 14.dp)
     ) {
         // Full-width Header
         item(span = { androidx.compose.foundation.lazy.grid.GridItemSpan(maxLineSpan) }) {
@@ -270,5 +276,6 @@ fun PlaylistsScreenGlowCards(
                 }
             }
         }
+    }
     }
 }

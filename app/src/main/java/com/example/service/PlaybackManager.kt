@@ -111,6 +111,28 @@ class PlaybackManager(
                 else -> PlayerErrorRecoveryKind.DEFAULT_ERROR
             }
         }
+
+        internal const val PRIMARY_BUFFER_FOR_PLAYBACK_MS = 120
+        internal const val PRIMARY_BUFFER_AFTER_REBUFFER_MS = 250
+        internal const val CROSSFADE_MAX_TIGHT_PHASE_DRIFT_MS = 65L
+
+        internal fun shouldUsePhaseLockedHandoff(driftMs: Long): Boolean =
+            kotlin.math.abs(driftMs) <= CROSSFADE_MAX_TIGHT_PHASE_DRIFT_MS
+
+        internal fun computeCrossfadeGainPair(
+            elapsedMs: Long,
+            totalFadeMs: Long,
+            initialOutVolume: Float = 1.0f
+        ): Pair<Float, Float> {
+            val safeTotal = totalFadeMs.coerceAtLeast(1L).toDouble()
+            val t = (elapsedMs.coerceAtLeast(0L).toDouble() / safeTotal).coerceIn(0.0, 1.0)
+            // Smoothstep S-curve keeps derivative zero at both endpoints for click-free transitions
+            val eased = t * t * (3.0 - 2.0 * t)
+            val safeOutBase = initialOutVolume.coerceIn(0f, 1f)
+            val outVol = (kotlin.math.cos(eased * (Math.PI / 2.0)) * safeOutBase).toFloat().coerceIn(0f, 1f)
+            val inVol = kotlin.math.sin(eased * (Math.PI / 2.0)).toFloat().coerceIn(0f, 1f)
+            return outVol to inVol
+        }
     }
 
     private val resolvedFileUriOverrides = java.util.concurrent.ConcurrentHashMap<Long, android.net.Uri>()
@@ -280,8 +302,8 @@ class PlaybackManager(
             .setBufferDurationsMs(
                 /* minBufferMs = */ 30_000,
                 /* maxBufferMs = */ 60_000,
-                /* bufferForPlaybackMs = */ 500,
-                /* bufferForPlaybackAfterRebufferMs = */ 1_000
+                /* bufferForPlaybackMs = */ PRIMARY_BUFFER_FOR_PLAYBACK_MS,
+                /* bufferForPlaybackAfterRebufferMs = */ PRIMARY_BUFFER_AFTER_REBUFFER_MS
             )
             .setPrioritizeTimeOverSizeThresholds(true)
             .setBackBuffer(15_000, /* retainBackBufferFromKeyframe = */ false)
@@ -3765,13 +3787,17 @@ class PlaybackManager(
                         } catch (_: Exception) {}
                     }
 
-                    launchSongArtworkRefresh(song)
+                    if (!wasCrossfading) {
+                        launchSongArtworkRefresh(song)
+                    }
                 }
                 if (wasCrossfading) {
-                    // Defer binder/widget/disk updates briefly so the crossfade handoff keeps Main thread 100% stutter-free
+                    // Defer artwork decoding and binder/widget/disk updates briefly so the crossfade handoff keeps Main thread 100% stutter-free
+                    val transitionedSong = queue.getOrNull(index)
                     crossfadeNotificationJob?.cancel()
                     crossfadeNotificationJob = scope.launch(Dispatchers.Main) {
-                        delay(90L)
+                        delay(200L)
+                        transitionedSong?.let { launchSongArtworkRefresh(it) }
                         updateNotificationLayout()
                         MusicPlaybackService.instance?.triggerNotificationUpdate()
                         com.example.widget.WidgetUpdateManager.updateAllWidgets(context, _playbackState.value)
@@ -4277,9 +4303,9 @@ class PlaybackManager(
 
                 // Wait briefly for crossfadePlayer to reach STATE_READY (fast LoadControl typically finishes in <50ms)
                 var waitElapsed = 0L
-                while (cf.playbackState != Player.STATE_READY && waitElapsed < 420L && coroutineContext[Job]?.isActive == true) {
-                    delay(10L)
-                    waitElapsed += 10L
+                while (cf.playbackState != Player.STATE_READY && waitElapsed < 360L && coroutineContext[Job]?.isActive == true) {
+                    delay(8L)
+                    waitElapsed += 8L
                 }
                 if (cf.playbackState != Player.STATE_READY) {
                     prestagedCrossfadeSongId = null
@@ -4294,41 +4320,82 @@ class PlaybackManager(
                     return@launch
                 }
 
-                // Re-sync outgoing position right before starting so track A never echoes or jumps backwards
-                val liveBeforeStart = player.currentPosition.coerceAtLeast(0L)
-                val finalDrift = kotlin.math.abs(cf.currentPosition - liveBeforeStart)
-                if (finalDrift > 80L) {
-                    cf.seekTo(liveBeforeStart + 24L)
+                // 2. Silent AudioTrack lockstep pre-roll: start crossfadePlayer at 0.0 volume and wait for actual
+                // PCM clock advancement BEFORE touching primary player volume (eliminates cold AudioTrack dropouts)
+                fadeJob?.cancel()
+                fadeJob = null
+                val initialPlayerVol = player.volume.coerceIn(0f, 1f)
+                val liveStartPos = player.currentPosition.coerceAtLeast(0L)
+                if (kotlin.math.abs(cf.currentPosition - liveStartPos) > 55L) {
+                    cf.seekTo(liveStartPos + 36L)
                     var seekWait = 0L
-                    while (cf.playbackState != Player.STATE_READY && seekWait < 120L && coroutineContext[Job]?.isActive == true) {
+                    while (cf.playbackState != Player.STATE_READY && seekWait < 110L && coroutineContext[Job]?.isActive == true) {
                         delay(8L)
                         seekWait += 8L
                     }
                 }
 
-                // 2. Silky 36ms equal-power micro-handoff of outgoing track A from primary player -> crossfadePlayer
-                fadeJob?.cancel()
-                fadeJob = null
-                val initialPlayerVol = player.volume.coerceIn(0f, 1f)
                 cf.volume = 0f
                 cf.playWhenReady = true
                 cf.play()
 
-                var cfStartWait = 0L
-                while (!cf.isPlaying && cfStartWait < 72L && coroutineContext[Job]?.isActive == true) {
+                val cfAnchorPos = cf.currentPosition.coerceAtLeast(0L)
+                var cfWarmupWait = 0L
+                while (cfWarmupWait < 160L && coroutineContext[Job]?.isActive == true) {
+                    if (cf.isPlaying && (cf.currentPosition - cfAnchorPos) >= 12L) break
                     delay(8L)
-                    cfStartWait += 8L
+                    cfWarmupWait += 8L
                 }
 
-                val handoffSteps = 3
-                for (step in 1..handoffSteps) {
-                    if (coroutineContext[Job]?.isActive != true) return@launch
-                    val t = step.toDouble() / handoffSteps.toDouble()
-                    val primaryFactor = kotlin.math.cos(t * (Math.PI / 2.0)).toFloat()
-                    val cfFactor = kotlin.math.sin(t * (Math.PI / 2.0)).toFloat()
-                    player.volume = transitionTargetVolume((initialPlayerVol * primaryFactor).coerceIn(0f, 1f))
-                    cf.volume = transitionTargetVolume((initialPlayerVol * cfFactor).coerceIn(0f, 1f))
-                    delay(12L)
+                if (player.currentMediaItemIndex != outgoingIndex ||
+                    _playbackState.value.currentSong?.id != currentSong.id ||
+                    !player.playWhenReady
+                ) {
+                    prestagedCrossfadeSongId = null
+                    return@launch
+                }
+
+                // Measure live streaming phase alignment once cf's AudioTrack is actually advancing
+                var liveDrift = kotlin.math.abs(cf.currentPosition - player.currentPosition.coerceAtLeast(0L))
+                if (liveDrift > 55L) {
+                    val targetSyncPos = player.currentPosition.coerceAtLeast(0L) + 42L
+                    cf.seekTo(targetSyncPos)
+                    var resyncWait = 0L
+                    while (resyncWait < 120L && coroutineContext[Job]?.isActive == true) {
+                        if (cf.playbackState == Player.STATE_READY && cf.isPlaying && (cf.currentPosition - targetSyncPos) >= 8L) break
+                        delay(8L)
+                        resyncWait += 8L
+                    }
+                    liveDrift = kotlin.math.abs(cf.currentPosition - player.currentPosition.coerceAtLeast(0L))
+                }
+
+                // Phase-locked silky handoff when aligned; ultra-short zero-comb-filter micro-dip if an exotic VBR file drifts
+                if (shouldUsePhaseLockedHandoff(liveDrift)) {
+                    val handoffSteps = 6
+                    for (step in 1..handoffSteps) {
+                        if (coroutineContext[Job]?.isActive != true) return@launch
+                        val t = step.toDouble() / handoffSteps.toDouble()
+                        val primaryFactor = kotlin.math.cos(t * (Math.PI / 2.0)).toFloat()
+                        val cfFactor = kotlin.math.sin(t * (Math.PI / 2.0)).toFloat()
+                        player.volume = transitionTargetVolume((initialPlayerVol * primaryFactor).coerceIn(0f, 1f))
+                        cf.volume = transitionTargetVolume((initialPlayerVol * cfFactor).coerceIn(0f, 1f))
+                        delay(10L)
+                    }
+                } else {
+                    // Prevent audible echo/comb-filtering by cleanly ducking primary then lifting crossfadePlayer
+                    for (step in 1..3) {
+                        if (coroutineContext[Job]?.isActive != true) return@launch
+                        val frac = 1f - (step / 3f)
+                        player.volume = transitionTargetVolume(initialPlayerVol * frac)
+                        delay(8L)
+                    }
+                    player.volume = 0f
+                    for (step in 1..3) {
+                        if (coroutineContext[Job]?.isActive != true) return@launch
+                        val frac = step / 3f
+                        cf.volume = transitionTargetVolume(initialPlayerVol * frac)
+                        delay(8L)
+                    }
                 }
 
                 // 3. Primary player is now silent -> switch cleanly to incoming track B from 0:00
@@ -4341,21 +4408,22 @@ class PlaybackManager(
                 player.playWhenReady = true
                 player.play()
 
-                // Keep outgoing track A steady at full level while track B starts decoding (capped so slow files never stall)
-                val maxIncomingWaitMs = minOf(fadeDuration / 2L, 1200L)
+                // Fast-start LoadControl (120ms) brings Track B up quickly; wait briefly until PCM starts advancing (no ~1s hold)
+                val maxIncomingWaitMs = minOf(fadeDuration / 4L, 380L)
                 var incomingWait = 0L
-                while (!player.isPlaying && player.playWhenReady &&
+                while (player.playWhenReady &&
                     player.playbackState != Player.STATE_IDLE && player.playbackState != Player.STATE_ENDED &&
                     incomingWait < maxIncomingWaitMs &&
                     coroutineContext[Job]?.isActive == true
                 ) {
-                    delay(10L)
-                    incomingWait += 10L
+                    if (player.isPlaying && (player.currentPosition > 0L || incomingWait >= 120L)) break
+                    delay(8L)
+                    incomingWait += 8L
                 }
                 if (!player.playWhenReady || player.playbackState == Player.STATE_IDLE) return@launch
 
                 // 4. High-resolution 10ms smoothstep equal-power crossfade curve (zero corner clicks, constant perceived loudness)
-                val effectiveFadeMs = (fadeDuration - incomingWait.coerceAtMost(fadeDuration / 3L)).coerceAtLeast(500L)
+                val effectiveFadeMs = (fadeDuration - incomingWait.coerceAtMost(fadeDuration / 4L)).coerceAtLeast(500L)
                 val startTime = android.os.SystemClock.elapsedRealtime()
                 while (coroutineContext[Job]?.isActive == true) {
                     val elapsed = android.os.SystemClock.elapsedRealtime() - startTime
@@ -4364,7 +4432,7 @@ class PlaybackManager(
                     // If outgoing track A reaches natural EOF early, smoothly finish bringing Track B up to unity
                     if (cf.playbackState == Player.STATE_ENDED || cf.playbackState == Player.STATE_IDLE) {
                         val currentIn = player.volume.coerceIn(0f, 1f)
-                        val finishMs = minOf(240L, (effectiveFadeMs - elapsed).coerceAtLeast(80L))
+                        val finishMs = minOf(220L, (effectiveFadeMs - elapsed).coerceAtLeast(80L))
                         val finishStart = android.os.SystemClock.elapsedRealtime()
                         while (coroutineContext[Job]?.isActive == true) {
                             val fElapsed = android.os.SystemClock.elapsedRealtime() - finishStart
@@ -4377,11 +4445,11 @@ class PlaybackManager(
                         break
                     }
 
-                    val t = (elapsed.toDouble() / effectiveFadeMs.toDouble()).coerceIn(0.0, 1.0)
-                    // Smoothstep S-curve eases entry & exit slope to zero for imperceptible blend boundaries
-                    val eased = t * t * (3.0 - 2.0 * t)
-                    val outVol = (kotlin.math.cos(eased * (Math.PI / 2.0)) * initialPlayerVol).toFloat().coerceIn(0f, 1f)
-                    val inVol = kotlin.math.sin(eased * (Math.PI / 2.0)).toFloat().coerceIn(0f, 1f)
+                    val (outVol, inVol) = computeCrossfadeGainPair(
+                        elapsedMs = elapsed,
+                        totalFadeMs = effectiveFadeMs,
+                        initialOutVolume = initialPlayerVol
+                    )
 
                     cf.volume = transitionTargetVolume(outVol)
                     player.volume = transitionTargetVolume(inVol)

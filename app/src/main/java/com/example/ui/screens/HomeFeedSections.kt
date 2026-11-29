@@ -169,19 +169,77 @@ fun LazyListScope.renderHomeFeedSections(
                                 val resolvedBotAccent = BentoSecondary
                                 val pillAccent = resolvedTopAccent
                                 val pillOnAccent = if (pillAccent.luminance() > 0.42f) Color(0xFF0A0B10) else Color.White
-                                // Keep Hero Spotlight Continue Listening on a rich tinted dark-glass canvas in both dark & light themes
-                                // so the pure-white waveform and blurred album art remain ultra-crisp regardless of system theme
-                                val heroTitleColor = Color.White
-                                val heroArtistColor = if (pillAccent.luminance() < 0.38f) {
-                                    androidx.compose.ui.graphics.lerp(pillAccent, Color.White, 0.44f)
+
+                                // Light mode uses a bright luminous frosted-glass artwork stage with crisp dark ink
+                                // so the Continue Playing hero card blends seamlessly with the light Home screen.
+                                // Dark / AMOLED mode retains the deep atmospheric dark-glass stage.
+                                val cardBaseColor = if (isDarkSurface) Color(0xFF0E1018) else BentoCardSurface
+                                val heroTitleColor = if (isDarkSurface) Color.White else BentoTextPrimary
+                                val heroArtistColor = if (isDarkSurface) {
+                                    if (pillAccent.luminance() < 0.38f) {
+                                        androidx.compose.ui.graphics.lerp(pillAccent, Color.White, 0.44f)
+                                    } else {
+                                        pillAccent
+                                    }
                                 } else {
-                                    pillAccent
+                                    if (pillAccent.luminance() > 0.55f) {
+                                        androidx.compose.ui.graphics.lerp(pillAccent, Color(0xFF141622), 0.35f)
+                                    } else {
+                                        pillAccent
+                                    }
                                 }
-                                val heroAlbumColor = Color.White.copy(alpha = 0.76f)
-                                val glassIconBg = Color.White.copy(alpha = 0.15f)
-                                val glassIconBorder = Color.White.copy(alpha = 0.22f)
-                                val shuffleBg = Color(0xFF14151C).copy(alpha = 0.72f)
-                                val shuffleBorder = pillAccent.copy(alpha = 0.40f)
+                                val heroAlbumColor = if (isDarkSurface) Color.White.copy(alpha = 0.76f) else BentoTextSecondary
+                                val glassIconBg = if (isDarkSurface) Color.White.copy(alpha = 0.15f) else Color.White.copy(alpha = 0.72f)
+                                val glassIconBorder = if (isDarkSurface) Color.White.copy(alpha = 0.22f) else pillAccent.copy(alpha = 0.28f)
+                                val waveformAccent = if (isDarkSurface) Color.White else pillAccent
+                                val shuffleBg = if (isDarkSurface) {
+                                    Color(0xFF14151C).copy(alpha = 0.72f)
+                                } else {
+                                    Color.White.copy(alpha = 0.80f)
+                                }
+                                val shuffleBorder = if (isDarkSurface) {
+                                    pillAccent.copy(alpha = 0.40f)
+                                } else {
+                                    pillAccent.copy(alpha = 0.34f)
+                                }
+                                val shuffleInk = if (isDarkSurface) Color.White else BentoTextPrimary
+                                val heroScrimBrush = if (isDarkSurface) {
+                                    Brush.verticalGradient(
+                                        0.0f to androidx.compose.ui.graphics.lerp(
+                                            Color(0xFF121521),
+                                            pillAccent,
+                                            if (useRichDark) 0.30f else 0.18f
+                                        ).copy(alpha = 0.66f),
+                                        0.48f to androidx.compose.ui.graphics.lerp(
+                                            Color(0xFF0B0E18),
+                                            resolvedBotAccent,
+                                            if (useRichDark) 0.18f else 0.10f
+                                        ).copy(alpha = 0.82f),
+                                        1.0f to androidx.compose.ui.graphics.lerp(
+                                            Color(0xFF060810),
+                                            pillAccent,
+                                            0.06f
+                                        ).copy(alpha = 0.94f)
+                                    )
+                                } else {
+                                    Brush.verticalGradient(
+                                        0.0f to androidx.compose.ui.graphics.lerp(
+                                            Color.White,
+                                            pillAccent,
+                                            0.16f
+                                        ).copy(alpha = 0.76f),
+                                        0.50f to androidx.compose.ui.graphics.lerp(
+                                            BentoCardSurface,
+                                            resolvedBotAccent,
+                                            0.12f
+                                        ).copy(alpha = 0.84f),
+                                        1.0f to androidx.compose.ui.graphics.lerp(
+                                            Color.White,
+                                            pillAccent,
+                                            0.10f
+                                        ).copy(alpha = 0.91f)
+                                    )
+                                }
 
                                 val liveHeroPos = if (isCurrentActive) {
                                     playbackPositionFlow?.collectAsStateWithLifecycle(initialValue = playbackState.positionMs)?.value
@@ -192,19 +250,21 @@ fun LazyListScope.renderHomeFeedSections(
 
                                 Surface(
                                     shape = RoundedCornerShape(28.dp),
-                                    color = Color(0xFF0E1018),
+                                    color = cardBaseColor,
                                     border = BorderStroke(
                                         width = 1.2.dp,
                                         brush = Brush.linearGradient(
                                             listOf(
-                                                pillAccent.copy(alpha = 0.74f),
-                                                resolvedBotAccent.copy(alpha = 0.42f),
-                                                pillAccent.copy(alpha = 0.58f)
+                                                pillAccent.copy(alpha = if (isDarkSurface) 0.74f else 0.44f),
+                                                resolvedBotAccent.copy(alpha = if (isDarkSurface) 0.42f else 0.28f),
+                                                pillAccent.copy(alpha = if (isDarkSurface) 0.58f else 0.38f)
                                             )
                                         )
                                     ),
+                                    shadowElevation = if (isDarkSurface) 0.dp else 4.dp,
                                     modifier = Modifier
                                         .fillMaxWidth()
+                                        .testTag("hero_continue_playing_card")
                                         .clickable { onOpenNowPlaying() }
                                 ) {
                                     BoxWithConstraints(modifier = Modifier.fillMaxWidth()) {
@@ -223,29 +283,11 @@ fun LazyListScope.renderHomeFeedSections(
                                             cornerRadius = 0,
                                             forceHighResOnline = true
                                         )
-                                        // Rich atmospheric tinted scrim (consistent high-contrast stage for pure white waveform in both dark & light themes)
+                                        // Theme-harmonized atmospheric frosted scrim (deep dark glass in dark mode, luminous frosted pastel glass in light mode)
                                         Box(
                                             modifier = Modifier
                                                 .matchParentSize()
-                                                .background(
-                                                    Brush.verticalGradient(
-                                                        0.0f to androidx.compose.ui.graphics.lerp(
-                                                            Color(0xFF121521),
-                                                            pillAccent,
-                                                            if (useRichDark || !isDarkSurface) 0.30f else 0.18f
-                                                        ).copy(alpha = if (isDarkSurface) 0.66f else 0.74f),
-                                                        0.48f to androidx.compose.ui.graphics.lerp(
-                                                            Color(0xFF0B0E18),
-                                                            resolvedBotAccent,
-                                                            if (useRichDark || !isDarkSurface) 0.18f else 0.10f
-                                                        ).copy(alpha = if (isDarkSurface) 0.82f else 0.86f),
-                                                        1.0f to androidx.compose.ui.graphics.lerp(
-                                                            Color(0xFF060810),
-                                                            pillAccent,
-                                                            if (!isDarkSurface) 0.14f else 0.06f
-                                                        ).copy(alpha = 0.94f)
-                                                    )
-                                                )
+                                                .background(heroScrimBrush)
                                         )
 
                                         Column(
@@ -353,7 +395,7 @@ fun LazyListScope.renderHomeFeedSections(
                                                                     onFavoriteToggle(continueSong)
                                                                 },
                                                                 shape = CircleShape,
-                                                                color = if (isFav) BentoAccentPinkText.copy(alpha = 0.22f) else glassIconBg,
+                                                                color = if (isFav) BentoAccentPinkText.copy(alpha = if (isDarkSurface) 0.22f else 0.16f) else glassIconBg,
                                                                 border = BorderStroke(
                                                                     0.8.dp,
                                                                     if (isFav) BentoAccentPinkText.copy(alpha = 0.50f) else glassIconBorder
@@ -385,7 +427,7 @@ fun LazyListScope.renderHomeFeedSections(
                                                 durationMs = duration.coerceAtLeast(1L),
                                                 isPlaying = isCurrentActive && playbackState.isPlaying,
                                                 style = waveformStyle,
-                                                accentColor = Color.White,
+                                                accentColor = waveformAccent,
                                                 onSeekTo = { targetMs ->
                                                     if (isCurrentActive) {
                                                         onSeekTo(targetMs)
@@ -470,7 +512,7 @@ fun LazyListScope.renderHomeFeedSections(
                                                         Icon(
                                                             imageVector = Icons.Default.Shuffle,
                                                             contentDescription = "Shuffle Mix",
-                                                            tint = heroTitleColor,
+                                                            tint = shuffleInk,
                                                             modifier = Modifier.size(18.dp)
                                                         )
                                                         Spacer(modifier = Modifier.width(6.dp))
@@ -478,7 +520,7 @@ fun LazyListScope.renderHomeFeedSections(
                                                             text = "Shuffle Mix",
                                                             fontSize = if (isCompactCard) 13.sp else 14.5.sp,
                                                             fontWeight = FontWeight.Bold,
-                                                            color = heroTitleColor,
+                                                            color = shuffleInk,
                                                             maxLines = 1,
                                                             overflow = TextOverflow.Ellipsis
                                                         )

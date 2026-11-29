@@ -322,10 +322,11 @@ fun UpNextQueueSheet(
         scrimColor = Color.Black.copy(alpha = if (glassConfig.glassEnabled) 0.50f else 0.65f),
         dragHandle = null
     ) {
+        val adaptiveMetrics = LocalAdaptiveMetrics.current
         Box(
             modifier = modifier
                 .fillMaxWidth()
-                .fillMaxHeight(0.88f)
+                .fillMaxHeight(if (adaptiveMetrics.isShortScreen) 0.92f else 0.88f)
                 .then(
                     if (sheetGradientBrush != null) Modifier.background(sheetGradientBrush) else Modifier
                 )
@@ -337,12 +338,14 @@ fun UpNextQueueSheet(
                             shape = sheetShape
                         )
                     } else Modifier
-                )
+                ),
+            contentAlignment = Alignment.TopCenter
         ) {
             Column(
                 modifier = Modifier
                     .fillMaxSize()
-                    .padding(horizontal = 20.dp)
+                    .widthIn(max = adaptiveMetrics.sheetContentMaxWidth)
+                    .padding(horizontal = adaptiveMetrics.horizontalPadding)
                     .padding(bottom = 20.dp)
             ) {
                 // Unified Drag Handle Pill inside sheet so there is never a separate black top bar

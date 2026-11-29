@@ -1182,16 +1182,17 @@ fun HomeScreen(
                 )
             }
             com.example.ui.theme.HomeScreenLayout.BENTO_DYNAMIC -> {
+                val adaptiveMetrics = LocalAdaptiveMetrics.current
                 val bentoListState = androidx.compose.foundation.lazy.rememberLazyListState()
                 Box(modifier = modifier.fillMaxSize(), contentAlignment = Alignment.TopCenter) {
                 LazyColumn(
                     state = bentoListState,
                     modifier = Modifier
-                        .widthIn(max = 840.dp)
+                        .widthIn(max = adaptiveMetrics.listContentMaxWidth)
                         .fillMaxSize()
-                        .padding(horizontal = 16.dp),
-                    contentPadding = PaddingValues(top = 16.dp, bottom = 120.dp),
-                    verticalArrangement = Arrangement.spacedBy(20.dp)
+                        .padding(horizontal = adaptiveMetrics.horizontalPadding),
+                    contentPadding = PaddingValues(top = 16.dp, bottom = adaptiveMetrics.bottomBarClearance),
+                    verticalArrangement = Arrangement.spacedBy(adaptiveMetrics.sectionSpacing + 4.dp)
                 ) {
                 // Header Row with Time-Based Greeting, Sidebar Drawer Toggle, and Top Nav Search Option
                 item(key = "home_bento_header", contentType = "home_bento_header") {

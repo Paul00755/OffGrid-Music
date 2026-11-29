@@ -106,17 +106,19 @@ fun NowPlayingMinimalGlass(
                     )
             )
         }
-        val isDenseGlass = showSeekButtons && showVolumeBar
+        val adaptiveMetrics = LocalAdaptiveMetrics.current
+        val isDenseGlass = (showSeekButtons && showVolumeBar) || adaptiveMetrics.isShortScreen
+        val glassHorizontalPad = if (adaptiveMetrics.isCompactNarrow) 16.dp else 24.dp
         Column(
             modifier = Modifier
                 .align(Alignment.Center)
-                .widthIn(max = 560.dp)
+                .widthIn(max = adaptiveMetrics.playerContentMaxWidth)
                 .fillMaxSize()
                 .statusBarsPadding()
                 .navigationBarsPadding()
-                .padding(horizontal = 24.dp, vertical = if (isDenseGlass) 8.dp else 12.dp),
+                .padding(horizontal = glassHorizontalPad, vertical = if (isDenseGlass) 6.dp else 12.dp),
             horizontalAlignment = Alignment.CenterHorizontally,
-            verticalArrangement = Arrangement.spacedBy(if (isDenseGlass) 6.dp else 10.dp)
+            verticalArrangement = Arrangement.spacedBy(if (isDenseGlass) 5.dp else 10.dp)
         ) {
             val effectiveCasting = isCastingToTv || audioRouteInfo.type == com.example.util.AudioDeviceType.TV_CAST
             // Header

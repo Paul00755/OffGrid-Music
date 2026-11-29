@@ -226,16 +226,19 @@ fun NowPlayingVinylTurntable(
             )
         }
 
+        val adaptiveMetrics = LocalAdaptiveMetrics.current
+        val effectiveDenseVinyl = isDenseLayout || adaptiveMetrics.isShortScreen
+        val vinylHorizontalPad = if (adaptiveMetrics.isCompactNarrow) 14.dp else 22.dp
         Column(
             modifier = Modifier
                 .align(Alignment.Center)
-                .widthIn(max = 560.dp)
+                .widthIn(max = adaptiveMetrics.playerContentMaxWidth)
                 .fillMaxSize()
                 .statusBarsPadding()
                 .navigationBarsPadding()
-                .padding(horizontal = 22.dp, vertical = if (isDenseLayout) 6.dp else 10.dp),
+                .padding(horizontal = vinylHorizontalPad, vertical = if (effectiveDenseVinyl) 4.dp else 10.dp),
             horizontalAlignment = Alignment.CenterHorizontally,
-            verticalArrangement = Arrangement.spacedBy(if (isDenseLayout) 8.dp else 12.dp)
+            verticalArrangement = Arrangement.spacedBy(if (effectiveDenseVinyl) 6.dp else 12.dp)
         ) {
             // 1. Minimal Audiophile Header
             Row(

@@ -1298,16 +1298,8 @@ class MusicViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun defaultNowPlayingLayoutForTheme(mode: String, isSystemDark: Boolean): String {
-        return when (mode.uppercase()) {
-            "DARK", "AMOLED" -> com.example.ui.theme.NowPlayingLayout.MINIMAL_GLASS.id
-            "LIGHT" -> com.example.ui.theme.NowPlayingLayout.NEON_WAVEFORM.id
-            "SYSTEM" -> if (isSystemDark) {
-                com.example.ui.theme.NowPlayingLayout.MINIMAL_GLASS.id
-            } else {
-                com.example.ui.theme.NowPlayingLayout.NEON_WAVEFORM.id
-            }
-            else -> com.example.ui.theme.NowPlayingLayout.MINIMAL_GLASS.id
-        }
+        // Neon Studio is always the default Now Playing layout regardless of Light, Dark, AMOLED, or System mode.
+        return com.example.ui.theme.NowPlayingLayout.NEON_WAVEFORM.id
     }
 
     fun defaultWaveformForNowPlayingLayout(layoutId: String): String {

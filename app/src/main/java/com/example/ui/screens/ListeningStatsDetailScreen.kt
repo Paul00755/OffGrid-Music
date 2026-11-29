@@ -483,13 +483,20 @@ fun ListeningStatsDetailScreen(
             }
         }
 
+        val adaptiveMetrics = LocalAdaptiveMetrics.current
+        Box(
+            modifier = Modifier
+                .fillMaxSize()
+                .padding(paddingValues),
+            contentAlignment = Alignment.TopCenter
+        ) {
         LazyColumn(
             modifier = Modifier
                 .fillMaxSize()
-                .padding(paddingValues)
-                .padding(horizontal = 16.dp),
-            verticalArrangement = Arrangement.spacedBy(16.dp),
-            contentPadding = PaddingValues(bottom = 100.dp, top = 8.dp)
+                .widthIn(max = adaptiveMetrics.listContentMaxWidth)
+                .padding(horizontal = adaptiveMetrics.horizontalPadding),
+            verticalArrangement = Arrangement.spacedBy(adaptiveMetrics.sectionSpacing),
+            contentPadding = PaddingValues(bottom = adaptiveMetrics.bottomBarClearance, top = 8.dp)
         ) {
             // Executive Wrapped & Lifetime Summary Card
             item(key = "stats_wrapped_summary", contentType = "stats_wrapped_summary") {
@@ -1090,6 +1097,7 @@ fun ListeningStatsDetailScreen(
                     }
                 }
             }
+        }
         }
     }
 }

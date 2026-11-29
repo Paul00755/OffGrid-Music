@@ -283,8 +283,8 @@ fun AppUpdateDialog(
 }
 
 /**
- * Displays structured release highlights for the currently installed version and the last 2
- * previous versions using the same Changelog design shown when entering the app.
+ * Displays structured release highlights for the currently installed version and the last 5
+ * previous versions (6 total) using the same Changelog design shown when entering the app.
  */
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
@@ -329,12 +329,13 @@ fun UpdateNotesDialog(
             usePlatformDefaultWidth = false
         )
     ) {
+        val metrics = LocalAdaptiveMetrics.current
         Surface(
             modifier = Modifier
-                .fillMaxWidth(0.92f)
-                .widthIn(max = 460.dp)
+                .fillMaxWidth(if (metrics.isCompactNarrow) 0.96f else 0.92f)
+                .widthIn(max = 480.dp)
                 .wrapContentHeight()
-                .padding(vertical = 20.dp)
+                .padding(vertical = if (metrics.isShortScreen) 12.dp else 20.dp)
                 .testTag("update_notes_dialog"),
             shape = RoundedCornerShape(28.dp),
             color = BentoCardSurface,
@@ -344,7 +345,7 @@ fun UpdateNotesDialog(
             Column(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .padding(horizontal = 18.dp, vertical = 18.dp),
+                    .padding(horizontal = if (metrics.isCompactNarrow) 14.dp else 18.dp, vertical = 18.dp),
                 verticalArrangement = Arrangement.spacedBy(12.dp)
             ) {
                 // Header card matching AppUpdateDialog
@@ -414,8 +415,8 @@ fun UpdateNotesDialog(
                         }
 
                         Text(
-                            text = "Version $cleanCurrentVersion & Recent Releases",
-                            fontSize = 19.sp,
+                            text = "Version $cleanCurrentVersion & Past Releases",
+                            fontSize = if (metrics.isCompactNarrow) 17.sp else 19.sp,
                             fontWeight = FontWeight.Bold,
                             color = BentoTextPrimary,
                             letterSpacing = (-0.2).sp,
@@ -425,27 +426,30 @@ fun UpdateNotesDialog(
                     }
                 }
 
-                // Quick version filter pills (All + Current + Previous 2)
+                // Horizontally scrollable version filter strip (All + Current + Previous 5) so 6 versions stay compact on any screen
                 if (releases.size > 1) {
-                    FlowRow(
+                    androidx.compose.foundation.lazy.LazyRow(
                         modifier = Modifier.fillMaxWidth(),
                         horizontalArrangement = Arrangement.spacedBy(6.dp),
-                        verticalArrangement = Arrangement.spacedBy(6.dp)
+                        verticalAlignment = Alignment.CenterVertically
                     ) {
-                        FilterChip(
-                            selected = selectedVersionKey == null,
-                            onClick = { selectedVersionKey = null },
-                            label = {
-                                Text(
-                                    text = "All (${releases.size})",
-                                    fontSize = 11.5.sp,
-                                    fontWeight = FontWeight.SemiBold
-                                )
-                            },
-                            shape = CircleShape,
-                            modifier = Modifier.testTag("update_notes_chip_all")
-                        )
-                        releases.forEach { rel ->
+                        item(key = "chip_all") {
+                            FilterChip(
+                                selected = selectedVersionKey == null,
+                                onClick = { selectedVersionKey = null },
+                                label = {
+                                    Text(
+                                        text = "All (${releases.size})",
+                                        fontSize = 11.5.sp,
+                                        fontWeight = FontWeight.SemiBold
+                                    )
+                                },
+                                shape = CircleShape,
+                                modifier = Modifier.testTag("update_notes_chip_all")
+                            )
+                        }
+                        items(releases.size, key = { idx -> "${releases[idx].tagName}_$idx" }) { idx ->
+                            val rel = releases[idx]
                             val vLabel = formatCleanReleaseVersion(rel)
                             val isCurrent = vLabel.equals(cleanCurrentVersion, ignoreCase = true)
                             FilterChip(
@@ -465,12 +469,12 @@ fun UpdateNotesDialog(
                     }
                 }
 
-                // Scrollable structured changelog cards for current + previous 2 versions
+                // Scrollable structured changelog cards for current + previous 5 versions
                 Column(
                     modifier = Modifier
                         .fillMaxWidth()
                         .weight(1f, fill = false)
-                        .heightIn(min = 160.dp, max = 420.dp)
+                        .heightIn(min = 160.dp, max = if (metrics.isShortScreen) 320.dp else 430.dp)
                         .verticalScroll(rememberScrollState()),
                     verticalArrangement = Arrangement.spacedBy(12.dp)
                 ) {

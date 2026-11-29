@@ -122,12 +122,19 @@ fun AuthScreen(
             )
         }
     ) { innerPadding ->
+        val adaptiveMetrics = LocalAdaptiveMetrics.current
+        Box(
+            modifier = Modifier
+                .fillMaxSize()
+                .padding(innerPadding),
+            contentAlignment = Alignment.TopCenter
+        ) {
         Column(
             modifier = Modifier
                 .fillMaxSize()
-                .padding(innerPadding)
+                .widthIn(max = 520.dp)
                 .verticalScroll(rememberScrollState())
-                .padding(horizontal = 24.dp)
+                .padding(horizontal = adaptiveMetrics.horizontalPadding + 4.dp)
                 .navigationBarsPadding(),
             horizontalAlignment = Alignment.CenterHorizontally
         ) {
@@ -600,6 +607,7 @@ fun AuthScreen(
             }
 
             Spacer(modifier = Modifier.height(24.dp))
+        }
         }
     }
 

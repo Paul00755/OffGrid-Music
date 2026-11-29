@@ -75,6 +75,7 @@ fun MiniPlayer(
     val context = LocalContext.current
     val density = LocalDensity.current
     val scope = rememberCoroutineScope()
+    val metrics = LocalAdaptiveMetrics.current
 
     val normalizedStyle = style.uppercase()
     val isBottomBar = normalizedStyle == "BOTTOM_BAR"
@@ -89,8 +90,8 @@ fun MiniPlayer(
     }
     val cardPadding = when {
         isBottomBar -> Modifier.padding(horizontal = 0.dp, vertical = 0.dp)
-        isCompactMinimal -> Modifier.padding(horizontal = 18.dp, vertical = 4.dp)
-        else -> Modifier.padding(horizontal = 14.dp, vertical = 4.dp)
+        isCompactMinimal -> Modifier.padding(horizontal = if (metrics.isCompactNarrow) 10.dp else 18.dp, vertical = 4.dp)
+        else -> Modifier.padding(horizontal = if (metrics.isCompactNarrow) 8.dp else 14.dp, vertical = 4.dp)
     }
 
     val dragOffsetX = remember { Animatable(0f) }
@@ -219,8 +220,13 @@ fun MiniPlayer(
     }
 
     Box(
-        modifier = modifier
+        modifier = modifier.fillMaxWidth(),
+        contentAlignment = Alignment.Center
+    ) {
+    Box(
+        modifier = Modifier
             .fillMaxWidth()
+            .then(if (!isBottomBar) Modifier.widthIn(max = 600.dp) else Modifier.widthIn(max = 840.dp))
             .then(cardPadding)
             .graphicsLayer {
                 translationX = dragOffsetX.value
@@ -420,6 +426,7 @@ fun MiniPlayer(
                 )
             }
         }
+    }
     }
 }
 

@@ -199,14 +199,16 @@ fun NowPlayingNeonWaveform(
             ),
         contentAlignment = Alignment.Center
     ) {
-        val isDenseNeon = showSeekButtons && showVolumeBar
+        val adaptiveMetrics = LocalAdaptiveMetrics.current
+        val isDenseNeon = (showSeekButtons && showVolumeBar) || adaptiveMetrics.isShortScreen
+        val neonHorizontalPad = if (adaptiveMetrics.isCompactNarrow) 16.dp else 24.dp
         Column(
             modifier = Modifier
                 .fillMaxSize()
-                .widthIn(max = 560.dp)
+                .widthIn(max = adaptiveMetrics.playerContentMaxWidth)
                 .statusBarsPadding()
                 .navigationBarsPadding()
-                .padding(horizontal = 24.dp, vertical = if (isDenseNeon) 6.dp else 10.dp),
+                .padding(horizontal = neonHorizontalPad, vertical = if (isDenseNeon) 6.dp else 10.dp),
             horizontalAlignment = Alignment.CenterHorizontally,
             verticalArrangement = Arrangement.spacedBy(if (isDenseNeon) 4.dp else 8.dp)
         ) {
