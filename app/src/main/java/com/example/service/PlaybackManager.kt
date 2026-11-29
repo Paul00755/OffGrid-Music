@@ -54,6 +54,13 @@ class PlaybackManager(
     // continue completely uninterrupted when the app is in the background.
     private val scope: CoroutineScope = CoroutineScope(kotlinx.coroutines.SupervisorJob() + Dispatchers.Main)
 
+    enum class PlayerErrorRecoveryKind {
+        SONIC_AUDIO_PROCESSOR_RESET,
+        STALE_URI_FILE_FALLBACK,
+        MISSING_FILE_SKIP,
+        DEFAULT_ERROR
+    }
+
     companion object {
         private const val TAG = "PlaybackManager"
         var activeInstance: PlaybackManager? = null
@@ -67,7 +74,51 @@ class PlaybackManager(
                 }
             }
         }
+
+        internal fun classifyPlayerError(
+            error: Throwable,
+            errorCode: Int,
+            hasReadableLocalFallback: Boolean
+        ): PlayerErrorRecoveryKind {
+            var cur: Throwable? = error
+            var depth = 0
+            var isSonicCrash = false
+            var isFileNotFound = errorCode == PlaybackException.ERROR_CODE_IO_FILE_NOT_FOUND
+            while (cur != null && depth < 8) {
+                val msg = cur.message.orEmpty()
+                val stackHit = cur.stackTrace.any { frame ->
+                    val cls = frame.className
+                    cls.contains("Sonic", ignoreCase = true) || cls.contains("SonicAudioProcessor", ignoreCase = true)
+                }
+                if (cur is ArrayIndexOutOfBoundsException && (stackHit || msg.contains("dstPos", ignoreCase = true))) {
+                    isSonicCrash = true
+                } else if (stackHit) {
+                    isSonicCrash = true
+                }
+                if (cur is java.io.FileNotFoundException ||
+                    msg.contains("No item at content://", ignoreCase = true) ||
+                    msg.contains("ENOENT", ignoreCase = true)
+                ) {
+                    isFileNotFound = true
+                }
+                cur = cur.cause
+                depth++
+            }
+            return when {
+                isSonicCrash -> PlayerErrorRecoveryKind.SONIC_AUDIO_PROCESSOR_RESET
+                isFileNotFound && hasReadableLocalFallback -> PlayerErrorRecoveryKind.STALE_URI_FILE_FALLBACK
+                isFileNotFound -> PlayerErrorRecoveryKind.MISSING_FILE_SKIP
+                else -> PlayerErrorRecoveryKind.DEFAULT_ERROR
+            }
+        }
     }
+
+    private val resolvedFileUriOverrides = java.util.concurrent.ConcurrentHashMap<Long, android.net.Uri>()
+    private val fileFallbackAttemptedSongIds = java.util.Collections.synchronizedSet(mutableSetOf<Long>())
+    @Volatile
+    private var lastSonicRecoveryAtMs: Long = 0L
+    @Volatile
+    private var lastSonicRecoverySongId: Long = -1L
 
     // State flows MUST be initialized before audioFocusManager, player, forwardingPlayer, or mediaSession
     private val _playbackState = MutableStateFlow(PlaybackState())
@@ -1326,8 +1377,9 @@ class PlaybackManager(
             }
             .build()
 
+        val effectiveUri = resolvedFileUriOverrides[song.id] ?: song.contentUri
         return MediaItem.Builder()
-            .setUri(song.contentUri)
+            .setUri(effectiveUri)
             .setMediaId(song.id.toString())
             .setMediaMetadata(metadata)
             .build()
@@ -2472,6 +2524,9 @@ class PlaybackManager(
                 crossfadeNormalizerProcessor.setTrack(song.id, song.path)
                 val targetStartPos = if (seekPosition) safePos else 0L
                 val mediaItem = buildMediaItem(song, loadArtworkBytes = false)
+                runCatching {
+                    player.setPlaybackParameters(androidx.media3.common.PlaybackParameters(1f, 1f))
+                }
                 player.setMediaItems(listOf(mediaItem), 0, targetStartPos)
                 player.prepare()
                 if (isPlaying) {
@@ -2507,12 +2562,21 @@ class PlaybackManager(
                 com.example.widget.WidgetUpdateManager.updateAllWidgets(context, _playbackState.value)
             } else {
                 _playbackState.value = _playbackState.value.copy(repeatMode = Player.REPEAT_MODE_OFF, isShuffleEnabled = false)
+                runCatching {
+                    if (player.playbackParameters.speed != 1f || player.playbackParameters.pitch != 1f) {
+                        player.setPlaybackParameters(androidx.media3.common.PlaybackParameters(1f, 1f))
+                    }
+                }
                 if (seekPosition) {
-                    seekTo(safePos)
+                    currentPositionMs = safePos
+                    _playbackPositionMs.value = safePos
+                    player.seekTo(safePos)
                 }
                 if (isPlaying) {
                     if (player.playbackState == Player.STATE_ENDED) {
-                        seekTo(safePos)
+                        currentPositionMs = safePos
+                        _playbackPositionMs.value = safePos
+                        player.seekTo(safePos)
                         player.prepare()
                     } else if (player.playbackState == Player.STATE_IDLE) {
                         player.prepare()
@@ -2529,13 +2593,19 @@ class PlaybackManager(
         }
     }
 
-    /** Corrects local clock drift from server state without sending a seek command. */
+    /**
+     * Corrects local clock drift from server state without sending a seek command, writing to disk,
+     * or triggering heavy widget/notification redraws that would stall audio sync.
+     */
     fun seekJamPlayback(positionMs: Long) {
         if (!jamPlaybackActive) return
         val wasApplying = applyingJamSnapshot
         applyingJamSnapshot = true
         try {
-            seekTo(positionMs)
+            val safePos = positionMs.coerceAtLeast(0L)
+            currentPositionMs = safePos
+            _playbackPositionMs.value = safePos
+            player.seekTo(safePos)
         } finally {
             applyingJamSnapshot = wasApplying
         }
@@ -3914,18 +3984,97 @@ class PlaybackManager(
             }
 
             override fun onPlayerError(error: PlaybackException) {
+                val activeSong = _playbackState.value.currentSong
+                val localFallbackFile = activeSong?.path?.takeIf(String::isNotBlank)
+                    ?.let { java.io.File(it) }
+                    ?.takeIf { it.isFile && it.canRead() && it.length() > 0L }
+                val canTryFileFallback = activeSong != null &&
+                    localFallbackFile != null &&
+                    !fileFallbackAttemptedSongIds.contains(activeSong.id) &&
+                    !activeSong.contentUriString.startsWith("file://", ignoreCase = true)
+
+                val recoveryKind = classifyPlayerError(
+                    error = error,
+                    errorCode = error.errorCode,
+                    hasReadableLocalFallback = canTryFileFallback
+                )
+
+                // 1. Auto-recover from Media3 SonicAudioProcessor pitch/speed buffer errors by locking 1.0x speed
+                if (recoveryKind == PlayerErrorRecoveryKind.SONIC_AUDIO_PROCESSOR_RESET) {
+                    val nowRealtime = android.os.SystemClock.elapsedRealtime()
+                    val songId = activeSong?.id ?: -1L
+                    val canRetrySonic = (songId != lastSonicRecoverySongId) || (nowRealtime - lastSonicRecoveryAtMs > 2_500L)
+                    lastSonicRecoveryAtMs = nowRealtime
+                    lastSonicRecoverySongId = songId
+                    runCatching {
+                        player.setPlaybackParameters(androidx.media3.common.PlaybackParameters(1f, 1f))
+                    }
+                    if (canRetrySonic && player.mediaItemCount > 0) {
+                        val resumePos = currentPositionMs.coerceAtLeast(0L)
+                        val resumeIdx = player.currentMediaItemIndex.coerceIn(0, player.mediaItemCount - 1)
+                        val shouldResume = _playbackState.value.isPlaying || player.playWhenReady
+                        player.seekTo(resumeIdx, resumePos)
+                        player.prepare()
+                        if (shouldResume) {
+                            player.playWhenReady = true
+                            player.play()
+                            startProgressTracker()
+                        }
+                        _playbackState.value = _playbackState.value.copy(playbackError = null)
+                        return
+                    }
+                }
+
+                // 2. Auto-heal stale MediaStore content:// URIs when the audio file still exists on disk
+                if (recoveryKind == PlayerErrorRecoveryKind.STALE_URI_FILE_FALLBACK &&
+                    activeSong != null &&
+                    localFallbackFile != null
+                ) {
+                    fileFallbackAttemptedSongIds.add(activeSong.id)
+                    val fileUri = android.net.Uri.fromFile(localFallbackFile)
+                    resolvedFileUriOverrides[activeSong.id] = fileUri
+                    val idx = player.currentMediaItemIndex
+                    if (idx in 0 until player.mediaItemCount) {
+                        val resumePos = currentPositionMs.coerceAtLeast(0L)
+                        val shouldResume = _playbackState.value.isPlaying || player.playWhenReady
+                        val healedItem = buildMediaItem(activeSong, loadArtworkBytes = false)
+                        player.replaceMediaItem(idx, healedItem)
+                        player.seekTo(idx, resumePos)
+                        player.prepare()
+                        if (shouldResume) {
+                            player.playWhenReady = true
+                            player.play()
+                            startProgressTracker()
+                        }
+                        _playbackState.value = _playbackState.value.copy(playbackError = null)
+                        return
+                    }
+                }
+
                 consecutiveErrorCount++
+                if (activeSong != null && recoveryKind == PlayerErrorRecoveryKind.MISSING_FILE_SKIP) {
+                    resolvedFileUriOverrides.remove(activeSong.id)
+                }
                 com.example.util.CrashReporter.logNonFatal(
                     context,
                     "PlayerError",
                     error,
                     mapOf(
                         "errorCode" to error.errorCodeName,
-                        "currentSong" to (_playbackState.value.currentSong?.displayTitle ?: "None")
+                        "recoveryKind" to recoveryKind.name,
+                        "currentSong" to (activeSong?.displayTitle ?: "None")
                     )
                 )
+                val friendlyError = when (recoveryKind) {
+                    PlayerErrorRecoveryKind.MISSING_FILE_SKIP ->
+                        "Track file is missing or was removed from storage"
+                    PlayerErrorRecoveryKind.SONIC_AUDIO_PROCESSOR_RESET ->
+                        "Audio speed processor reset; playback stabilized"
+                    else ->
+                        "Playback error: ${error.localizedMessage ?: "File inaccessible"}"
+                }
                 _playbackState.value = _playbackState.value.copy(
-                    playbackError = "Playback error: ${error.localizedMessage ?: "File inaccessible"}",
+                    playbackError = friendlyError,
                     isPlaying = false
                 )
                 stopProgressTracker()
@@ -3937,7 +4086,9 @@ class PlaybackManager(
                     player.play()
                 } else {
                     consecutiveErrorCount = 0
-                    player.prepare()
+                    if (recoveryKind != PlayerErrorRecoveryKind.MISSING_FILE_SKIP) {
+                        player.prepare()
+                    }
                 }
             }
         }

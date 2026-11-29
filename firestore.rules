@@ -9,6 +9,13 @@ service cloud.firestore {
       return member(sessionId)
         && get(/databases/$(database)/documents/jamSessions/$(sessionId)).data.hostUid == request.auth.uid;
     }
+    function isExpiredJamHost(sessionId) {
+      let session = get(/databases/$(database)/documents/jamSessions/$(sessionId)).data;
+      return signedIn()
+        && session.hostUid == request.auth.uid
+        && session.createdAt is timestamp
+        && session.createdAt <= request.time - duration.value(2, 'd');
+    }
     function featureEnabled(sessionId, featureId) {
       let permissions = get(/databases/$(database)/documents/jamSessions/$(sessionId)).data.get('permissions', {});
       return (featureId == 'sharedRecommendations'
@@ -53,9 +60,10 @@ service cloud.firestore {
       // Session IDs are random and are obtained from an invitation. Signed-in invitees need
       // to read active session metadata before the transaction can decide whether to join.
       allow get: if member(sessionId)
+        || (signedIn() && resource.data.hostUid == request.auth.uid)
         || (signedIn() && resource.data.status == 'ACTIVE')
         || (signedIn() && request.auth.uid in resource.data.get('kickedUids', []));
-      allow list: if false;
+      allow list: if signedIn() && resource.data.hostUid == request.auth.uid;
       allow create: if signedIn()
         && request.resource.data.hostUid == request.auth.uid
         && request.resource.data.status == 'ACTIVE'
@@ -130,11 +138,14 @@ service cloud.firestore {
           host(sessionId)
             || (request.resource.data.status == 'CLOSED'
               && request.resource.data.participantCount < 2));
-      allow delete: if false;
+      allow delete: if signedIn()
+        && resource.data.hostUid == request.auth.uid
+        && resource.data.createdAt is timestamp
+        && resource.data.createdAt <= request.time - duration.value(2, 'd');
 
       match /participants/{participantUid} {
-        allow get: if signedIn() && (participantUid == request.auth.uid || member(sessionId));
-        allow list: if member(sessionId);
+        allow get: if signedIn() && (participantUid == request.auth.uid || member(sessionId) || isExpiredJamHost(sessionId));
+        allow list: if member(sessionId) || isExpiredJamHost(sessionId);
         allow create: if signedIn() && participantUid == request.auth.uid && (
           (getAfter(/databases/$(database)/documents/jamSessions/$(sessionId)).data.hostUid == request.auth.uid
             && request.resource.data.role == 'HOST')
@@ -143,25 +154,25 @@ service cloud.firestore {
         allow update: if member(sessionId) && (participantUid == request.auth.uid || host(sessionId))
           && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['displayName', 'photoUrl', 'lastSeenAt', 'role', 'fcmToken'])
           && (!request.resource.data.diff(resource.data).affectedKeys().hasAny(['role']) || host(sessionId));
-        allow delete: if member(sessionId) && (
+        allow delete: if isExpiredJamHost(sessionId) || (member(sessionId) && (
           participantUid == request.auth.uid
           || (host(sessionId)
             && getAfter(/databases/$(database)/documents/jamSessions/$(sessionId)).data.get('lastRemovedUid', '') == participantUid
             && participantUid in getAfter(/databases/$(database)/documents/jamSessions/$(sessionId)).data.get('kickedUids', [])
             && getAfter(/databases/$(database)/documents/jamSessions/$(sessionId)).data.participantCount
-              == get(/databases/$(database)/documents/jamSessions/$(sessionId)).data.participantCount - 1));
+              == get(/databases/$(database)/documents/jamSessions/$(sessionId)).data.participantCount - 1)));
       }
 
       match /queue/{queueItemId} {
-        allow read: if member(sessionId);
+        allow read: if member(sessionId) || isExpiredJamHost(sessionId);
         allow create, update: if member(sessionId)
           && request.resource.data.keys().hasOnly(['track', 'position', 'addedByUid', 'addedAt', 'source']);
-        allow delete: if member(sessionId);
+        allow delete: if member(sessionId) || isExpiredJamHost(sessionId);
       }
 
       // Each member publishes compact, opaque match hashes only. Audio and filenames remain local.
       match /libraryIndex/{indexDocumentId} {
-        allow read: if member(sessionId);
+        allow read: if member(sessionId) || isExpiredJamHost(sessionId);
         allow create, update: if member(sessionId)
           && request.resource.data.ownerUid == request.auth.uid
           && request.resource.data.schemaVersion == 1
@@ -193,11 +204,11 @@ service cloud.firestore {
               && request.resource.data.keys is list
               && request.resource.data.keys.size() <= 200)
           );
-        allow delete: if member(sessionId) && resource.data.ownerUid == request.auth.uid;
+        allow delete: if (member(sessionId) && resource.data.ownerUid == request.auth.uid) || isExpiredJamHost(sessionId);
       }
 
       match /recommendations/{recommendationId} {
-        allow read: if member(sessionId);
+        allow read: if member(sessionId) || isExpiredJamHost(sessionId);
         allow create: if member(sessionId)
           && request.resource.data.proposerUid == request.auth.uid
           && request.resource.data.recommendationType in ['LOCAL_SONG', 'SHARED_LIBRARY']
@@ -209,11 +220,11 @@ service cloud.firestore {
             'votes', 'approvalCount', 'rejectionCount', 'status', 'downloads', 'checksum', 'fileSize',
             'contentType', 'uploadProgress', 'uploadStatus', 'failureReason', 'transferExpiresAt'
           ]);
-        allow delete: if false;
+        allow delete: if isExpiredJamHost(sessionId);
       }
 
       match /featureRequests/{featureId} {
-        allow read: if member(sessionId);
+        allow read: if member(sessionId) || isExpiredJamHost(sessionId);
         allow create: if member(sessionId)
           && validFeatureId(featureId)
           && get(/databases/$(database)/documents/jamSessions/$(sessionId)).data.status == 'ACTIVE'
@@ -276,12 +287,13 @@ service cloud.firestore {
               && request.resource.data.resolvedAt == request.time
               && request.resource.data.get('blockedUids', []) == resource.data.get('blockedUids', []))
           );
-        allow delete: if false;
+        allow delete: if isExpiredJamHost(sessionId);
       }
 
       match /peerTransfers/{transferId} {
-        allow read: if member(sessionId)
-          && (resource == null || resource.data.senderUid == request.auth.uid || resource.data.recipientUid == request.auth.uid);
+        allow read: if isExpiredJamHost(sessionId)
+          || (member(sessionId)
+            && (resource == null || resource.data.senderUid == request.auth.uid || resource.data.recipientUid == request.auth.uid));
         allow create: if member(sessionId)
           && (featureEnabled(sessionId, 'localSongSharing') || host(sessionId))
           && request.resource.data.senderUid == request.auth.uid
@@ -296,27 +308,34 @@ service cloud.firestore {
           && request.resource.data.diff(resource.data).affectedKeys().hasOnly([
             'answerSdp', 'status', 'completedAtMs', 'offerSdp', 'mode', 'chunkIndex', 'chunkTotal', 'chunkBase64', 'ackedChunkIndex'
           ]);
-        allow delete: if member(sessionId)
-          && (resource.data.senderUid == request.auth.uid || resource.data.recipientUid == request.auth.uid);
+        allow delete: if isExpiredJamHost(sessionId)
+          || (member(sessionId)
+            && (resource.data.senderUid == request.auth.uid || resource.data.recipientUid == request.auth.uid));
       }
 
       match /commands/{commandId} {
-        allow read: if member(sessionId);
+        allow read: if member(sessionId) || isExpiredJamHost(sessionId);
         allow create: if member(sessionId) && request.resource.data.actorUid == request.auth.uid;
-        allow update, delete: if false;
+        allow update: if false;
+        allow delete: if isExpiredJamHost(sessionId);
       }
     }
 
     match /jamInvitations/{inviteHash} {
       allow get: if signedIn();
-      allow list: if false;
+      allow list: if signedIn() && resource.data.hostUid == request.auth.uid;
       allow create: if signedIn()
         && getAfter(/databases/$(database)/documents/jamSessions/$(request.resource.data.sessionId)).data.hostUid == request.auth.uid
         && request.resource.data.active == true;
       allow update: if signedIn()
         && get(/databases/$(database)/documents/jamSessions/$(resource.data.sessionId)).data.hostUid == request.auth.uid
         && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['active']);
-      allow delete: if false;
+      allow delete: if signedIn()
+        && resource.data.createdAt is timestamp
+        && resource.data.createdAt <= request.time - duration.value(2, 'd')
+        && (resource.data.get('hostUid', '') == request.auth.uid
+          || (exists(/databases/$(database)/documents/jamSessions/$(resource.data.sessionId))
+            && get(/databases/$(database)/documents/jamSessions/$(resource.data.sessionId)).data.hostUid == request.auth.uid));
     }
 
     match /{document=**} { allow read, write: if false; }

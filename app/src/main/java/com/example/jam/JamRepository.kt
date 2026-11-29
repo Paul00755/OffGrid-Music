@@ -491,6 +491,114 @@ class JamRepository(
         awaitClose { registration.remove() }
     }
 
+    /**
+     * Automatically deletes expired Jam sessions (along with all child subcollections and linked
+     * invitation docs) and standalone Jam invitations owned by the signed-in user that are older
+     * than 2 days ([EXPIRED_JAM_RETENTION_MS]). Throttled to once per [CLEANUP_THROTTLE_MS] so it
+     * never adds overhead to normal app usage.
+     */
+    suspend fun cleanupExpiredJamCloudData(
+        context: android.content.Context,
+        force: Boolean = false,
+        nowMs: Long = System.currentTimeMillis(),
+        maxSessionsPerRun: Int = 20
+    ): Int {
+        val uid = authManager.currentUser?.uid?.takeIf(String::isNotBlank) ?: return 0
+        val prefs = context.getSharedPreferences(CLEANUP_PREFS, android.content.Context.MODE_PRIVATE)
+        val throttleKey = "last_cleanup_$uid"
+        val lastRunMs = prefs.getLong(throttleKey, 0L)
+        if (!force && lastRunMs > 0L && (nowMs - lastRunMs) < CLEANUP_THROTTLE_MS) {
+            return 0
+        }
+        prefs.edit().putLong(throttleKey, nowMs).apply()
+
+        var deletedCount = 0
+        val subcollections = listOf(
+            PARTICIPANTS,
+            QUEUE,
+            LIBRARY_INDEX,
+            RECOMMENDATIONS,
+            FEATURE_REQUESTS,
+            PEER_TRANSFERS,
+            COMMANDS
+        )
+
+        // 1. Delete host's expired jamSessions (> 2 days old), linked invitations, and child subcollections
+        val ownedSessions = runCatching {
+            firestore.collection(SESSIONS)
+                .whereEqualTo("hostUid", uid)
+                .limit(50L)
+                .get()
+                .await()
+                .documents
+        }.getOrDefault(emptyList())
+
+        val expiredSessions = ownedSessions.filter { doc ->
+            val createdMs = doc.getTimestamp("createdAt")?.toDate()?.time
+                ?: doc.getLong("createdAtMs")
+                ?: 0L
+            isExpiredForCloudCleanup(createdMs, nowMs)
+        }.take(maxSessionsPerRun.coerceAtLeast(1))
+
+        for (sessionDoc in expiredSessions) {
+            // Delete linked jamInvitation BEFORE deleting parent session so legacy invitations
+            // (without hostUid field) still authorize via parent session hostUid lookup.
+            val inviteHash = sessionDoc.getString("inviteCodeHash")?.takeIf(String::isNotBlank)
+            if (inviteHash != null) {
+                runCatching {
+                    firestore.collection(INVITATIONS).document(inviteHash).delete().await()
+                    deletedCount++
+                }
+            }
+            for (subName in subcollections) {
+                runCatching {
+                    deleteCollectionDocuments(sessionDoc.reference.collection(subName))
+                }
+            }
+            runCatching {
+                sessionDoc.reference.delete().await()
+                deletedCount++
+            }
+        }
+
+        // 2. Delete any standalone expired jamInvitations (> 2 days old) owned by this user
+        val ownedInvites = runCatching {
+            firestore.collection(INVITATIONS)
+                .whereEqualTo("hostUid", uid)
+                .limit(50L)
+                .get()
+                .await()
+                .documents
+        }.getOrDefault(emptyList())
+
+        val expiredInvites = ownedInvites.filter { doc ->
+            val createdMs = doc.getTimestamp("createdAt")?.toDate()?.time ?: 0L
+            isExpiredForCloudCleanup(createdMs, nowMs)
+        }
+        if (expiredInvites.isNotEmpty()) {
+            expiredInvites.chunked(400).forEach { chunk ->
+                runCatching {
+                    val batch = firestore.batch()
+                    chunk.forEach { batch.delete(it.reference) }
+                    batch.commit().await()
+                    deletedCount += chunk.size
+                }
+            }
+        }
+        return deletedCount
+    }
+
+    private suspend fun deleteCollectionDocuments(collection: com.google.firebase.firestore.CollectionReference) {
+        while (true) {
+            val docs = collection.limit(200L).get().await().documents
+            if (docs.isEmpty()) break
+            val batch = firestore.batch()
+            docs.forEach { batch.delete(it.reference) }
+            batch.commit().await()
+            if (docs.size < 200) break
+        }
+    }
+
     /** Spark-compatible operations: Firestore stores Jam metadata only; no callable/server storage. */
     private suspend fun call(name: String, data: Map<String, Any>): Map<String, Any?> = try {
         val uid = authManager.currentUser?.uid?.takeIf(String::isNotBlank)
@@ -538,6 +646,8 @@ class JamRepository(
         val maxParticipants = ((data["maxParticipants"] as? Number)?.toInt() ?: MAX_PARTICIPANTS)
             .coerceIn(2, MAX_PARTICIPANTS)
         val currentVersion = com.example.BuildConfig.VERSION_NAME.trim()
+        val nowMs = System.currentTimeMillis()
+        val expireAtTimestamp = Timestamp(java.util.Date(nowMs + EXPIRED_JAM_RETENTION_MS))
         val playback = mapOf("sharedTrackId" to "", "queueItemId" to "", "isPlaying" to false, "positionMs" to 0L,
             "playbackSpeed" to 1.0, "updatedAt" to Timestamp.now(), "revision" to 0L, "commandId" to "",
             "commandType" to "CREATE", "actorUid" to uid, "step" to 0)
@@ -545,11 +655,13 @@ class JamRepository(
             tx.set(session, mapOf("hostUid" to uid, "status" to "ACTIVE", "participantCount" to 1,
                 "maxParticipants" to maxParticipants, "started" to false, "formerHostUids" to emptyList<String>(),
                 "kickedUids" to emptyList<String>(), "inviteCodeHash" to inviteHash, "createdAt" to Timestamp.now(),
+                "expireAt" to expireAtTimestamp,
                 "permissions" to data["permissions"], "playback" to playback, "revision" to 1L, "queueRevision" to 0L,
                 "hostAppVersion" to currentVersion))
             tx.set(member, participantRecord(uid, data["displayName"] as? String, data["photoUrl"] as? String, true) + mapOf("invitationHash" to inviteHash))
-            tx.set(invite, mapOf("sessionId" to id, "active" to true, "createdAt" to Timestamp.now(),
-                "expiresAt" to Timestamp(java.util.Date(System.currentTimeMillis() + INVITE_LIFETIME_MS)),
+            tx.set(invite, mapOf("sessionId" to id, "hostUid" to uid, "active" to true, "createdAt" to Timestamp.now(),
+                "expiresAt" to expireAtTimestamp,
+                "expireAt" to expireAtTimestamp,
                 "hostAppVersion" to currentVersion))
             null
         }.await()
@@ -1812,19 +1924,33 @@ class JamRepository(
     companion object {
         const val MAX_PARTICIPANTS = 10
         const val MAX_QUEUE_SIZE = 200
+        const val MAX_LIBRARY_MATCH_KEYS = 20_000
+        const val EXPIRED_JAM_RETENTION_MS = 2L * 24L * 60L * 60L * 1000L // 2 days (48 hours)
+        private const val CLEANUP_THROTTLE_MS = 6L * 60L * 60L * 1000L // max once per 6 hours
+        private const val CLEANUP_PREFS = "offgrid_jam_cloud_cleanup"
         private const val INVITE_CODE_LENGTH = 16
         private const val VOTE_WINDOW_MS = 30_000L
-        private const val INVITE_LIFETIME_MS = 7 * 24 * 60 * 60_000L
+        private const val INVITE_LIFETIME_MS = EXPIRED_JAM_RETENTION_MS
         private const val SESSIONS = "jamSessions"
+        private const val INVITATIONS = "jamInvitations"
         private const val PARTICIPANTS = "participants"
         private const val QUEUE = "queue"
         private const val RECOMMENDATIONS = "recommendations"
         private const val FEATURE_REQUESTS = "featureRequests"
         private const val LIBRARY_INDEX = "libraryIndex"
+        private const val PEER_TRANSFERS = "peerTransfers"
+        private const val COMMANDS = "commands"
         private const val LIBRARY_INDEX_SCHEMA_VERSION = 1
         private const val LIBRARY_MATCH_KEYS_PER_CHUNK = 200
-        private const val MAX_LIBRARY_MATCH_KEYS = 20_000
         private const val MAX_RECOMMENDATIONS = 30
+
+        internal fun isExpiredForCloudCleanup(
+            createdAtMs: Long,
+            nowMs: Long = System.currentTimeMillis()
+        ): Boolean {
+            if (createdAtMs <= 0L) return false
+            return (nowMs - createdAtMs) >= EXPIRED_JAM_RETENTION_MS
+        }
 
         internal fun aggregateClockCalibrationProbes(probes: List<Pair<Long, Long>>): Pair<Long, Long>? {
             if (probes.isEmpty()) return null

@@ -223,24 +223,28 @@ class CastThemePlayAllJamFixesTest {
         assertEquals(24L, bestRttMs)
         assertTrue("Aggregated offset should converge near 420ms (was $offsetMs)", offsetMs in 418L..422L)
 
-        // Tight deadband (±5ms) -> pure 1.0x speed
+        // Speed is permanently locked to 1.0x so Media3 SonicAudioProcessor stays bypassed (zero Sonic crashes/stutter)
         assertEquals(1.0f, JamFeatureController.computeJamPllSpeed(0L), 0.0001f)
-        assertEquals(1.0f, JamFeatureController.computeJamPllSpeed(5L), 0.0001f)
-        assertEquals(1.0f, JamFeatureController.computeJamPllSpeed(-5L), 0.0001f)
+        assertEquals(1.0f, JamFeatureController.computeJamPllSpeed(45L), 0.0001f)
+        assertEquals(1.0f, JamFeatureController.computeJamPllSpeed(-120L), 0.0001f)
 
-        // Behind reference (+12ms, +45ms, +120ms) -> proportional catch-up capped at 1.05x
-        val speedSmallBehind = JamFeatureController.computeJamPllSpeed(12L)
-        val speedMediumBehind = JamFeatureController.computeJamPllSpeed(45L)
-        val speedLargeBehind = JamFeatureController.computeJamPllSpeed(120L)
-        assertTrue(speedSmallBehind > 1.0f && speedSmallBehind < speedMediumBehind)
-        assertTrue(speedMediumBehind <= speedLargeBehind && speedLargeBehind <= 1.05f)
-
-        // Ahead of reference (-12ms, -45ms, -120ms) -> proportional slow-down floored at 0.95x
-        val speedSmallAhead = JamFeatureController.computeJamPllSpeed(-12L)
-        val speedMediumAhead = JamFeatureController.computeJamPllSpeed(-45L)
-        val speedLargeAhead = JamFeatureController.computeJamPllSpeed(-120L)
-        assertTrue(speedSmallAhead < 1.0f && speedSmallAhead > speedMediumAhead)
-        assertTrue(speedMediumAhead >= speedLargeAhead && speedLargeAhead >= 0.95f)
+        // Sustained drift guard: ignores jitter < 95ms, settling window, < 3 consecutive samples, or active cooldown
+        assertEquals(
+            JamFeatureController.JamDriftDecision.NONE,
+            JamFeatureController.decideDriftCorrection(driftMs = 45L, consecutiveSameSignSamples = 5, elapsedSinceLastCorrectionMs = 10_000L, isPostSeekSettling = false)
+        )
+        assertEquals(
+            JamFeatureController.JamDriftDecision.NONE,
+            JamFeatureController.decideDriftCorrection(driftMs = 130L, consecutiveSameSignSamples = 2, elapsedSinceLastCorrectionMs = 10_000L, isPostSeekSettling = false)
+        )
+        assertEquals(
+            JamFeatureController.JamDriftDecision.NONE,
+            JamFeatureController.decideDriftCorrection(driftMs = 130L, consecutiveSameSignSamples = 3, elapsedSinceLastCorrectionMs = 2_000L, isPostSeekSettling = false)
+        )
+        assertEquals(
+            JamFeatureController.JamDriftDecision.SEEK,
+            JamFeatureController.decideDriftCorrection(driftMs = 130L, consecutiveSameSignSamples = 3, elapsedSinceLastCorrectionMs = 6_000L, isPostSeekSettling = false)
+        )
     }
 
     @Test

@@ -84,11 +84,7 @@ data class ReleaseInfo(
         return String.format(Locale.US, "%.1f MB", mb)
     }
 
-    /**
-     * Serializes this release (including any aggregated multi-release changelog body)
-     * into the GitHub-compatible JSON format stored in local cache.
-     */
-    fun toCacheJsonString(): String {
+    fun toJsonObject(): JSONObject {
         val root = JSONObject()
         root.put("tag_name", tagName)
         root.put("name", name)
@@ -107,8 +103,14 @@ data class ReleaseInfo(
             assets.put(asset)
             root.put("assets", assets)
         }
-        return root.toString()
+        return root
     }
+
+    /**
+     * Serializes this release (including any aggregated multi-release changelog body)
+     * into the GitHub-compatible JSON format stored in local cache.
+     */
+    fun toCacheJsonString(): String = toJsonObject().toString()
 
     companion object {
         const val DEFAULT_RELEASE_URL = "https://github.com/Paul00755/OffGrid-Music/releases"
@@ -486,6 +488,12 @@ data class ReleaseInfo(
             } catch (_: Exception) {
                 null
             }
+        }
+
+        fun serializeReleaseListJson(releases: List<ReleaseInfo>): String {
+            val array = JSONArray()
+            releases.forEach { array.put(it.toJsonObject()) }
+            return array.toString()
         }
 
         /**

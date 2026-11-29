@@ -119,6 +119,9 @@ class AppUpdateRepository(
                                     _updateState.value = upToDate
                                     return@withLock upToDate
                                 }
+                                preferences.setCachedRecentReleasesJson(
+                                    ReleaseInfo.serializeReleaseListJson(releases.take(10))
+                                )
                                 val latest = releases.first()
                                 val newerReleases = releases.filter { it.version.isNewerThan(currentInstalled) }
                                 resolvedRelease = if (newerReleases.size > 1) {
@@ -218,6 +221,70 @@ class AppUpdateRepository(
             return undismissed
         }
         return checkForUpdates(isManual = true)
+    }
+
+    /**
+     * Fetches and returns update notes for the currently installed version plus the last
+     * [maxCount - 1] previous versions (default: 3 versions total — current + 2 previous),
+     * using GitHub releases with local caching and bundled fallback when offline.
+     */
+    suspend fun getRecentUpdateNotes(
+        maxCount: Int = 3,
+        forceRefresh: Boolean = false
+    ): List<ReleaseInfo> = withContext(Dispatchers.IO) {
+        val targetCount = maxCount.coerceIn(1, 5)
+        val currentInstalled = installedVersion
+        var parsedReleases = runCatching {
+            ReleaseInfo.parseReleaseListJson(preferences.cachedRecentReleasesJson.first())
+        }.getOrDefault(emptyList())
+
+        val needNetworkFetch = forceRefresh ||
+            parsedReleases.size < targetCount ||
+            parsedReleases.none { sameMajorMinorPatch(it.version, currentInstalled) }
+
+        if (needNetworkFetch) {
+            val fetched = runCatching {
+                val request = Request.Builder()
+                    .url(GITHUB_RELEASES_API_URL)
+                    .header("Accept", "application/vnd.github.v3+json")
+                    .header("User-Agent", "OffGrid-Music-Android/${BuildConfig.VERSION_NAME}")
+                    .get()
+                    .build()
+                httpClient.newCall(request).execute().use { response ->
+                    if (response.code == 200) {
+                        val raw = response.body?.string().orEmpty().trim()
+                        if (raw.startsWith("[")) {
+                            val list = ReleaseInfo.parseReleaseListJson(raw)
+                            if (list.isNotEmpty()) {
+                                preferences.setCachedRecentReleasesJson(
+                                    ReleaseInfo.serializeReleaseListJson(list.take(10))
+                                )
+                            }
+                            list
+                        } else emptyList()
+                    } else emptyList()
+                }
+            }.getOrDefault(emptyList())
+            if (fetched.isNotEmpty()) {
+                parsedReleases = fetched
+            }
+        }
+
+        // Also incorporate cached single latest release if it matches current or older
+        if (parsedReleases.isEmpty()) {
+            val singleCached = runCatching {
+                ReleaseInfo.fromJsonString(preferences.cachedLatestReleaseJson.first())
+            }.getOrNull()
+            if (singleCached != null) {
+                parsedReleases = listOf(singleCached)
+            }
+        }
+
+        selectRecentUpdateNotes(
+            releases = parsedReleases,
+            installedVersion = currentInstalled,
+            maxCount = targetCount
+        )
     }
 
     /**
@@ -394,6 +461,113 @@ class AppUpdateRepository(
                     UserPreferencesRepository.getInstance(context)
                 ).also { INSTANCE = it }
             }
+        }
+
+        internal fun sameMajorMinorPatch(a: AppVersion, b: AppVersion): Boolean =
+            a.isValid && b.isValid && a.major == b.major && a.minor == b.minor && a.patch == b.patch
+
+        /**
+         * Selects the currently installed version plus the last [maxCount - 1] previous versions
+         * (sorted newest-first, deduplicated by major.minor.patch). If fewer than [maxCount]
+         * releases are available from GitHub/cache (for example while offline), fills missing
+         * version slots with clean bundled highlights without overwriting real GitHub notes.
+         */
+        internal fun selectRecentUpdateNotes(
+            releases: List<ReleaseInfo>,
+            installedVersion: AppVersion,
+            maxCount: Int = 3
+        ): List<ReleaseInfo> {
+            val limit = maxCount.coerceIn(1, 5)
+            val dedupedBySemver = LinkedHashMap<String, ReleaseInfo>()
+
+            val eligible = releases
+                .filter { rel ->
+                    if (!installedVersion.isValid || !rel.version.isValid) true
+                    else !rel.version.isNewerThan(installedVersion) || sameMajorMinorPatch(rel.version, installedVersion)
+                }
+                .sortedWith { a, b ->
+                    when {
+                        b.version.isNewerThan(a.version) -> 1
+                        a.version.isNewerThan(b.version) -> -1
+                        else -> 0
+                    }
+                }
+
+            for (rel in eligible) {
+                val key = if (rel.version.isValid) {
+                    "${rel.version.major}.${rel.version.minor}.${rel.version.patch}"
+                } else {
+                    rel.tagName.trim().lowercase()
+                }
+                val existing = dedupedBySemver[key]
+                if (existing == null || rel.body.length > existing.body.length) {
+                    dedupedBySemver[key] = rel
+                }
+            }
+
+            if (installedVersion.isValid) {
+                val expectedVersions = (0 until limit).mapNotNull { offset ->
+                    val targetPatch = installedVersion.patch - offset
+                    if (targetPatch >= 0) {
+                        AppVersion.parse("${installedVersion.major}.${installedVersion.minor}.$targetPatch")
+                            .takeIf { it.isValid }
+                    } else null
+                }
+
+                // Prefer real GitHub notes when present; only synthesize fallback for missing slots
+                for (ver in expectedVersions) {
+                    val key = "${ver.major}.${ver.minor}.${ver.patch}"
+                    if (!dedupedBySemver.containsKey(key) && dedupedBySemver.size < limit) {
+                        dedupedBySemver[key] = buildBundledFallbackRelease(ver, ver == expectedVersions.first())
+                    }
+                }
+            }
+
+            return dedupedBySemver.values
+                .sortedWith { a, b ->
+                    when {
+                        b.version.isNewerThan(a.version) -> 1
+                        a.version.isNewerThan(b.version) -> -1
+                        else -> 0
+                    }
+                }
+                .take(limit)
+        }
+
+        private fun buildBundledFallbackRelease(version: AppVersion, isCurrent: Boolean): ReleaseInfo {
+            val label = "v${version.major}.${version.minor}.${version.patch}"
+            val body = if (isCurrent) {
+                """
+                ### Highlights
+                - Refined OffGrid Jam synchronization to stay locked without audio pauses, speed jitter, or echo
+                - Upgraded cross-device Jam song matching using audio fingerprints, phonetic titles, filenames, and album duration matching
+                - Added automatic 2-day cloud cleanup for expired Jam sessions and invitations
+                - Added Update Notes in Settings to review highlights for the current version and recent releases
+
+                ### Fixes
+                - Fixed playback speed processor crashes and stale media URI file-not-found recovery
+                - Improved casting notification artwork quality and Neon Studio dual-tone artwork theming
+                """.trimIndent()
+            } else {
+                """
+                ### Highlights
+                - Compact Sleep Timer redesign with interactive clock dial and dedicated track queue selector
+                - Added Double Tone Gradient Look toggle under UI Gradient Effect settings
+                - Improved full-queue audio normalization consistency and smoother phone-call resume transitions
+
+                ### Improvements
+                - Sharper casting notification artwork, smoother Home sidebar navigation, and refined artwork color extraction
+                """.trimIndent()
+            }
+            return ReleaseInfo(
+                tagName = label,
+                name = "OffGrid Music $label",
+                body = body,
+                publishedAt = "",
+                htmlUrl = "$GITHUB_REPO_URL/releases/tag/$label",
+                apkDownloadUrl = LATEST_APK_DOWNLOAD_URL,
+                version = version
+            )
         }
 
         internal fun resetInstanceForTesting() {

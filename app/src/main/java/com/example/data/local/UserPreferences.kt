@@ -123,6 +123,7 @@ class UserPreferencesRepository(private val context: Context) {
         val DISMISSED_UPDATE_TAG = stringPreferencesKey("dismissed_update_tag")
         val LAST_UPDATE_CHECK_TIMESTAMP = longPreferencesKey("last_update_check_timestamp")
         val CACHED_LATEST_RELEASE_JSON = stringPreferencesKey("cached_latest_release_json")
+        val CACHED_RECENT_RELEASES_JSON = stringPreferencesKey("cached_recent_releases_json")
         val ONBOARDING_COMPLETED = booleanPreferencesKey("onboarding_completed")
         val THEME_MODE = stringPreferencesKey("theme_mode") // "DARK", "LIGHT", "SYSTEM"
         val UI_THEME = stringPreferencesKey("ui_theme") // "MIDNIGHT_OBSIDIAN", "PURE_AMOLED", "CYBERPUNK_NEON", etc.
@@ -2910,6 +2911,17 @@ class UserPreferencesRepository(private val context: Context) {
     }
 
     fun getCachedLatestReleaseJsonSync(): String = readStringCached("cached_latest_release_json", "")
+
+    val cachedRecentReleasesJson: Flow<String> = safeData.map { prefs ->
+        prefs[PreferenceKeys.CACHED_RECENT_RELEASES_JSON] ?: readStringCached("cached_recent_releases_json", "")
+    }
+
+    suspend fun setCachedRecentReleasesJson(json: String) {
+        writeStringCached("cached_recent_releases_json", json)
+        context.dataStore.edit { it[PreferenceKeys.CACHED_RECENT_RELEASES_JSON] = json }
+    }
+
+    fun getCachedRecentReleasesJsonSync(): String = readStringCached("cached_recent_releases_json", "")
 
     fun getLastNotifiedUpdateTagSync(): String = readStringCached("last_notified_update_tag", "")
 

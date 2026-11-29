@@ -2026,7 +2026,7 @@ fun SettingsScreen(
             )
             val matchOtherUpdates = matchesSettingsTokens(
                 searchTokens,
-                "update", "updates", "github", "version", "release", "releases", "apk", "changelog", "new version", "notification"
+                "update", "updates", "github", "version", "release", "releases", "apk", "changelog", "notes", "update notes", "highlights", "new version", "notification"
             )
             val matchOtherResetDefaults = matchesSettingsTokens(
                 searchTokens,
@@ -5910,6 +5910,57 @@ fun SettingsScreen(
                                             Icon(Icons.Default.OpenInNew, contentDescription = null, modifier = Modifier.size(14.dp))
                                             Spacer(modifier = Modifier.width(5.dp))
                                             Text("GitHub Repo", fontSize = 11.5.sp, fontWeight = FontWeight.Medium)
+                                        }
+
+                                        var showUpdateNotesDialog by remember { mutableStateOf(false) }
+                                        var recentUpdateNotes by remember { mutableStateOf<List<com.example.update.ReleaseInfo>>(emptyList()) }
+                                        var isLoadingUpdateNotes by remember { mutableStateOf(false) }
+                                        var updateNotesError by remember { mutableStateOf<String?>(null) }
+                                        var updateNotesRefreshTick by remember { mutableIntStateOf(0) }
+
+                                        LaunchedEffect(showUpdateNotesDialog, updateNotesRefreshTick) {
+                                            if (showUpdateNotesDialog) {
+                                                isLoadingUpdateNotes = true
+                                                updateNotesError = null
+                                                try {
+                                                    val repo = com.example.update.AppUpdateRepository.getInstance(context)
+                                                    recentUpdateNotes = repo.getRecentUpdateNotes(
+                                                        maxCount = 3,
+                                                        forceRefresh = updateNotesRefreshTick > 0
+                                                    )
+                                                } catch (e: Exception) {
+                                                    updateNotesError = e.message ?: "Unable to load update notes."
+                                                } finally {
+                                                    isLoadingUpdateNotes = false
+                                                }
+                                            }
+                                        }
+
+                                        OutlinedButton(
+                                            onClick = {
+                                                HapticUtils.performClickHaptic(context)
+                                                showUpdateNotesDialog = true
+                                            },
+                                            shape = CircleShape,
+                                            colors = ButtonDefaults.outlinedButtonColors(contentColor = BentoPrimary),
+                                            border = BorderStroke(1.dp, BentoPrimary.copy(alpha = 0.45f)),
+                                            contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
+                                            modifier = Modifier.testTag("settings_update_notes_button")
+                                        ) {
+                                            Icon(Icons.Default.History, contentDescription = null, modifier = Modifier.size(14.dp))
+                                            Spacer(modifier = Modifier.width(5.dp))
+                                            Text("Update Notes", fontSize = 11.5.sp, fontWeight = FontWeight.SemiBold)
+                                        }
+
+                                        if (showUpdateNotesDialog) {
+                                            com.example.ui.components.UpdateNotesDialog(
+                                                releases = recentUpdateNotes,
+                                                currentVersion = com.example.BuildConfig.VERSION_NAME,
+                                                isLoading = isLoadingUpdateNotes,
+                                                errorMessage = updateNotesError,
+                                                onRefresh = { updateNotesRefreshTick++ },
+                                                onDismiss = { showUpdateNotesDialog = false }
+                                            )
                                         }
                                     }
                                 }
