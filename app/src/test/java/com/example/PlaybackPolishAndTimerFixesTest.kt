@@ -1,20 +1,29 @@
 package com.example
 
 import android.content.Context
+import android.graphics.Bitmap
+import android.graphics.Canvas
+import android.graphics.Paint
 import android.media.AudioManager
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.test.*
 import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.core.content.ContextCompat
 import androidx.media3.common.C
 import androidx.media3.common.audio.AudioProcessor
 import androidx.test.core.app.ApplicationProvider
+import com.example.cast.OffGridCastOptionsProvider
+import com.example.data.local.UserPreferencesRepository
 import com.example.service.AudioFocusManager
 import com.example.service.AudioNormalizerProcessor
 import com.example.service.NormalizationCache
 import com.example.service.QueueLoudnessAnalyzer
 import com.example.service.SleepTimerState
 import com.example.ui.components.SleepTimerDialog
+import com.example.ui.theme.LocalGlassThemeConfig
 import com.example.ui.theme.MyApplicationTheme
+import com.example.util.ArtworkColorExtractor
 import com.example.widget.WidgetBitmapRenderer
 import com.example.widget.WidgetUpdateManager
 import org.junit.After
@@ -86,13 +95,18 @@ class PlaybackPolishAndTimerFixesTest {
         composeTestRule.onNodeWithTag("sleep_timer_dial_start_button").performScrollTo().performClick()
         assertEquals(30, startedMinutes)
 
-        // Switch to By Tracks tab and verify matching track radial dial & start button
+        // Switch to By Tracks tab and verify dedicated Track Queue Stepper + Rail (no circular track dial)
         composeTestRule.onNodeWithTag("sleep_timer_tab_tracks").performScrollTo().performClick()
-        composeTestRule.onNodeWithTag("sleep_timer_track_dial").assertExists()
+        composeTestRule.onNodeWithTag("sleep_timer_track_dial").assertDoesNotExist()
+        composeTestRule.onNodeWithTag("sleep_timer_track_selector").assertExists()
+        composeTestRule.onNodeWithTag("sleep_timer_track_queue_rail").assertExists()
         composeTestRule.onNodeWithTag("sleep_timer_tracks_caption").assertExists()
         composeTestRule.onNodeWithTag("sleep_timer_custom_track_set_button").assertExists()
+
+        // Stepper increments cleanly from default 5 -> 6 and commits
+        composeTestRule.onNodeWithTag("sleep_timer_track_increment").performScrollTo().performClick()
         composeTestRule.onNodeWithTag("sleep_timer_track_dial_start_button").performScrollTo().performClick()
-        assertEquals(5, startedTracks)
+        assertEquals(6, startedTracks)
     }
 
     @Test
@@ -284,5 +298,101 @@ class PlaybackPolishAndTimerFixesTest {
         assertTrue("Playback should be resumed after settling", playing)
 
         focusManager.unregisterCameraCallback()
+    }
+
+    @Test
+    fun neonStudioColorExtraction_picksSageGreenOverSkinTonesAndPreservesTrueBlueBrownDual() {
+        // 1. Kannazhaga-like cover: pale sage-green poster backdrop + dark hair + warm skin tones
+        val sagePortrait = Bitmap.createBitmap(64, 64, Bitmap.Config.ARGB_8888)
+        for (y in 0 until 64) {
+            for (x in 0 until 64) {
+                val color = when {
+                    x in 14..44 && y in 10..27 -> android.graphics.Color.rgb(22, 22, 24) // dark hair
+                    x in 18..44 && y in 28..45 -> android.graphics.Color.rgb(192, 148, 122) // warm human skin (~12%)
+                    else -> android.graphics.Color.rgb(186, 198, 180) // pale sage-green backdrop (~72%)
+                }
+                sagePortrait.setPixel(x, y, color)
+            }
+        }
+
+        val sageDual = ArtworkColorExtractor.findDualGradientColors(sagePortrait)
+        assertNotNull("Dual gradient should resolve for sage-green portrait cover", sageDual)
+        val topHsv = FloatArray(3)
+        val botHsv = FloatArray(3)
+        android.graphics.Color.colorToHSV(sageDual!!.first.toArgb(), topHsv)
+        android.graphics.Color.colorToHSV(sageDual.second.toArgb(), botHsv)
+        assertTrue(
+            "Top color should stay faithful sage-green (70..165°), got hue=${topHsv[0]}",
+            topHsv[0] in 70f..165f
+        )
+        assertTrue(
+            "Bottom color should stay in sage-green tonal family (70..170°) instead of terracotta/brown, got hue=${botHsv[0]}",
+            botHsv[0] in 70f..170f
+        )
+
+        // 2. True two-color artwork: vivid Blue sky top (50%) + deep Rich Brown earth bottom (50%)
+        val blueBrown = Bitmap.createBitmap(64, 64, Bitmap.Config.ARGB_8888)
+        for (y in 0 until 64) {
+            for (x in 0 until 64) {
+                val color = if (y < 32) {
+                    android.graphics.Color.rgb(28, 102, 214) // deep sky blue top
+                } else {
+                    android.graphics.Color.rgb(124, 68, 32) // rich earth brown bottom
+                }
+                blueBrown.setPixel(x, y, color)
+            }
+        }
+
+        val blueBrownDual = ArtworkColorExtractor.findDualGradientColors(blueBrown)
+        assertNotNull("Dual gradient should resolve for blue + rich brown cover", blueBrownDual)
+        val bbTop = FloatArray(3)
+        val bbBot = FloatArray(3)
+        android.graphics.Color.colorToHSV(blueBrownDual!!.first.toArgb(), bbTop)
+        android.graphics.Color.colorToHSV(blueBrownDual.second.toArgb(), bbBot)
+        assertTrue("Top should stay blue (190..245°), got hue=${bbTop[0]}", bbTop[0] in 190f..245f)
+        assertTrue("Bottom should stay warm earth brown (10..48°), got hue=${bbBot[0]}", bbBot[0] in 10f..48f)
+
+        sagePortrait.recycle()
+        blueBrown.recycle()
+    }
+
+    @Test
+    fun doubleToneGradient_defaultsOffAndUnlocksOnlyWhenGradientEffectIsEnabled() {
+        val prefs = UserPreferencesRepository(context)
+        assertFalse("Double tone gradient look must be OFF by default", prefs.getDoubleToneGradientSync())
+
+        var capturedOffConfig = true
+        var capturedOnConfig = false
+
+        composeTestRule.setContent {
+            MyApplicationTheme(
+                isGradientEffect = false,
+                isDoubleToneGradient = true,
+                dynamicArtworkDualColors = Color(0xFF1E88E5) to Color(0xFF795548)
+            ) {
+                capturedOffConfig = LocalGlassThemeConfig.current.doubleToneGradientEnabled
+            }
+            MyApplicationTheme(
+                isGradientEffect = true,
+                isDoubleToneGradient = true,
+                dynamicArtworkDualColors = Color(0xFF1E88E5) to Color(0xFF795548)
+            ) {
+                capturedOnConfig = LocalGlassThemeConfig.current.doubleToneGradientEnabled
+            }
+        }
+        composeTestRule.waitForIdle()
+        assertFalse("Double tone gradient must remain inactive when Gradient Effect is OFF", capturedOffConfig)
+        assertTrue("Double tone gradient must activate when both Gradient Effect and Double Tone are ON", capturedOnConfig)
+
+        val providerOptions = OffGridCastOptionsProvider().getCastOptions(context)
+        assertNotNull(providerOptions.castMediaOptions)
+        assertFalse(
+            "Cast SDK shadow MediaSession must be disabled so Media3 high-res notification owns casting",
+            providerOptions.castMediaOptions!!.mediaSessionEnabled
+        )
+        assertNull(
+            "Cast SDK shadow notification must be null so Media3 high-res notification owns casting",
+            providerOptions.castMediaOptions!!.notificationOptions
+        )
     }
 }

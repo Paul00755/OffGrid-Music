@@ -448,8 +448,11 @@ object ArtworkManager {
             val finalBytes = try {
                 val options = BitmapFactory.Options().apply { inJustDecodeBounds = true }
                 BitmapFactory.decodeByteArray(rawBytes, 0, rawBytes.size, options)
-                options.inSampleSize = calculateInSampleSize(options, 320, 320)
+                // Keep artwork crisp (up to ~720px, ARGB_8888) for expanded casting & media notifications
+                // while staying compact enough for safe Binder IPC (< 180 KB typical).
+                options.inSampleSize = calculateInSampleSize(options, 720, 720)
                 options.inJustDecodeBounds = false
+                options.inPreferredConfig = Bitmap.Config.ARGB_8888
                 val bmp = BitmapFactory.decodeByteArray(rawBytes, 0, rawBytes.size, options)
                 if (bmp != null) {
                     putCachedNotificationBitmap(songId, bmp, filePath)
@@ -457,7 +460,7 @@ object ArtworkManager {
                         ArtworkResolutionCache.cacheDecodedBitmapAsThumbnail(songId, bmp, filePath)
                     }
                     val stream = ByteArrayOutputStream()
-                    bmp.compress(Bitmap.CompressFormat.JPEG, 88, stream)
+                    bmp.compress(Bitmap.CompressFormat.JPEG, 94, stream)
                     stream.toByteArray()
                 } else {
                     rawBytes

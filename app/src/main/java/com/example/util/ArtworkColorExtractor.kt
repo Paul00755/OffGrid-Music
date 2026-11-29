@@ -838,7 +838,10 @@ object ArtworkColorExtractor {
             val sampleEndY = (h * 0.88f).toInt().coerceIn(1, h)
             val numBuckets = 24 // 15° per hue bucket
             val bucketCount = IntArray(numBuckets)
+            val bucketNonBrownCount = IntArray(numBuckets)
+            val bucketRichEarthCount = IntArray(numBuckets)
             val bucketWeight = FloatArray(numBuckets)
+            val bucketRawWeight = FloatArray(numBuckets)
             val bucketSumR = DoubleArray(numBuckets)
             val bucketSumG = DoubleArray(numBuckets)
             val bucketSumB = DoubleArray(numBuckets)
@@ -860,9 +863,17 @@ object ArtworkColorExtractor {
                     val value = maxC / 255f
                     val sat = if (maxC == 0) 0f else delta.toFloat() / maxC.toFloat()
 
-                    // Include rich earth tones/browns as well as vibrant blues/reds/greens without bias
-                    if (delta < 18 || value < 0.14f || sat < 0.14f) continue
-                    if (value > 0.98f && sat < 0.08f) continue
+                    // Match findProminentColor's adaptive saturation floor so subtle poster tints
+                    // (e.g. pale sage/olive-green, mist blue, pastel lavender) are faithfully captured
+                    // instead of being discarded while skin tones dominate.
+                    if (value < 0.14f || delta < 10) continue
+                    val minSatThreshold = when {
+                        value >= 0.58f -> 0.055f
+                        value >= 0.36f -> 0.085f
+                        else -> 0.13f
+                    }
+                    if (sat < minSatThreshold) continue
+                    if (value > 0.985f && sat < 0.055f) continue
 
                     var hue = when {
                         delta == 0 -> 0f
@@ -872,19 +883,39 @@ object ArtworkColorExtractor {
                     }
                     if (hue < 0f) hue += 360f
 
+                    val isMuddyBrown = isBrownOrMuddyHue(hue, sat, value)
+                    // Distinguish deep rich earth/wood/chocolate browns from pale human skin tones
+                    val isRichEarthBrown = isMuddyBrown && sat >= 0.34f && value in 0.16f..0.64f
+                    val isRichNonBrownJewel = !isMuddyBrown && (hue in 75f..355f) && sat >= 0.20f
+
                     val brightnessWeight = when {
-                        value in 0.24f..0.92f -> 1.25f
-                        else -> 0.85f
+                        value in 0.38f..0.94f -> 1.45f
+                        isRichNonBrownJewel && value in 0.18f..0.38f -> 1.25f
+                        else -> 0.80f
                     }
-                    val weight = (0.65f + sat.coerceAtMost(0.90f) * 0.65f) * brightnessWeight
+                    val satWeight = 0.70f + sat.coerceAtMost(0.88f) * 0.45f
+                    val hueBalanceWeight = when {
+                        isMuddyBrown -> 0.26f
+                        isRichNonBrownJewel -> 1.24f
+                        else -> 1.0f
+                    }
+
+                    val rawW = satWeight * brightnessWeight
+                    val weight = rawW * hueBalanceWeight
                     val idx = ((hue / 15f).toInt()) % numBuckets
 
                     bucketCount[idx]++
+                    if (!isMuddyBrown) {
+                        bucketNonBrownCount[idx]++
+                    } else if (isRichEarthBrown) {
+                        bucketRichEarthCount[idx]++
+                    }
                     bucketWeight[idx] += weight
-                    bucketSumR[idx] += r * weight.toDouble()
-                    bucketSumG[idx] += g * weight.toDouble()
-                    bucketSumB[idx] += b * weight.toDouble()
-                    bucketSumY[idx] += y * weight.toDouble()
+                    bucketRawWeight[idx] += rawW
+                    bucketSumR[idx] += r * rawW.toDouble()
+                    bucketSumG[idx] += g * rawW.toDouble()
+                    bucketSumB[idx] += b * rawW.toDouble()
+                    bucketSumY[idx] += y * rawW.toDouble()
                     totalChromatic++
                 }
             }
@@ -899,23 +930,29 @@ object ArtworkColorExtractor {
                 return bucketWeight[idx] + bucketWeight[prev] * 0.45f + bucketWeight[next] * 0.45f
             }
 
-            fun clusterStats(idx: Int): Pair<Color, Float> {
+            fun smoothedRawWeight(idx: Int): Float {
                 val prev = (idx - 1 + numBuckets) % numBuckets
                 val next = (idx + 1) % numBuckets
-                val wSum = bucketWeight[idx].toDouble() +
-                    bucketWeight[prev].toDouble() * 0.45 +
-                    bucketWeight[next].toDouble() * 0.45
-                if (wSum <= 0.0) return NEUTRAL_MONOCHROME_DUAL_TOP to (sampleEndY * 0.5f)
+                return bucketRawWeight[idx] + bucketRawWeight[prev] * 0.45f + bucketRawWeight[next] * 0.45f
+            }
+
+            fun clusterRgbAndY(idx: Int): Pair<Triple<Int, Int, Int>, Float> {
+                val prev = (idx - 1 + numBuckets) % numBuckets
+                val next = (idx + 1) % numBuckets
+                val wSum = bucketRawWeight[idx].toDouble() +
+                    bucketRawWeight[prev].toDouble() * 0.45 +
+                    bucketRawWeight[next].toDouble() * 0.45
+                if (wSum <= 0.0) return Triple(128, 128, 128) to (sampleEndY * 0.5f)
                 val r = ((bucketSumR[idx] + bucketSumR[prev] * 0.45 + bucketSumR[next] * 0.45) / wSum).toInt().coerceIn(0, 255)
                 val g = ((bucketSumG[idx] + bucketSumG[prev] * 0.45 + bucketSumG[next] * 0.45) / wSum).toInt().coerceIn(0, 255)
                 val b = ((bucketSumB[idx] + bucketSumB[prev] * 0.45 + bucketSumB[next] * 0.45) / wSum).toInt().coerceIn(0, 255)
                 val meanY = ((bucketSumY[idx] + bucketSumY[prev] * 0.45 + bucketSumY[next] * 0.45) / wSum).toFloat()
-                return Color(android.graphics.Color.rgb(r, g, b)) to meanY
+                return Triple(r, g, b) to meanY
             }
 
-            fun hueOf(c: Color): Float {
+            fun hueOf(r: Int, g: Int, b: Int): Float {
                 val arr = FloatArray(3)
-                android.graphics.Color.colorToHSV(c.toArgb(), arr)
+                android.graphics.Color.colorToHSV(android.graphics.Color.rgb(r, g, b), arr)
                 return arr[0]
             }
 
@@ -924,72 +961,157 @@ object ArtworkColorExtractor {
                 return minOf(d, 360f - d)
             }
 
-            // 1. Primary dominant cluster across the entire artwork
-            var primaryIdx = -1
-            var primarySmoothed = -1f
+            // 1. Primary dominant cluster with the same two-tier brown/skin-tone guard as Home Screen
+            var bestOverallIdx = -1
+            var bestOverallSmoothed = -1f
+            var bestNonBrownIdx = -1
+            var bestNonBrownSmoothed = -1f
+            var bestNonBrownClusterPixels = 0
+
             for (i in 0 until numBuckets) {
                 if (bucketCount[i] == 0) continue
-                val sw = smoothedWeight(i)
-                if (sw > primarySmoothed) {
-                    primarySmoothed = sw
-                    primaryIdx = i
-                }
-            }
-            if (primaryIdx < 0) return NEUTRAL_MONOCHROME_DUAL_TOP to NEUTRAL_MONOCHROME_DUAL_BOTTOM
-
-            val (primaryColor, primaryMeanY) = clusterStats(primaryIdx)
-            val primaryHue = hueOf(primaryColor)
-
-            // 2. Secondary distinct dominant cluster (>= 32° hue separation)
-            var secondaryIdx = -1
-            var secondarySmoothed = -1f
-            var secondaryClusterPixels = 0
-            for (i in 0 until numBuckets) {
-                if (bucketCount[i] == 0) continue
-                val bucketCenterHue = i * 15f + 7.5f
-                if (angularDist(bucketCenterHue, primaryHue) < 32f) continue
                 val prev = (i - 1 + numBuckets) % numBuckets
                 val next = (i + 1) % numBuckets
                 val sw = smoothedWeight(i)
-                val pxCount = bucketCount[i] + bucketCount[prev] + bucketCount[next]
-                if (sw > secondarySmoothed) {
-                    secondarySmoothed = sw
-                    secondaryIdx = i
-                    secondaryClusterPixels = pxCount
+                if (sw > bestOverallSmoothed) {
+                    bestOverallSmoothed = sw
+                    bestOverallIdx = i
+                }
+                val (rgb, _) = clusterRgbAndY(i)
+                val nonBrownPx = bucketNonBrownCount[i] + bucketNonBrownCount[prev] + bucketNonBrownCount[next]
+                if (!isBrownBucket(i, rgb.first, rgb.second, rgb.third) && bucketNonBrownCount[i] > 0) {
+                    if (sw > bestNonBrownSmoothed) {
+                        bestNonBrownSmoothed = sw
+                        bestNonBrownIdx = i
+                        bestNonBrownClusterPixels = nonBrownPx
+                    }
                 }
             }
 
-            val hasDistinctSecondary = secondaryIdx >= 0 &&
-                (secondaryClusterPixels >= (totalChromatic * 0.055f).toInt().coerceAtLeast(6) ||
-                    secondarySmoothed >= primarySmoothed * 0.14f)
+            val primaryIdx = if (bestOverallIdx >= 0 && bestNonBrownIdx >= 0 && bestOverallIdx != bestNonBrownIdx) {
+                val (winRgb, _) = clusterRgbAndY(bestOverallIdx)
+                val overallIsBrown = isBrownBucket(bestOverallIdx, winRgb.first, winRgb.second, winRgb.third)
+                val nonBrownShare = bestNonBrownClusterPixels.toFloat() / totalChromatic.toFloat()
+                val hasMeaningfulNonBrown =
+                    bestNonBrownClusterPixels >= 10 &&
+                        (nonBrownShare >= 0.085f || bestNonBrownSmoothed >= bestOverallSmoothed * 0.22f)
+                if (overallIsBrown && hasMeaningfulNonBrown) bestNonBrownIdx else bestOverallIdx
+            } else {
+                bestOverallIdx
+            }
 
-            fun shapeVibrantStageColor(c: Color): Color {
+            if (primaryIdx < 0) return NEUTRAL_MONOCHROME_DUAL_TOP to NEUTRAL_MONOCHROME_DUAL_BOTTOM
+
+            val (primaryRgb, primaryMeanY) = clusterRgbAndY(primaryIdx)
+            val primaryColor = Color(android.graphics.Color.rgb(primaryRgb.first, primaryRgb.second, primaryRgb.third))
+            val primaryHue = hueOf(primaryRgb.first, primaryRgb.second, primaryRgb.third)
+            val primarySmoothed = smoothedWeight(primaryIdx)
+            val primaryRawSmoothed = smoothedRawWeight(primaryIdx)
+
+            // 2. Secondary distinct dominant cluster (>= 34° hue separation):
+            //    - Prefer a genuine non-brown secondary color (e.g. blue + magenta, green + gold).
+            //    - Allow a rich earth-brown secondary (e.g. blue sky + brown earth/wood) ONLY when it has
+            //      substantial artwork coverage (>= 22% of chromatic pixels AND predominantly deep earth brown,
+            //      NOT incidental pale human skin tones).
+            var bestNonBrownSecIdx = -1
+            var bestNonBrownSecSmoothed = -1f
+            var bestNonBrownSecPixels = 0
+
+            var bestEarthSecIdx = -1
+            var bestEarthSecRawSmoothed = -1f
+            var bestEarthSecPixels = 0
+            var bestEarthSecRichPixels = 0
+
+            for (i in 0 until numBuckets) {
+                if (bucketCount[i] == 0) continue
+                val bucketCenterHue = i * 15f + 7.5f
+                if (angularDist(bucketCenterHue, primaryHue) < 34f) continue
+                val prev = (i - 1 + numBuckets) % numBuckets
+                val next = (i + 1) % numBuckets
+                val (rgb, _) = clusterRgbAndY(i)
+                val candHue = hueOf(rgb.first, rgb.second, rgb.third)
+                if (angularDist(candHue, primaryHue) < 34f) continue
+
+                val isBrownCand = isBrownBucket(i, rgb.first, rgb.second, rgb.third)
+                val pxCount = bucketCount[i] + bucketCount[prev] + bucketCount[next]
+                if (!isBrownCand && bucketNonBrownCount[i] > 0) {
+                    val sw = smoothedWeight(i)
+                    if (sw > bestNonBrownSecSmoothed) {
+                        bestNonBrownSecSmoothed = sw
+                        bestNonBrownSecIdx = i
+                        bestNonBrownSecPixels = bucketNonBrownCount[i] + bucketNonBrownCount[prev] + bucketNonBrownCount[next]
+                    }
+                } else if (isBrownCand) {
+                    val richPx = bucketRichEarthCount[i] + bucketRichEarthCount[prev] + bucketRichEarthCount[next]
+                    val rawSw = smoothedRawWeight(i)
+                    if (rawSw > bestEarthSecRawSmoothed) {
+                        bestEarthSecRawSmoothed = rawSw
+                        bestEarthSecIdx = i
+                        bestEarthSecPixels = pxCount
+                        bestEarthSecRichPixels = richPx
+                    }
+                }
+            }
+
+            val hasNonBrownSecondary = bestNonBrownSecIdx >= 0 &&
+                bestNonBrownSecPixels >= (totalChromatic * 0.08f).toInt().coerceAtLeast(10) &&
+                bestNonBrownSecSmoothed >= primarySmoothed * 0.18f
+
+            val hasRichEarthSecondary = !hasNonBrownSecondary && bestEarthSecIdx >= 0 &&
+                bestEarthSecPixels >= (totalChromatic * 0.22f).toInt().coerceAtLeast(20) &&
+                bestEarthSecRichPixels >= (bestEarthSecPixels * 0.45f).toInt().coerceAtLeast(10) &&
+                bestEarthSecRawSmoothed >= primaryRawSmoothed * 0.30f
+
+            val secondaryIdx = when {
+                hasNonBrownSecondary -> bestNonBrownSecIdx
+                hasRichEarthSecondary -> bestEarthSecIdx
+                else -> -1
+            }
+
+            fun shapeVibrantStageColor(c: Color, isTop: Boolean): Color {
                 val hsv = FloatArray(3)
                 android.graphics.Color.colorToHSV(c.toArgb(), hsv)
-                hsv[1] = hsv[1].coerceIn(0.36f, 0.86f)
-                hsv[2] = hsv[2].coerceIn(0.34f, 0.78f)
+                if (hsv[1] < 0.05f) {
+                    hsv[1] = 0f
+                    hsv[2] = if (isTop) 0.36f else 0.22f
+                    return Color(android.graphics.Color.HSVToColor(hsv))
+                }
+                // Preserve exact artwork hue; gently lift subtle poster hues without forcing artificial neon tones
+                hsv[1] = if (hsv[1] < 0.22f) {
+                    (hsv[1] * 1.45f).coerceIn(0.20f, 0.36f)
+                } else {
+                    hsv[1].coerceIn(0.28f, 0.84f)
+                }
+                hsv[2] = if (isTop) {
+                    hsv[2].coerceIn(0.36f, 0.68f)
+                } else {
+                    hsv[2].coerceIn(0.26f, 0.56f)
+                }
                 return Color(android.graphics.Color.HSVToColor(hsv))
             }
 
-            if (hasDistinctSecondary) {
-                val (secondaryColor, secondaryMeanY) = clusterStats(secondaryIdx)
-                val c1 = shapeVibrantStageColor(primaryColor)
-                val c2 = shapeVibrantStageColor(secondaryColor)
+            if (secondaryIdx >= 0) {
+                val (secondaryRgb, secondaryMeanY) = clusterRgbAndY(secondaryIdx)
+                val secondaryColor = Color(android.graphics.Color.rgb(secondaryRgb.first, secondaryRgb.second, secondaryRgb.third))
                 // Respect the artwork's natural vertical layout (e.g. blue sky top -> brown ground bottom)
                 if (primaryMeanY <= secondaryMeanY) {
-                    c1 to c2
+                    shapeVibrantStageColor(primaryColor, isTop = true) to
+                        shapeVibrantStageColor(secondaryColor, isTop = false)
                 } else {
-                    c2 to c1
+                    shapeVibrantStageColor(secondaryColor, isTop = true) to
+                        shapeVibrantStageColor(primaryColor, isTop = false)
                 }
             } else {
-                // Single-hue artwork: create a graceful tonal companion gradient
-                val top = shapeVibrantStageColor(primaryColor)
+                // Single-dominant-hue artwork: render a faithful same-hue tonal depth gradient
+                // (never shift hue by -20°/+24° into an unrelated color not present in the artwork).
+                val top = shapeVibrantStageColor(primaryColor, isTop = true)
                 val botHsv = FloatArray(3)
                 android.graphics.Color.colorToHSV(top.toArgb(), botHsv)
-                val hueShift = if (botHsv[0] in 12f..95f) -20f else 24f
-                botHsv[0] = (botHsv[0] + hueShift + 360f) % 360f
-                botHsv[1] = (botHsv[1] * 1.06f).coerceIn(0.38f, 0.84f)
-                botHsv[2] = (botHsv[2] * 0.72f).coerceIn(0.24f, 0.58f)
+                if (botHsv[1] >= 0.05f) {
+                    botHsv[0] = (botHsv[0] + 4f) % 360f
+                    botHsv[1] = (botHsv[1] * 1.08f).coerceIn(0.22f, 0.82f)
+                }
+                botHsv[2] = (botHsv[2] * 0.66f).coerceIn(0.18f, 0.44f)
                 top to Color(android.graphics.Color.HSVToColor(botHsv))
             }
         } catch (_: Throwable) {

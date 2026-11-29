@@ -7,6 +7,7 @@ import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.gestures.detectDragGestures
+import androidx.compose.foundation.gestures.detectHorizontalDragGestures
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
@@ -15,14 +16,18 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.QueueMusic
+import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.MusicNote
+import androidx.compose.material.icons.filled.Remove
 import androidx.compose.material.icons.filled.Timer
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
@@ -76,7 +81,7 @@ fun SleepTimerDialog(
     var finishLastSongTime by remember(timerState.finishLastSong) { mutableStateOf(timerState.finishLastSong) }
     var errorMessage by remember { mutableStateOf<String?>(null) }
 
-    // Interactive dial selections (sync with active timer unless the user manually drags the dial)
+    // Interactive selections (sync with active timer unless the user manually edits)
     var userEditedTimeDial by remember { mutableStateOf(false) }
     var selectedDialMinutes by remember {
         mutableIntStateOf(
@@ -87,8 +92,8 @@ fun SleepTimerDialog(
             }
         )
     }
-    var userEditedTrackDial by remember { mutableStateOf(false) }
-    var selectedDialTracks by remember {
+    var userEditedTracks by remember { mutableStateOf(false) }
+    var selectedTrackCount by remember {
         mutableIntStateOf(
             if (timerState.isActive && timerState.mode == "SONGS" && timerState.remainingSongs > 0) {
                 timerState.remainingSongs.coerceIn(1, SleepTimerManager.MAX_TRACK_COUNT)
@@ -105,8 +110,8 @@ fun SleepTimerDialog(
         }
     }
     LaunchedEffect(timerState.isActive, timerState.mode, timerState.remainingSongs) {
-        if (!userEditedTrackDial && timerState.isActive && timerState.mode == "SONGS" && timerState.remainingSongs > 0) {
-            selectedDialTracks = timerState.remainingSongs.coerceIn(1, SleepTimerManager.MAX_TRACK_COUNT)
+        if (!userEditedTracks && timerState.isActive && timerState.mode == "SONGS" && timerState.remainingSongs > 0) {
+            selectedTrackCount = timerState.remainingSongs.coerceIn(1, SleepTimerManager.MAX_TRACK_COUNT)
         }
     }
 
@@ -129,23 +134,23 @@ fun SleepTimerDialog(
         properties = DialogProperties(usePlatformDefaultWidth = false)
     ) {
         Surface(
-            shape = RoundedCornerShape(30.dp),
+            shape = RoundedCornerShape(26.dp),
             color = BentoCardSurface,
             border = BorderStroke(1.dp, BentoBorder.copy(alpha = 0.55f)),
             shadowElevation = 14.dp,
             modifier = Modifier
-                .padding(horizontal = 18.dp, vertical = 20.dp)
-                .widthIn(max = 460.dp)
+                .padding(horizontal = 20.dp, vertical = 14.dp)
+                .widthIn(max = 380.dp)
                 .fillMaxWidth()
         ) {
             Column(
                 modifier = Modifier
                     .fillMaxWidth()
                     .verticalScroll(rememberScrollState())
-                    .padding(horizontal = 20.dp, vertical = 18.dp),
-                verticalArrangement = Arrangement.spacedBy(14.dp)
+                    .padding(horizontal = 16.dp, vertical = 14.dp),
+                verticalArrangement = Arrangement.spacedBy(10.dp)
             ) {
-                // Header
+                // Compact Header
                 Row(
                     modifier = Modifier.fillMaxWidth(),
                     verticalAlignment = Alignment.CenterVertically,
@@ -154,32 +159,32 @@ fun SleepTimerDialog(
                     Row(
                         modifier = Modifier.weight(1f),
                         verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(12.dp)
+                        horizontalArrangement = Arrangement.spacedBy(10.dp)
                     ) {
                         Box(
                             modifier = Modifier
-                                .size(40.dp)
+                                .size(34.dp)
                                 .clip(CircleShape)
                                 .background(BentoPrimary.copy(alpha = 0.14f)),
                             contentAlignment = Alignment.Center
                         ) {
                             Icon(
-                                imageVector = if (selectedTab == 0) Icons.Default.Timer else Icons.Default.MusicNote,
+                                imageVector = if (selectedTab == 0) Icons.Default.Timer else Icons.AutoMirrored.Filled.QueueMusic,
                                 contentDescription = null,
                                 tint = BentoPrimary,
-                                modifier = Modifier.size(20.dp)
+                                modifier = Modifier.size(18.dp)
                             )
                         }
                         Column(modifier = Modifier.weight(1f)) {
                             Text(
                                 text = "Sleep Timer",
-                                fontSize = 19.sp,
+                                fontSize = 17.sp,
                                 fontWeight = FontWeight.Bold,
                                 color = BentoTextPrimary
                             )
                             Text(
                                 text = if (timerState.isActive) "Timer currently running" else "Auto-pause after time or tracks",
-                                fontSize = 12.sp,
+                                fontSize = 11.sp,
                                 color = if (timerState.isActive) BentoPrimary else BentoTextSecondary,
                                 maxLines = 1,
                                 overflow = TextOverflow.Ellipsis
@@ -192,18 +197,18 @@ fun SleepTimerDialog(
                             HapticUtils.performClickHaptic(context)
                             onDismiss()
                         },
-                        modifier = Modifier.size(40.dp)
+                        modifier = Modifier.size(36.dp)
                     ) {
                         Icon(
                             imageVector = Icons.Default.Close,
                             contentDescription = "Close sleep timer dialog",
                             tint = BentoTextSecondary,
-                            modifier = Modifier.size(20.dp)
+                            modifier = Modifier.size(18.dp)
                         )
                     }
                 }
 
-                // Sleek Pill Mode Selector (By Time vs By Tracks)
+                // Compact Pill Mode Selector (By Time vs By Tracks)
                 Surface(
                     shape = CircleShape,
                     color = BentoCardPurple.copy(alpha = 0.55f),
@@ -213,12 +218,12 @@ fun SleepTimerDialog(
                     Row(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .padding(4.dp),
-                        horizontalArrangement = Arrangement.spacedBy(4.dp)
+                            .padding(3.dp),
+                        horizontalArrangement = Arrangement.spacedBy(3.dp)
                     ) {
                         listOf(
                             Triple(0, "By Time", Icons.Default.Timer),
-                            Triple(1, "By Tracks", Icons.Default.MusicNote)
+                            Triple(1, "By Tracks", Icons.AutoMirrored.Filled.QueueMusic)
                         ).forEach { (idx, label, icon) ->
                             val selected = selectedTab == idx
                             Surface(
@@ -231,11 +236,11 @@ fun SleepTimerDialog(
                                 color = if (selected) BentoPrimary else Color.Transparent,
                                 modifier = Modifier
                                     .weight(1f)
-                                    .defaultMinSize(minHeight = 40.dp)
+                                    .defaultMinSize(minHeight = 34.dp)
                                     .testTag(if (idx == 0) "sleep_timer_tab_time" else "sleep_timer_tab_tracks")
                             ) {
                                 Row(
-                                    modifier = Modifier.padding(vertical = 8.dp, horizontal = 12.dp),
+                                    modifier = Modifier.padding(vertical = 6.dp, horizontal = 10.dp),
                                     verticalAlignment = Alignment.CenterVertically,
                                     horizontalArrangement = Arrangement.Center
                                 ) {
@@ -243,12 +248,12 @@ fun SleepTimerDialog(
                                         imageVector = icon,
                                         contentDescription = null,
                                         tint = if (selected) BentoOnPrimary else BentoTextSecondary,
-                                        modifier = Modifier.size(15.dp)
+                                        modifier = Modifier.size(14.dp)
                                     )
-                                    Spacer(modifier = Modifier.width(6.dp))
+                                    Spacer(modifier = Modifier.width(5.dp))
                                     Text(
                                         text = label,
-                                        fontSize = 13.sp,
+                                        fontSize = 12.sp,
                                         fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
                                         color = if (selected) BentoOnPrimary else BentoTextSecondary
                                     )
@@ -258,7 +263,7 @@ fun SleepTimerDialog(
                     }
                 }
 
-                // Active Status Banner + Quick Dynamic Extend Controls
+                // Active Status Banner + Compact Dynamic Extend Controls
                 if (timerState.isActive) {
                     ActiveSleepTimerExtensionCard(
                         timerState = timerState,
@@ -271,14 +276,14 @@ fun SleepTimerDialog(
                         onAddSongs = { extraSongs ->
                             HapticUtils.performClickHaptic(context)
                             errorMessage = null
-                            userEditedTrackDial = false
+                            userEditedTracks = false
                             onAddSongs(extraSongs)
                         }
                     )
                 }
 
                 if (selectedTab == 0) {
-                    // --- BY TIME: Circular Radial Clock Dial (up to 3 hours / 180 min) ---
+                    // --- BY TIME: Compact Circular Radial Clock Dial (up to 3 hours / 180 min) ---
                     val showingLiveTime = timerState.isActive && timerState.mode == "TIME" && !userEditedTimeDial
                     val effectiveSeconds = if (showingLiveTime) {
                         timerState.remainingSeconds.coerceAtLeast(0L)
@@ -306,7 +311,7 @@ fun SleepTimerDialog(
                     Column(
                         modifier = Modifier.fillMaxWidth(),
                         horizontalAlignment = Alignment.CenterHorizontally,
-                        verticalArrangement = Arrangement.spacedBy(10.dp)
+                        verticalArrangement = Arrangement.spacedBy(7.dp)
                     ) {
                         RadialSleepDial(
                             fraction = dialFraction,
@@ -338,7 +343,7 @@ fun SleepTimerDialog(
                                 errorMessage = null
                             },
                             modifier = Modifier
-                                .size(226.dp)
+                                .size(188.dp)
                                 .testTag("sleep_timer_time_dial")
                         )
 
@@ -349,7 +354,7 @@ fun SleepTimerDialog(
                                     SpanStyle(
                                         color = BentoTextSecondary,
                                         fontWeight = FontWeight.SemiBold,
-                                        letterSpacing = 1.2.sp
+                                        letterSpacing = 1.1.sp
                                     )
                                 ) {
                                     append("STOPS AT  ")
@@ -358,7 +363,7 @@ fun SleepTimerDialog(
                                     SpanStyle(
                                         color = BentoPrimary,
                                         fontWeight = FontWeight.Bold,
-                                        letterSpacing = 0.6.sp
+                                        letterSpacing = 0.5.sp
                                     )
                                 ) {
                                     append(
@@ -370,11 +375,11 @@ fun SleepTimerDialog(
                                     )
                                 }
                             },
-                            fontSize = 12.5.sp,
+                            fontSize = 11.5.sp,
                             modifier = Modifier.testTag("sleep_timer_stops_at_text")
                         )
 
-                        // Primary CTA to commit dial value
+                        // Compact Primary CTA to commit dial value
                         Button(
                             onClick = {
                                 HapticUtils.performClickHaptic(context)
@@ -387,9 +392,9 @@ fun SleepTimerDialog(
                                 containerColor = BentoPrimary,
                                 contentColor = BentoOnPrimary
                             ),
-                            contentPadding = PaddingValues(horizontal = 24.dp, vertical = 11.dp),
+                            contentPadding = PaddingValues(horizontal = 20.dp, vertical = 8.dp),
                             modifier = Modifier
-                                .defaultMinSize(minHeight = 44.dp)
+                                .defaultMinSize(minHeight = 36.dp)
                                 .testTag("sleep_timer_dial_start_button")
                         ) {
                             val labelDur = formatShortMinuteChip(selectedDialMinutes)
@@ -399,24 +404,24 @@ fun SleepTimerDialog(
                                 } else {
                                     "Start $labelDur Timer"
                                 },
-                                fontSize = 13.sp,
+                                fontSize = 12.sp,
                                 fontWeight = FontWeight.Bold
                             )
                         }
                     }
 
-                    // Quick Duration Pill Presets (matching sleek horizontal/wrapped chips)
-                    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    // Compact Quick Duration Pill Presets
+                    Column(verticalArrangement = Arrangement.spacedBy(5.dp)) {
                         Text(
                             text = "Quick Presets",
-                            fontSize = 11.5.sp,
+                            fontSize = 11.sp,
                             fontWeight = FontWeight.SemiBold,
                             color = BentoTextSecondary
                         )
                         // Row 1: 5m, 10m, 15m, 30m, 45m
                         Row(
                             modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.spacedBy(6.dp)
+                            horizontalArrangement = Arrangement.spacedBy(5.dp)
                         ) {
                             predefinedMinutes.take(5).forEach { mins ->
                                 val isSelected = selectedDialMinutes == mins
@@ -439,7 +444,7 @@ fun SleepTimerDialog(
                         // Row 2: 1h, 1h 30m, 2h, 3h
                         Row(
                             modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.spacedBy(6.dp)
+                            horizontalArrangement = Arrangement.spacedBy(5.dp)
                         ) {
                             predefinedMinutes.drop(5).forEach { mins ->
                                 val isSelected = selectedDialMinutes == mins
@@ -461,17 +466,17 @@ fun SleepTimerDialog(
                         }
                     }
 
-                    // Custom Time Input Row (preserved up to 3h / 180 min)
-                    Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    // Compact Custom Time Input Row (up to 3h / 180 min)
+                    Column(verticalArrangement = Arrangement.spacedBy(5.dp)) {
                         Text(
                             text = "Custom Duration (up to 3h)",
-                            fontSize = 11.5.sp,
+                            fontSize = 11.sp,
                             fontWeight = FontWeight.SemiBold,
                             color = BentoTextSecondary
                         )
                         Row(
                             modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            horizontalArrangement = Arrangement.spacedBy(6.dp),
                             verticalAlignment = Alignment.CenterVertically
                         ) {
                             OutlinedTextField(
@@ -480,10 +485,11 @@ fun SleepTimerDialog(
                                     customHours = raw.filter { it.isDigit() }.take(2)
                                     errorMessage = null
                                 },
-                                label = { Text("Hrs", fontSize = 11.5.sp) },
-                                placeholder = { Text("0") },
+                                label = { Text("Hrs", fontSize = 11.sp) },
+                                placeholder = { Text("0", fontSize = 12.sp) },
                                 singleLine = true,
-                                shape = RoundedCornerShape(14.dp),
+                                textStyle = LocalTextStyle.current.copy(fontSize = 13.sp),
+                                shape = RoundedCornerShape(12.dp),
                                 keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
                                 modifier = Modifier.weight(1f)
                             )
@@ -493,10 +499,11 @@ fun SleepTimerDialog(
                                     customMinutes = raw.filter { it.isDigit() }.take(3)
                                     errorMessage = null
                                 },
-                                label = { Text("Min", fontSize = 11.5.sp) },
-                                placeholder = { Text("20") },
+                                label = { Text("Min", fontSize = 11.sp) },
+                                placeholder = { Text("20", fontSize = 12.sp) },
                                 singleLine = true,
-                                shape = RoundedCornerShape(14.dp),
+                                textStyle = LocalTextStyle.current.copy(fontSize = 13.sp),
+                                shape = RoundedCornerShape(12.dp),
                                 keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
                                 modifier = Modifier.weight(1f)
                             )
@@ -526,19 +533,19 @@ fun SleepTimerDialog(
                                     containerColor = BentoPrimary,
                                     contentColor = BentoOnPrimary
                                 ),
-                                contentPadding = PaddingValues(horizontal = 18.dp, vertical = 14.dp),
+                                contentPadding = PaddingValues(horizontal = 14.dp, vertical = 10.dp),
                                 modifier = Modifier
-                                    .defaultMinSize(minHeight = 48.dp)
+                                    .defaultMinSize(minHeight = 42.dp)
                                     .testTag("sleep_timer_custom_time_set_button")
                             ) {
-                                Text("Set", fontWeight = FontWeight.Bold)
+                                Text("Set", fontSize = 12.5.sp, fontWeight = FontWeight.Bold)
                             }
                         }
                     }
 
-                    // Bottom Card: "Finish last track" — "Don't cut off mid-track" (inspired by design reference)
+                    // Compact "Finish last track" — "Don't cut off mid-track" card
                     Surface(
-                        shape = RoundedCornerShape(20.dp),
+                        shape = RoundedCornerShape(16.dp),
                         color = BentoCardPurple.copy(alpha = 0.52f),
                         border = BorderStroke(1.dp, BentoBorder.copy(alpha = 0.35f)),
                         modifier = Modifier.fillMaxWidth()
@@ -546,13 +553,13 @@ fun SleepTimerDialog(
                         Row(
                             modifier = Modifier
                                 .fillMaxWidth()
-                                .padding(horizontal = 14.dp, vertical = 12.dp),
+                                .padding(horizontal = 12.dp, vertical = 8.dp),
                             verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(12.dp)
+                            horizontalArrangement = Arrangement.spacedBy(10.dp)
                         ) {
                             Box(
                                 modifier = Modifier
-                                    .size(38.dp)
+                                    .size(32.dp)
                                     .clip(CircleShape)
                                     .background(BentoCardSurface.copy(alpha = 0.9f)),
                                 contentAlignment = Alignment.Center
@@ -561,19 +568,19 @@ fun SleepTimerDialog(
                                     imageVector = Icons.Default.MusicNote,
                                     contentDescription = null,
                                     tint = BentoPrimary,
-                                    modifier = Modifier.size(18.dp)
+                                    modifier = Modifier.size(16.dp)
                                 )
                             }
                             Column(modifier = Modifier.weight(1f)) {
                                 Text(
                                     text = "Finish last track",
-                                    fontSize = 14.sp,
+                                    fontSize = 13.sp,
                                     fontWeight = FontWeight.Bold,
                                     color = BentoTextPrimary
                                 )
                                 Text(
                                     text = "Don't cut off mid-track",
-                                    fontSize = 12.sp,
+                                    fontSize = 11.sp,
                                     color = BentoTextSecondary
                                 )
                             }
@@ -596,148 +603,59 @@ fun SleepTimerDialog(
                         }
                     }
                 } else {
-                    // --- BY TRACKS: Matching Circular Radial Track Dial (1–50 tracks) ---
-                    val showingLiveTracks = timerState.isActive && timerState.mode == "SONGS" && !userEditedTrackDial
+                    // --- BY TRACKS: Tactile Track Queue Stepper + Interactive Queue-Slot Rail (1–50 tracks) ---
+                    val showingLiveTracks = timerState.isActive && timerState.mode == "SONGS" && !userEditedTracks
                     val effectiveTracks = if (showingLiveTracks) {
-                        timerState.remainingSongs.coerceIn(0, SleepTimerManager.MAX_TRACK_COUNT)
+                        timerState.remainingSongs.coerceIn(1, SleepTimerManager.MAX_TRACK_COUNT)
                     } else {
-                        selectedDialTracks
+                        selectedTrackCount
                     }
-                    val trackFraction = (effectiveTracks.toFloat() / SleepTimerManager.MAX_TRACK_COUNT.toFloat())
-                        .coerceIn(0f, 1f)
 
-                    val (trackPrimary, trackSub) = if (showingLiveTracks) {
-                        if (timerState.isFinalSleepTrack) {
-                            "Final" to "pausing next"
-                        } else {
-                            "${timerState.remainingSongs}" to if (timerState.remainingSongs == 1) "track left" else "tracks left"
+                    TrackCountQueueSelector(
+                        selectedTracks = effectiveTracks,
+                        isLiveActive = showingLiveTracks,
+                        isFinalSleepTrack = showingLiveTracks && timerState.isFinalSleepTrack,
+                        elapsedSongs = timerState.elapsedSongs,
+                        totalSongs = timerState.totalSongs,
+                        isUpdatingExisting = timerState.isActive && timerState.mode == "SONGS",
+                        onTracksChange = { nextTracks ->
+                            val clamped = nextTracks.coerceIn(1, SleepTimerManager.MAX_TRACK_COUNT)
+                            if (clamped != selectedTrackCount) {
+                                HapticUtils.performTickHaptic(context)
+                            }
+                            userEditedTracks = true
+                            selectedTrackCount = clamped
+                            errorMessage = null
+                        },
+                        onCommitTracks = {
+                            HapticUtils.performClickHaptic(context)
+                            errorMessage = null
+                            onStartSongCount(selectedTrackCount)
+                            onDismiss()
                         }
-                    } else {
-                        "$selectedDialTracks" to if (selectedDialTracks == 1) "track" else "tracks"
-                    }
+                    )
 
-                    Column(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalAlignment = Alignment.CenterHorizontally,
-                        verticalArrangement = Arrangement.spacedBy(10.dp)
-                    ) {
-                        RadialSleepDial(
-                            fraction = trackFraction,
-                            centerValue = trackPrimary,
-                            centerUnit = trackSub,
-                            totalTicks = 25,
-                            majorTickEvery = 5,
-                            scaleLabels = remember {
-                                listOf(
-                                    0f to "50",
-                                    36f to "5",
-                                    72f to "10",
-                                    108f to "15",
-                                    144f to "20",
-                                    180f to "25",
-                                    216f to "30",
-                                    252f to "35",
-                                    288f to "40",
-                                    324f to "45"
-                                )
-                            },
-                            onFractionChange = { newFraction ->
-                                val tracks = (newFraction * SleepTimerManager.MAX_TRACK_COUNT)
-                                    .roundToInt()
-                                    .coerceIn(1, SleepTimerManager.MAX_TRACK_COUNT)
-                                if (tracks != selectedDialTracks) {
-                                    HapticUtils.performTickHaptic(context)
-                                }
-                                userEditedTrackDial = true
-                                selectedDialTracks = tracks
-                                errorMessage = null
-                            },
-                            modifier = Modifier
-                                .size(226.dp)
-                                .testTag("sleep_timer_track_dial")
-                        )
-
-                        Text(
-                            text = buildAnnotatedString {
-                                withStyle(
-                                    SpanStyle(
-                                        color = BentoTextSecondary,
-                                        fontWeight = FontWeight.SemiBold,
-                                        letterSpacing = 1.2.sp
-                                    )
-                                ) {
-                                    append("STOPS AFTER  ")
-                                }
-                                withStyle(
-                                    SpanStyle(
-                                        color = BentoPrimary,
-                                        fontWeight = FontWeight.Bold,
-                                        letterSpacing = 0.6.sp
-                                    )
-                                ) {
-                                    if (showingLiveTracks && timerState.elapsedSongs > 0) {
-                                        append("TRACK ${timerState.elapsedSongs} OF ${timerState.totalSongs}")
-                                    } else {
-                                        val count = effectiveTracks.coerceAtLeast(1)
-                                        append("$count ${if (count == 1) "TRACK" else "TRACKS"}")
-                                    }
-                                }
-                            },
-                            fontSize = 12.5.sp,
-                            modifier = Modifier.testTag("sleep_timer_tracks_caption")
-                        )
-
-                        Button(
-                            onClick = {
-                                HapticUtils.performClickHaptic(context)
-                                errorMessage = null
-                                onStartSongCount(selectedDialTracks)
-                                onDismiss()
-                            },
-                            shape = CircleShape,
-                            colors = ButtonDefaults.buttonColors(
-                                containerColor = BentoPrimary,
-                                contentColor = BentoOnPrimary
-                            ),
-                            contentPadding = PaddingValues(horizontal = 24.dp, vertical = 11.dp),
-                            modifier = Modifier
-                                .defaultMinSize(minHeight = 44.dp)
-                                .testTag("sleep_timer_track_dial_start_button")
-                        ) {
-                            val noun = if (selectedDialTracks == 1) "Track" else "Tracks"
-                            Text(
-                                text = if (timerState.isActive && timerState.mode == "SONGS") {
-                                    "Update to $selectedDialTracks $noun"
-                                } else {
-                                    "Stop After $selectedDialTracks $noun"
-                                },
-                                fontSize = 13.sp,
-                                fontWeight = FontWeight.Bold
-                            )
-                        }
-                    }
-
-                    // Track Count Presets (2 clean rows of 3 pill chips)
-                    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    // Compact Track Count Presets (2 slim rows of 3 small chips)
+                    Column(verticalArrangement = Arrangement.spacedBy(5.dp)) {
                         Text(
                             text = "Quick Presets",
-                            fontSize = 11.5.sp,
+                            fontSize = 11.sp,
                             fontWeight = FontWeight.SemiBold,
                             color = BentoTextSecondary
                         )
                         predefinedSongCounts.chunked(3).forEach { rowSongs ->
                             Row(
                                 modifier = Modifier.fillMaxWidth(),
-                                horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                horizontalArrangement = Arrangement.spacedBy(5.dp)
                             ) {
                                 rowSongs.forEach { count ->
                                     SleepPresetChip(
                                         label = "$count ${if (count == 1) "track" else "tracks"}",
-                                        selected = selectedDialTracks == count,
+                                        selected = selectedTrackCount == count,
                                         onClick = {
                                             HapticUtils.performClickHaptic(context)
-                                            selectedDialTracks = count
-                                            userEditedTrackDial = true
+                                            selectedTrackCount = count
+                                            userEditedTracks = true
                                             onStartSongCount(count)
                                             onDismiss()
                                         },
@@ -750,17 +668,17 @@ fun SleepTimerDialog(
                         }
                     }
 
-                    // Custom Track Count Input Row
-                    Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    // Compact Custom Track Count Input Row (1–50)
+                    Column(verticalArrangement = Arrangement.spacedBy(5.dp)) {
                         Text(
                             text = "Custom Track Count (1–50)",
-                            fontSize = 11.5.sp,
+                            fontSize = 11.sp,
                             fontWeight = FontWeight.SemiBold,
                             color = BentoTextSecondary
                         )
                         Row(
                             modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            horizontalArrangement = Arrangement.spacedBy(6.dp),
                             verticalAlignment = Alignment.CenterVertically
                         ) {
                             OutlinedTextField(
@@ -769,10 +687,11 @@ fun SleepTimerDialog(
                                     customSongs = raw.filter { it.isDigit() }.take(3)
                                     errorMessage = null
                                 },
-                                label = { Text("Tracks (1–50)", fontSize = 11.5.sp) },
-                                placeholder = { Text("5") },
+                                label = { Text("Tracks (1–50)", fontSize = 11.sp) },
+                                placeholder = { Text("5", fontSize = 12.sp) },
                                 singleLine = true,
-                                shape = RoundedCornerShape(14.dp),
+                                textStyle = LocalTextStyle.current.copy(fontSize = 13.sp),
+                                shape = RoundedCornerShape(12.dp),
                                 keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
                                 modifier = Modifier.weight(1f)
                             )
@@ -789,7 +708,7 @@ fun SleepTimerDialog(
                                         else -> {
                                             HapticUtils.performClickHaptic(context)
                                             errorMessage = null
-                                            selectedDialTracks = count
+                                            selectedTrackCount = count
                                             onStartSongCount(count)
                                             onDismiss()
                                         }
@@ -800,12 +719,12 @@ fun SleepTimerDialog(
                                     containerColor = BentoPrimary,
                                     contentColor = BentoOnPrimary
                                 ),
-                                contentPadding = PaddingValues(horizontal = 18.dp, vertical = 14.dp),
+                                contentPadding = PaddingValues(horizontal = 14.dp, vertical = 10.dp),
                                 modifier = Modifier
-                                    .defaultMinSize(minHeight = 48.dp)
+                                    .defaultMinSize(minHeight = 42.dp)
                                     .testTag("sleep_timer_custom_track_set_button")
                             ) {
-                                Text("Set", fontWeight = FontWeight.Bold)
+                                Text("Set", fontSize = 12.5.sp, fontWeight = FontWeight.Bold)
                             }
                         }
                     }
@@ -814,17 +733,17 @@ fun SleepTimerDialog(
                 errorMessage?.let { err ->
                     Text(
                         text = err,
-                        fontSize = 12.sp,
+                        fontSize = 11.5.sp,
                         fontWeight = FontWeight.Medium,
                         color = BentoAccentPinkText,
                         modifier = Modifier.testTag("sleep_timer_error_text")
                     )
                 }
 
-                // Footer Actions
+                // Compact Footer Actions
                 Row(
                     modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(10.dp)
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
                     if (timerState.isActive) {
                         OutlinedButton(
@@ -835,11 +754,12 @@ fun SleepTimerDialog(
                             },
                             shape = CircleShape,
                             border = BorderStroke(1.dp, BentoAccentPinkText.copy(alpha = 0.55f)),
+                            contentPadding = PaddingValues(horizontal = 12.dp, vertical = 8.dp),
                             modifier = Modifier
                                 .weight(1f)
-                                .defaultMinSize(minHeight = 46.dp)
+                                .defaultMinSize(minHeight = 38.dp)
                         ) {
-                            Text("Stop Timer", color = BentoAccentPinkText, fontWeight = FontWeight.Bold)
+                            Text("Stop Timer", fontSize = 12.5.sp, color = BentoAccentPinkText, fontWeight = FontWeight.Bold)
                         }
                     }
                     OutlinedButton(
@@ -849,13 +769,295 @@ fun SleepTimerDialog(
                         },
                         shape = CircleShape,
                         border = BorderStroke(1.dp, BentoBorder.copy(alpha = 0.65f)),
+                        contentPadding = PaddingValues(horizontal = 12.dp, vertical = 8.dp),
                         modifier = Modifier
                             .weight(1f)
-                            .defaultMinSize(minHeight = 46.dp)
+                            .defaultMinSize(minHeight = 38.dp)
                     ) {
-                        Text("Close", color = BentoTextPrimary, fontWeight = FontWeight.SemiBold)
+                        Text("Close", fontSize = 12.5.sp, color = BentoTextPrimary, fontWeight = FontWeight.SemiBold)
                     }
                 }
+            }
+        }
+    }
+}
+
+/**
+ * Track-centric sleep timer selector tailored specifically for counting songs in a queue:
+ * - Precision tactile `-` / `+` stepper with bold tabular track count readout.
+ * - Interactive draggable & tappable 25-bar visual Queue-Slot Rail representing 1..50 tracks.
+ * - Respects the app's dynamic / custom theme colors seamlessly.
+ */
+@Composable
+private fun TrackCountQueueSelector(
+    selectedTracks: Int,
+    isLiveActive: Boolean,
+    isFinalSleepTrack: Boolean,
+    elapsedSongs: Int,
+    totalSongs: Int,
+    isUpdatingExisting: Boolean,
+    onTracksChange: (Int) -> Unit,
+    onCommitTracks: () -> Unit
+) {
+    val accentColor = BentoPrimary
+    val trackInactiveColor = BentoTextSecondary.copy(alpha = 0.22f)
+    val latestOnChange by rememberUpdatedState(onTracksChange)
+
+    val fraction = (selectedTracks.toFloat() / SleepTimerManager.MAX_TRACK_COUNT.toFloat()).coerceIn(0.02f, 1f)
+    val animatedFraction by animateFloatAsState(
+        targetValue = fraction,
+        animationSpec = tween(durationMillis = 120),
+        label = "track_queue_rail_fraction"
+    )
+
+    Surface(
+        shape = RoundedCornerShape(18.dp),
+        color = BentoCardPurple.copy(alpha = 0.48f),
+        border = BorderStroke(1.dp, BentoBorder.copy(alpha = 0.42f)),
+        modifier = Modifier
+            .fillMaxWidth()
+            .testTag("sleep_timer_track_selector")
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 14.dp, vertical = 12.dp),
+            horizontalAlignment = Alignment.CenterHorizontally,
+            verticalArrangement = Arrangement.spacedBy(10.dp)
+        ) {
+            // Top caption pill
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Text(
+                    text = buildAnnotatedString {
+                        withStyle(
+                            SpanStyle(
+                                color = BentoTextSecondary,
+                                fontWeight = FontWeight.SemiBold,
+                                letterSpacing = 0.9.sp
+                            )
+                        ) {
+                            append("STOPS AFTER  ")
+                        }
+                        withStyle(
+                            SpanStyle(
+                                color = BentoPrimary,
+                                fontWeight = FontWeight.Bold,
+                                letterSpacing = 0.4.sp
+                            )
+                        ) {
+                            if (isLiveActive && elapsedSongs > 0) {
+                                append("TRACK $elapsedSongs OF $totalSongs")
+                            } else {
+                                append("$selectedTracks ${if (selectedTracks == 1) "TRACK" else "TRACKS"}")
+                            }
+                        }
+                    },
+                    fontSize = 11.sp,
+                    modifier = Modifier.testTag("sleep_timer_tracks_caption")
+                )
+                Surface(
+                    shape = CircleShape,
+                    color = BentoPrimary.copy(alpha = 0.14f)
+                ) {
+                    Text(
+                        text = "MAX 50",
+                        fontSize = 9.5.sp,
+                        fontWeight = FontWeight.Bold,
+                        color = BentoPrimary,
+                        modifier = Modifier.padding(horizontal = 7.dp, vertical = 2.dp)
+                    )
+                }
+            }
+
+            // Tactile Stepper Row: (-)   [ 5 tracks ]   (+)
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                val canDec = selectedTracks > 1
+                Surface(
+                    onClick = { onTracksChange(selectedTracks - 1) },
+                    enabled = canDec,
+                    shape = CircleShape,
+                    color = if (canDec) BentoCardSurface else BentoCardSurface.copy(alpha = 0.45f),
+                    border = BorderStroke(
+                        1.dp,
+                        if (canDec) BentoPrimary.copy(alpha = 0.45f) else BentoBorder.copy(alpha = 0.25f)
+                    ),
+                    modifier = Modifier
+                        .size(40.dp)
+                        .testTag("sleep_timer_track_decrement")
+                ) {
+                    Box(contentAlignment = Alignment.Center) {
+                        Icon(
+                            imageVector = Icons.Default.Remove,
+                            contentDescription = "Decrease tracks",
+                            tint = if (canDec) BentoPrimary else BentoTextSecondary.copy(alpha = 0.4f),
+                            modifier = Modifier.size(18.dp)
+                        )
+                    }
+                }
+
+                Column(
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                    verticalArrangement = Arrangement.Center
+                ) {
+                    Text(
+                        text = if (isFinalSleepTrack) "Final" else "$selectedTracks",
+                        fontSize = if (isFinalSleepTrack) 30.sp else 36.sp,
+                        fontWeight = FontWeight.ExtraBold,
+                        color = BentoTextPrimary,
+                        letterSpacing = (-0.8).sp,
+                        maxLines = 1
+                    )
+                    Text(
+                        text = when {
+                            isFinalSleepTrack -> "pausing after current"
+                            isLiveActive -> if (selectedTracks == 1) "track remaining" else "tracks remaining"
+                            else -> if (selectedTracks == 1) "track in queue" else "tracks in queue"
+                        },
+                        fontSize = 11.5.sp,
+                        fontWeight = FontWeight.SemiBold,
+                        color = BentoPrimary,
+                        maxLines = 1
+                    )
+                }
+
+                val canInc = selectedTracks < SleepTimerManager.MAX_TRACK_COUNT
+                Surface(
+                    onClick = { onTracksChange(selectedTracks + 1) },
+                    enabled = canInc,
+                    shape = CircleShape,
+                    color = if (canInc) BentoCardSurface else BentoCardSurface.copy(alpha = 0.45f),
+                    border = BorderStroke(
+                        1.dp,
+                        if (canInc) BentoPrimary.copy(alpha = 0.45f) else BentoBorder.copy(alpha = 0.25f)
+                    ),
+                    modifier = Modifier
+                        .size(40.dp)
+                        .testTag("sleep_timer_track_increment")
+                ) {
+                    Box(contentAlignment = Alignment.Center) {
+                        Icon(
+                            imageVector = Icons.Default.Add,
+                            contentDescription = "Increase tracks",
+                            tint = if (canInc) BentoPrimary else BentoTextSecondary.copy(alpha = 0.4f),
+                            modifier = Modifier.size(18.dp)
+                        )
+                    }
+                }
+            }
+
+            // Interactive Visual Queue-Slot Rail (tap or drag horizontally across 1..50 tracks)
+            Column(
+                modifier = Modifier.fillMaxWidth(),
+                verticalArrangement = Arrangement.spacedBy(3.dp)
+            ) {
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(34.dp)
+                        .pointerInput(Unit) {
+                            detectTapGestures { offset ->
+                                val ratio = (offset.x / size.width.toFloat()).coerceIn(0f, 1f)
+                                val count = (1 + (ratio * (SleepTimerManager.MAX_TRACK_COUNT - 1)).roundToInt())
+                                    .coerceIn(1, SleepTimerManager.MAX_TRACK_COUNT)
+                                latestOnChange(count)
+                            }
+                        }
+                        .pointerInput(Unit) {
+                            detectHorizontalDragGestures { change, _ ->
+                                change.consume()
+                                val ratio = (change.position.x / size.width.toFloat()).coerceIn(0f, 1f)
+                                val count = (1 + (ratio * (SleepTimerManager.MAX_TRACK_COUNT - 1)).roundToInt())
+                                    .coerceIn(1, SleepTimerManager.MAX_TRACK_COUNT)
+                                latestOnChange(count)
+                            }
+                        }
+                        .testTag("sleep_timer_track_queue_rail")
+                ) {
+                    Canvas(modifier = Modifier.fillMaxSize()) {
+                        val barCount = 25
+                        val gapPx = 4.dp.toPx()
+                        val totalGap = gapPx * (barCount - 1)
+                        val barWidth = ((size.width - totalGap) / barCount).coerceAtLeast(2.dp.toPx())
+                        val activeBars = (animatedFraction * barCount).roundToInt().coerceIn(1, barCount)
+                        val centerY = size.height / 2f
+
+                        for (i in 0 until barCount) {
+                            val isFilled = i < activeBars
+                            val isStopMarker = i == activeBars - 1
+                            // Subtle rhythmic waveform height profile for musical queue character
+                            val waveFactor = when (i % 5) {
+                                0 -> 0.54f
+                                1 -> 0.72f
+                                2 -> 0.62f
+                                3 -> 0.80f
+                                else -> 0.58f
+                            }
+                            val barHeight = when {
+                                isStopMarker -> size.height * 0.96f
+                                isFilled -> size.height * waveFactor
+                                else -> size.height * 0.36f
+                            }
+                            val left = i * (barWidth + gapPx)
+                            val top = centerY - barHeight / 2f
+                            drawRoundRect(
+                                color = when {
+                                    isStopMarker -> accentColor
+                                    isFilled -> accentColor.copy(alpha = 0.76f)
+                                    else -> trackInactiveColor
+                                },
+                                topLeft = Offset(left, top),
+                                size = Size(barWidth, barHeight),
+                                cornerRadius = CornerRadius(barWidth / 2f, barWidth / 2f)
+                            )
+                        }
+                    }
+                }
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween
+                ) {
+                    listOf("1", "10", "25", "50").forEach { marker ->
+                        Text(
+                            text = marker,
+                            fontSize = 9.5.sp,
+                            fontWeight = FontWeight.Medium,
+                            color = BentoTextSecondary.copy(alpha = 0.75f)
+                        )
+                    }
+                }
+            }
+
+            // Compact Primary CTA to commit track count
+            Button(
+                onClick = onCommitTracks,
+                shape = CircleShape,
+                colors = ButtonDefaults.buttonColors(
+                    containerColor = BentoPrimary,
+                    contentColor = BentoOnPrimary
+                ),
+                contentPadding = PaddingValues(horizontal = 20.dp, vertical = 8.dp),
+                modifier = Modifier
+                    .defaultMinSize(minHeight = 36.dp)
+                    .testTag("sleep_timer_track_dial_start_button")
+            ) {
+                val noun = if (selectedTracks == 1) "Track" else "Tracks"
+                Text(
+                    text = if (isUpdatingExisting) {
+                        "Update to $selectedTracks $noun"
+                    } else {
+                        "Stop After $selectedTracks $noun"
+                    },
+                    fontSize = 12.sp,
+                    fontWeight = FontWeight.Bold
+                )
             }
         }
     }
@@ -885,18 +1087,18 @@ private fun ActiveSleepTimerExtensionCard(
     }
 
     Surface(
-        shape = RoundedCornerShape(18.dp),
+        shape = RoundedCornerShape(14.dp),
         color = BentoPrimary.copy(alpha = 0.11f),
         border = BorderStroke(1.dp, BentoPrimary.copy(alpha = 0.30f)),
         modifier = Modifier.fillMaxWidth()
     ) {
         Column(
-            modifier = Modifier.padding(13.dp),
-            verticalArrangement = Arrangement.spacedBy(9.dp)
+            modifier = Modifier.padding(horizontal = 10.dp, vertical = 8.dp),
+            verticalArrangement = Arrangement.spacedBy(6.dp)
         ) {
             Text(
                 text = statusText,
-                fontSize = 13.sp,
+                fontSize = 12.sp,
                 fontWeight = FontWeight.SemiBold,
                 color = BentoPrimary
             )
@@ -910,19 +1112,19 @@ private fun ActiveSleepTimerExtensionCard(
                 ) {
                     Text(
                         text = "Extend timer",
-                        fontSize = 11.5.sp,
+                        fontSize = 10.5.sp,
                         color = BentoTextSecondary,
                         fontWeight = FontWeight.Medium
                     )
                     Text(
                         text = if (atMaxPendingTime) "Max 3h reached" else "Up to 3h",
-                        fontSize = 11.sp,
+                        fontSize = 10.sp,
                         color = if (atMaxPendingTime) BentoAccentPinkText else BentoTextSecondary
                     )
                 }
                 Row(
                     modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    horizontalArrangement = Arrangement.spacedBy(6.dp)
                 ) {
                     listOf(5, 10, 15, 30).forEach { extraMins ->
                         val wouldExceed = (timerState.remainingSeconds + extraMins * 60L) > SleepTimerManager.MAX_TIME_SECONDS
@@ -938,13 +1140,13 @@ private fun ActiveSleepTimerExtensionCard(
                             ),
                             modifier = Modifier
                                 .weight(1f)
-                                .defaultMinSize(minHeight = 36.dp)
+                                .defaultMinSize(minHeight = 28.dp)
                                 .testTag("sleep_timer_add_min_$extraMins")
                         ) {
-                            Box(contentAlignment = Alignment.Center, modifier = Modifier.padding(vertical = 7.dp)) {
+                            Box(contentAlignment = Alignment.Center, modifier = Modifier.padding(vertical = 4.dp)) {
                                 Text(
                                     text = "+${extraMins}m",
-                                    fontSize = 12.sp,
+                                    fontSize = 11.sp,
                                     fontWeight = FontWeight.Bold,
                                     color = if (enabled) BentoPrimary else BentoTextSecondary.copy(alpha = 0.45f)
                                 )
@@ -961,19 +1163,19 @@ private fun ActiveSleepTimerExtensionCard(
                 ) {
                     Text(
                         text = "Add tracks",
-                        fontSize = 11.5.sp,
+                        fontSize = 10.5.sp,
                         color = BentoTextSecondary,
                         fontWeight = FontWeight.Medium
                     )
                     Text(
                         text = if (atMaxPendingSongs) "Max 50 tracks reached" else "Up to 50 tracks",
-                        fontSize = 11.sp,
+                        fontSize = 10.sp,
                         color = if (atMaxPendingSongs) BentoAccentPinkText else BentoTextSecondary
                     )
                 }
                 Row(
                     modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    horizontalArrangement = Arrangement.spacedBy(6.dp)
                 ) {
                     listOf(1, 2, 5, 10).forEach { extraSongs ->
                         val wouldExceed = (timerState.remainingSongs + extraSongs) > SleepTimerManager.MAX_TRACK_COUNT
@@ -989,13 +1191,13 @@ private fun ActiveSleepTimerExtensionCard(
                             ),
                             modifier = Modifier
                                 .weight(1f)
-                                .defaultMinSize(minHeight = 36.dp)
+                                .defaultMinSize(minHeight = 28.dp)
                                 .testTag("sleep_timer_add_song_$extraSongs")
                         ) {
-                            Box(contentAlignment = Alignment.Center, modifier = Modifier.padding(vertical = 7.dp)) {
+                            Box(contentAlignment = Alignment.Center, modifier = Modifier.padding(vertical = 4.dp)) {
                                 Text(
                                     text = "+$extraSongs",
-                                    fontSize = 12.sp,
+                                    fontSize = 11.sp,
                                     fontWeight = FontWeight.Bold,
                                     color = if (enabled) BentoPrimary else BentoTextSecondary.copy(alpha = 0.45f)
                                 )
@@ -1023,15 +1225,15 @@ private fun SleepPresetChip(
             1.dp,
             if (selected) BentoPrimary else BentoBorder.copy(alpha = 0.4f)
         ),
-        modifier = modifier.defaultMinSize(minHeight = 38.dp)
+        modifier = modifier.defaultMinSize(minHeight = 28.dp)
     ) {
         Box(
             contentAlignment = Alignment.Center,
-            modifier = Modifier.padding(horizontal = 6.dp, vertical = 8.dp)
+            modifier = Modifier.padding(horizontal = 4.dp, vertical = 5.dp)
         ) {
             Text(
                 text = label,
-                fontSize = 12.sp,
+                fontSize = 11.sp,
                 fontWeight = if (selected) FontWeight.Bold else FontWeight.SemiBold,
                 color = if (selected) BentoPrimary else BentoTextPrimary,
                 maxLines = 1,
@@ -1066,7 +1268,7 @@ private fun RadialSleepDial(
     val majorTickColor = BentoTextSecondary.copy(alpha = 0.65f)
     val labelTextColor = BentoTextSecondary.copy(alpha = 0.78f)
     val density = LocalDensity.current
-    val labelTextSizePx = with(density) { 10.sp.toPx() }
+    val labelTextSizePx = with(density) { 9.sp.toPx() }
 
     val animatedFraction by animateFloatAsState(
         targetValue = fraction.coerceIn(0f, 1f),
@@ -1091,7 +1293,6 @@ private fun RadialSleepDial(
         val cy = size.height / 2f
         val dx = pos.x - cx
         val dy = pos.y - cy
-        // 12 o'clock = 0 deg, clockwise increasing to 360 deg
         val angleDeg = ((atan2(dy.toDouble(), dx.toDouble()) * 180.0 / PI) + 90.0 + 360.0) % 360.0
         val raw = (angleDeg / 360.0).toFloat()
         return if (raw <= 0.005f) 1.0f else raw.coerceIn(0.005f, 1.0f)
@@ -1117,17 +1318,15 @@ private fun RadialSleepDial(
         Canvas(modifier = Modifier.fillMaxSize()) {
             val minDim = size.minDimension
             val center = Offset(size.width / 2f, size.height / 2f)
-            val strokeWidth = minDim * 0.058f
+            val strokeWidth = minDim * 0.060f
             val outerRingRadius = (minDim / 2f) - strokeWidth * 1.45f
 
-            // Subtle recessed dial backdrop disc
             drawCircle(
                 color = trackBgColor.copy(alpha = 0.28f),
                 radius = outerRingRadius + strokeWidth * 0.52f,
                 center = center
             )
 
-            // Full perimeter track ring
             drawCircle(
                 color = trackBgColor,
                 radius = outerRingRadius,
@@ -1135,7 +1334,6 @@ private fun RadialSleepDial(
                 style = Stroke(width = strokeWidth)
             )
 
-            // Crisp perimeter tick marks
             val tickOuter = outerRingRadius + strokeWidth * 0.14f
             for (i in 0 until totalTicks) {
                 val deg = (i.toFloat() / totalTicks.toFloat()) * 360f - 90f
@@ -1149,12 +1347,11 @@ private fun RadialSleepDial(
                     color = if (isMajor) majorTickColor else tickInactiveColor,
                     start = start,
                     end = end,
-                    strokeWidth = if (isMajor) 2.2.dp.toPx() else 1.4.dp.toPx(),
+                    strokeWidth = if (isMajor) 2.dp.toPx() else 1.2.dp.toPx(),
                     cap = StrokeCap.Round
                 )
             }
 
-            // Inner radial scale labels
             val labelRadius = outerRingRadius - strokeWidth * 1.65f
             val fontMetrics = labelPaint.fontMetrics
             val baselineAdjust = -(fontMetrics.ascent + fontMetrics.descent) / 2f
@@ -1167,7 +1364,6 @@ private fun RadialSleepDial(
                 }
             }
 
-            // Sweeping glowing accent arc (clockwise from 12 o'clock)
             val sweepAngle = (animatedFraction * 360f).coerceIn(2f, 359.8f)
             val arcTopLeft = Offset(center.x - outerRingRadius, center.y - outerRingRadius)
             val arcSize = Size(outerRingRadius * 2f, outerRingRadius * 2f)
@@ -1191,27 +1387,23 @@ private fun RadialSleepDial(
                 style = Stroke(width = strokeWidth, cap = StrokeCap.Round)
             )
 
-            // Circular draggable handle knob with crisp center dot
             val handleRad = (sweepAngle - 90f) * PI.toFloat() / 180f
             val handleCenter = Offset(
                 center.x + outerRingRadius * cos(handleRad),
                 center.y + outerRingRadius * sin(handleRad)
             )
-            val handleRadius = strokeWidth * 1.12f
+            val handleRadius = strokeWidth * 1.10f
 
-            // Outer cutout halo so the knob sits cleanly above ticks/arc
             drawCircle(
                 color = surfaceColor,
-                radius = handleRadius + 2.5.dp.toPx(),
+                radius = handleRadius + 2.dp.toPx(),
                 center = handleCenter
             )
-            // Accent knob body
             drawCircle(
                 color = accentColor,
                 radius = handleRadius,
                 center = handleCenter
             )
-            // Center dark dot matching the reference aesthetic
             drawCircle(
                 color = surfaceColor,
                 radius = handleRadius * 0.28f,
@@ -1219,14 +1411,13 @@ private fun RadialSleepDial(
             )
         }
 
-        // Center Duration Readout
         Column(
             horizontalAlignment = Alignment.CenterHorizontally,
             verticalArrangement = Arrangement.Center
         ) {
             Text(
                 text = centerValue,
-                fontSize = if (centerValue.length <= 3) 40.sp else if (centerValue.length <= 5) 32.sp else 26.sp,
+                fontSize = if (centerValue.length <= 3) 34.sp else if (centerValue.length <= 5) 28.sp else 22.sp,
                 fontWeight = FontWeight.ExtraBold,
                 color = BentoTextPrimary,
                 letterSpacing = (-0.8).sp,
@@ -1234,7 +1425,7 @@ private fun RadialSleepDial(
             )
             Text(
                 text = centerUnit,
-                fontSize = 13.5.sp,
+                fontSize = 12.sp,
                 fontWeight = FontWeight.SemiBold,
                 color = BentoPrimary,
                 maxLines = 1

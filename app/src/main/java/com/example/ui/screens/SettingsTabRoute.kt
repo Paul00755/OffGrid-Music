@@ -326,11 +326,18 @@ fun SettingsTabRoute(
     val nowPlayingForwardSeconds by viewModel.nowPlayingForwardSeconds.collectAsState()
     val useDarkColors by viewModel.useDarkColors.collectAsState()
     val isGradientEffect by viewModel.isGradientEffect.collectAsState()
+    val isDoubleToneGradient by viewModel.isDoubleToneGradient.collectAsState()
     val isGlassEffect by viewModel.isGlassEffect.collectAsState()
     val isGradientGlassEffect by viewModel.isGradientGlassEffect.collectAsState()
     val fetchOnlineArtworkHighRes by viewModel.fetchOnlineArtworkHighRes.collectAsState()
     val lyricsAutoScroll by viewModel.lyricsAutoScroll.collectAsState()
 
+    androidx.compose.runtime.CompositionLocalProvider(
+        LocalDoubleToneGradientControl provides DoubleToneGradientControl(
+            enabled = isDoubleToneGradient,
+            onSetEnabled = viewModel::setDoubleToneGradient
+        )
+    ) {
     SettingsScreen(
         folders = allFolders,
         sleepTimerState = sleepTimerState,
@@ -552,4 +559,5 @@ fun SettingsTabRoute(
         onOpenUpdateDialog = viewModel::reopenOrCheckForUpdates,
         onResetToDefaultSettings = viewModel::resetToDefaultSettings
     )
+    }
 }

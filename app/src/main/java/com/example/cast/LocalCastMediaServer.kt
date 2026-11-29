@@ -630,7 +630,14 @@ class LocalCastMediaServer(private val context: Context) {
 
     private fun resolveArtworkBytes(song: Song): ByteArray? {
         return try {
-            ArtworkManager.getCachedNotificationArtwork(song.id, song.path)
+            ArtworkManager.getOrExtractArtworkBytesSync(
+                context = context,
+                songId = song.id,
+                filePath = song.path,
+                albumId = song.albumId,
+                artworkUriStr = song.artworkUri
+            )?.takeIf { it.isNotEmpty() }
+                ?: ArtworkManager.getCachedNotificationArtwork(song.id, song.path)
                 ?: ArtworkManager.getNotificationArtworkBytes(
                     context = context,
                     songId = song.id,

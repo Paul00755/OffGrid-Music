@@ -707,6 +707,7 @@ class MusicViewModel(application: Application) : AndroidViewModel(application) {
     val isDynamicArtworkTheme: StateFlow<Boolean> = preferences.isDynamicArtworkTheme.stateIn(viewModelScope, SharingStarted.Eagerly, preferences.getDynamicArtworkThemeSync())
     val useDarkColors: StateFlow<Boolean> = preferences.useDarkColors.stateIn(viewModelScope, SharingStarted.Eagerly, preferences.getUseDarkColorsSync())
     val isGradientEffect: StateFlow<Boolean> = preferences.isGradientEffect.stateIn(viewModelScope, SharingStarted.Eagerly, preferences.getGradientEffectSync())
+    val isDoubleToneGradient: StateFlow<Boolean> = preferences.isDoubleToneGradient.stateIn(viewModelScope, SharingStarted.Eagerly, preferences.getDoubleToneGradientSync())
     val isGlassEffect: StateFlow<Boolean> = preferences.isGlassEffect.stateIn(viewModelScope, SharingStarted.Eagerly, preferences.getGlassEffectSync())
     val isGradientGlassEffect: StateFlow<Boolean> = preferences.isGradientGlassEffect.stateIn(viewModelScope, SharingStarted.Eagerly, preferences.getGradientGlassEffectSync())
 
@@ -719,6 +720,12 @@ class MusicViewModel(application: Application) : AndroidViewModel(application) {
     fun setGradientEffect(enabled: Boolean) = viewModelScope.launch {
         withContext(kotlinx.coroutines.NonCancellable) {
             preferences.setGradientEffect(enabled)
+        }
+    }
+
+    fun setDoubleToneGradient(enabled: Boolean) = viewModelScope.launch {
+        withContext(kotlinx.coroutines.NonCancellable) {
+            preferences.setDoubleToneGradient(enabled)
         }
     }
 
@@ -736,6 +743,9 @@ class MusicViewModel(application: Application) : AndroidViewModel(application) {
 
     private val _dynamicArtworkColor = MutableStateFlow<androidx.compose.ui.graphics.Color?>(null)
     val dynamicArtworkColor: StateFlow<androidx.compose.ui.graphics.Color?> = _dynamicArtworkColor.asStateFlow()
+
+    private val _dynamicArtworkDualColors = MutableStateFlow<Pair<androidx.compose.ui.graphics.Color, androidx.compose.ui.graphics.Color>?>(null)
+    val dynamicArtworkDualColors: StateFlow<Pair<androidx.compose.ui.graphics.Color, androidx.compose.ui.graphics.Color>?> = _dynamicArtworkDualColors.asStateFlow()
 
     val cornerRadiusDp: StateFlow<Int> = preferences.cornerRadiusDp.stateIn(viewModelScope, SharingStarted.Eagerly, preferences.getCornerRadiusDpSync())
     val fontSizeScale: StateFlow<String> = preferences.fontSizeScale.stateIn(viewModelScope, SharingStarted.Eagerly, preferences.getFontSizeScaleSync())
@@ -1145,6 +1155,14 @@ class MusicViewModel(application: Application) : AndroidViewModel(application) {
                     com.example.util.ArtworkColorExtractor.extractPrimaryColorForSong(getApplication(), song)
                 } else {
                     null
+                }
+                val newDualColors = if (shouldExtract && song != null) {
+                    com.example.util.ArtworkColorExtractor.extractDualGradientColorsForSong(getApplication(), song)
+                } else {
+                    null
+                }
+                if (_dynamicArtworkDualColors.value != newDualColors) {
+                    _dynamicArtworkDualColors.value = newDualColors
                 }
                 if (_dynamicArtworkColor.value != newColor) {
                     _dynamicArtworkColor.value = newColor

@@ -114,9 +114,11 @@ class MainActivity : ComponentActivity() {
             val isDynamicArtworkTheme by viewModel.isDynamicArtworkTheme.collectAsStateWithLifecycle()
             val useDarkColors by viewModel.useDarkColors.collectAsStateWithLifecycle()
             val isGradientEffect by viewModel.isGradientEffect.collectAsStateWithLifecycle()
+            val isDoubleToneGradient by viewModel.isDoubleToneGradient.collectAsStateWithLifecycle()
             val isGlassEffect by viewModel.isGlassEffect.collectAsStateWithLifecycle()
             val isGradientGlassEffect by viewModel.isGradientGlassEffect.collectAsStateWithLifecycle()
             val dynamicArtworkColor by viewModel.dynamicArtworkColor.collectAsStateWithLifecycle()
+            val dynamicArtworkDualColors by viewModel.dynamicArtworkDualColors.collectAsStateWithLifecycle()
 
             val effectiveAccentColor: Color? = when {
                 isDynamicArtworkTheme && dynamicArtworkColor != null -> dynamicArtworkColor
@@ -175,8 +177,10 @@ class MainActivity : ComponentActivity() {
                     accentColor = effectiveAccentColor,
                     isGradientGlassEffect = isGradientGlassEffect,
                     isGradientEffect = isGradientEffect,
+                    isDoubleToneGradient = isDoubleToneGradient,
                     isGlassEffect = isGlassEffect,
                     dynamicArtworkColor = if (isDynamicArtworkTheme) dynamicArtworkColor else null,
+                    dynamicArtworkDualColors = if (isDynamicArtworkTheme) dynamicArtworkDualColors else null,
                     useDarkColors = useDarkColors,
                     isDynamicArtworkEnabled = isDynamicArtworkTheme
                 ) {

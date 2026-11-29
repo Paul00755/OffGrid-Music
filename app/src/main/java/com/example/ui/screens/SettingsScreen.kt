@@ -59,6 +59,13 @@ import com.example.ui.theme.*
 import com.example.update.UpdateCheckResult
 import com.example.util.HapticUtils
 
+data class DoubleToneGradientControl(
+    val enabled: Boolean = false,
+    val onSetEnabled: (Boolean) -> Unit = {}
+)
+
+val LocalDoubleToneGradientControl = staticCompositionLocalOf { DoubleToneGradientControl() }
+
 enum class SettingsSection(val title: String, val icon: androidx.compose.ui.graphics.vector.ImageVector) {
     ALL("All", Icons.Default.Tune),
     AUDIO("Audio & Sound", Icons.Default.Equalizer),
@@ -1849,7 +1856,8 @@ fun SettingsScreen(
             )
             val matchUiGradientEffect = matchesSettingsTokens(
                 searchTokens,
-                "gradient", "gradient effect", "ambient gradient", "aurora", "color wash", "background gradient"
+                "gradient", "gradient effect", "ambient gradient", "aurora", "color wash", "background gradient",
+                "double tone", "double tone gradient", "double tone gradient look", "two tone", "dual tone", "dual gradient"
             )
             val matchUiGlassEffect = matchesSettingsTokens(
                 searchTokens,
@@ -3465,8 +3473,42 @@ fun SettingsScreen(
                                         checked = isGradientEffect,
                                         onCheckedChange = onSetGradientEffect,
                                         icon = Icons.Default.Gradient,
-                                        accentColor = BentoPrimary
+                                        accentColor = BentoPrimary,
+                                        modifier = Modifier.testTag("settings_gradient_effect_toggle")
                                     )
+                                    AnimatedVisibility(
+                                        visible = isGradientEffect,
+                                        enter = expandVertically(animationSpec = tween(200)) + fadeIn(animationSpec = tween(180)),
+                                        exit = shrinkVertically(animationSpec = tween(180)) + fadeOut(animationSpec = tween(140))
+                                    ) {
+                                        val doubleToneControl = LocalDoubleToneGradientControl.current
+                                        Row(
+                                            modifier = Modifier
+                                                .fillMaxWidth()
+                                                .padding(start = 16.dp, end = 6.dp, bottom = 6.dp),
+                                            verticalAlignment = Alignment.CenterVertically
+                                        ) {
+                                            Box(
+                                                modifier = Modifier
+                                                    .width(2.5.dp)
+                                                    .height(42.dp)
+                                                    .clip(CircleShape)
+                                                    .background(BentoPrimary.copy(alpha = 0.45f))
+                                            )
+                                            Spacer(modifier = Modifier.width(6.dp))
+                                            Box(modifier = Modifier.weight(1f)) {
+                                                SettingsToggleRow(
+                                                    title = "Double tone gradient look",
+                                                    subtitle = "Blend two dominant artwork colors from top to bottom like Neon Studio",
+                                                    checked = doubleToneControl.enabled,
+                                                    onCheckedChange = doubleToneControl.onSetEnabled,
+                                                    icon = Icons.Default.Tonality,
+                                                    accentColor = BentoPrimary,
+                                                    modifier = Modifier.testTag("settings_double_tone_gradient_toggle")
+                                                )
+                                            }
+                                        }
+                                    }
                                     if (!isSearching || broadUiMatch) SettingsDivider()
                                 }
 

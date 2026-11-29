@@ -143,6 +143,7 @@ class UserPreferencesRepository(private val context: Context) {
         val USE_DARK_COLORS = booleanPreferencesKey("use_dark_colors")
         val GRADIENT_GLASS_EFFECT = booleanPreferencesKey("gradient_glass_effect")
         val GRADIENT_EFFECT = booleanPreferencesKey("gradient_effect")
+        val DOUBLE_TONE_GRADIENT = booleanPreferencesKey("double_tone_gradient")
         val GLASS_EFFECT = booleanPreferencesKey("glass_effect")
         val LYRICS_FETCH_MODE = stringPreferencesKey("lyrics_fetch_mode") // "ALWAYS", "WIFI_ONLY", "OFF"
         val SLEEP_TIMER_MODE = stringPreferencesKey("sleep_timer_mode") // "TIME", "SONGS"
@@ -1260,6 +1261,22 @@ class UserPreferencesRepository(private val context: Context) {
         writeBoolCached("gradient_effect", enabled, now)
         context.dataStore.edit { prefs ->
             prefs[PreferenceKeys.GRADIENT_EFFECT] = enabled
+            prefs[PreferenceKeys.SETTINGS_LAST_UPDATED_AT] = now
+        }
+    }
+
+    val isDoubleToneGradient: Flow<Boolean> = safeData.map { prefs ->
+        prefs[PreferenceKeys.DOUBLE_TONE_GRADIENT]
+            ?: readBoolCached("double_tone_gradient", false)
+    }
+    fun getDoubleToneGradientSync(): Boolean =
+        readBoolCached("double_tone_gradient", false)
+
+    suspend fun setDoubleToneGradient(enabled: Boolean) {
+        val now = System.currentTimeMillis()
+        writeBoolCached("double_tone_gradient", enabled, now)
+        context.dataStore.edit { prefs ->
+            prefs[PreferenceKeys.DOUBLE_TONE_GRADIENT] = enabled
             prefs[PreferenceKeys.SETTINGS_LAST_UPDATED_AT] = now
         }
     }
@@ -3062,6 +3079,7 @@ class UserPreferencesRepository(private val context: Context) {
             prefs[PreferenceKeys.DYNAMIC_ARTWORK_THEME] = true
             prefs[PreferenceKeys.USE_DARK_COLORS] = false
             prefs[PreferenceKeys.GRADIENT_EFFECT] = true
+            prefs[PreferenceKeys.DOUBLE_TONE_GRADIENT] = false
             prefs[PreferenceKeys.GLASS_EFFECT] = true
             prefs[PreferenceKeys.GRADIENT_GLASS_EFFECT] = true
             prefs[PreferenceKeys.CORNER_RADIUS_DP] = 16

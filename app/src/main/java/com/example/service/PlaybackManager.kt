@@ -5521,6 +5521,7 @@ class PlaybackManager(
                         if (!initialLocalUri.isNullOrBlank() && _playbackState.value.currentSong?.artworkUri.isNullOrBlank()) {
                             updateCurrentSongArtwork(song.id, initialLocalUri, song.path)
                         } else {
+                            notifyLiveMetadataChanged()
                             updateNotificationLayout()
                             MusicPlaybackService.instance?.triggerNotificationUpdate()
                             com.example.widget.WidgetBitmapRenderer.invalidateSong(song.id)
@@ -5828,11 +5829,13 @@ class PlaybackManager(
                         )
                         .build()
                 )
+                val liveMeta = forwardingPlayer.mediaMetadata
                 for (listener in forwardingListeners) {
                     try {
                         listener.onDeviceInfoChanged(devInfo)
                         listener.onDeviceVolumeChanged(devVol, devMuted)
                         listener.onAvailableCommandsChanged(availCmds)
+                        listener.onMediaMetadataChanged(liveMeta)
                         listener.onPlayWhenReadyChanged(playing, Player.PLAY_WHEN_READY_CHANGE_REASON_USER_REQUEST)
                         listener.onPlaybackStateChanged(pbState)
                         listener.onIsPlayingChanged(playing)

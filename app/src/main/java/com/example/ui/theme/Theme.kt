@@ -39,7 +39,10 @@ data class GlassThemeConfig(
     val solidSurfaceVariant: Color = Color(0xFFF4ECE6),
     val useDarkColors: Boolean = false,
     val isDynamicArtworkEnabled: Boolean = false,
-    val isCustomDarkAccent: Boolean = false
+    val isCustomDarkAccent: Boolean = false,
+    val doubleToneGradientEnabled: Boolean = false,
+    val dualGradientTopColor: Color? = null,
+    val dualGradientBottomColor: Color? = null
 )
 
 val LocalGlassThemeConfig = staticCompositionLocalOf { GlassThemeConfig() }
@@ -248,6 +251,7 @@ fun GlassGradientBackdrop(
     val isDark = glassConfig.isDark
     val gradientActive = glassConfig.gradientEnabled
     val glassActive = glassConfig.glassEnabled
+    val doubleToneActive = gradientActive && glassConfig.doubleToneGradientEnabled
     val useRichDark = glassConfig.useDarkColors || glassConfig.isCustomDarkAccent
     val preserveExactDark = glassConfig.isCustomDarkAccent
 
@@ -256,6 +260,70 @@ fun GlassGradientBackdrop(
             modifier = modifier
                 .fillMaxSize()
                 .background(baseBg)
+        )
+        return
+    }
+
+    // Neon-Studio-inspired top-to-bottom double-tone gradient when unlocked & enabled
+    if (doubleToneActive) {
+        val rawTop = tintOverride ?: glassConfig.dualGradientTopColor ?: primaryTint
+        val rawBottom = secondaryOverride ?: glassConfig.dualGradientBottomColor ?: secondaryTint
+        val doubleToneBrush = remember(
+            baseBg,
+            rawTop,
+            rawBottom,
+            isDark,
+            useRichDark,
+            preserveExactDark
+        ) {
+            if (isDark) {
+                val topTone = if (useRichDark) {
+                    rawTop.toRichDarkAccent(preserveExactIfAlreadyDark = preserveExactDark)
+                } else {
+                    rawTop
+                }
+                val bottomTone = if (useRichDark) {
+                    rawBottom.toRichDarkAccent(preserveExactIfAlreadyDark = false)
+                } else {
+                    rawBottom
+                }
+                val topBlend = if (useRichDark) 0.56f else 0.44f
+                val midBlend = if (useRichDark) 0.24f else 0.18f
+                val bottomBlend = if (useRichDark) 0.52f else 0.42f
+                val bridgeColor = lerp(topTone, bottomTone, 0.5f)
+                Brush.verticalGradient(
+                    0.0f to lerp(baseBg, topTone, topBlend),
+                    0.34f to lerp(baseBg, topTone, topBlend * 0.62f),
+                    0.54f to lerp(baseBg, bridgeColor, midBlend),
+                    0.76f to lerp(baseBg, bottomTone, bottomBlend * 0.68f),
+                    1.0f to lerp(baseBg, bottomTone, bottomBlend)
+                )
+            } else {
+                val topGlow = if (useRichDark) {
+                    lerp(baseBg, rawTop.toRichDarkAccent(preserveExactIfAlreadyDark = preserveExactDark), 0.28f)
+                } else {
+                    rawTop.toPastelBackground(saturationTarget = 0.28f, valueTarget = 0.93f)
+                }
+                val bottomGlow = if (useRichDark) {
+                    lerp(baseBg, rawBottom.toRichDarkAccent(preserveExactIfAlreadyDark = false), 0.26f)
+                } else {
+                    rawBottom.toPastelBackground(saturationTarget = 0.26f, valueTarget = 0.93f)
+                }
+                val midBridge = lerp(lerp(topGlow, bottomGlow, 0.5f), baseBg, 0.35f)
+                Brush.verticalGradient(
+                    0.0f to topGlow,
+                    0.38f to lerp(topGlow, midBridge, 0.55f),
+                    0.56f to midBridge,
+                    0.78f to lerp(midBridge, bottomGlow, 0.65f),
+                    1.0f to bottomGlow
+                )
+            }
+        }
+        Box(
+            modifier = modifier
+                .fillMaxSize()
+                .background(baseBg)
+                .background(doubleToneBrush)
         )
         return
     }
@@ -541,8 +609,10 @@ fun MyApplicationTheme(
     accentColor: Color? = null,
     isGradientGlassEffect: Boolean = false,
     isGradientEffect: Boolean = isGradientGlassEffect,
+    isDoubleToneGradient: Boolean = false,
     isGlassEffect: Boolean = isGradientGlassEffect,
     dynamicArtworkColor: Color? = null,
+    dynamicArtworkDualColors: Pair<Color, Color>? = null,
     useDarkColors: Boolean = false,
     isDynamicArtworkEnabled: Boolean = (dynamicArtworkColor != null),
     content: @Composable () -> Unit
@@ -913,6 +983,27 @@ fun MyApplicationTheme(
         label = "theme_secondary_tint"
     )
 
+    val targetDualTop = if (isDynamicArtworkEnabled && dynamicArtworkDualColors != null) {
+        dynamicArtworkDualColors.first
+    } else {
+        targetGlassTintColor
+    }
+    val targetDualBottom = if (isDynamicArtworkEnabled && dynamicArtworkDualColors != null) {
+        dynamicArtworkDualColors.second
+    } else {
+        targetGlassSecondaryTint
+    }
+    val animatedDualTop by animateColorAsState(
+        targetValue = targetDualTop,
+        animationSpec = tween(durationMillis = 420),
+        label = "theme_dual_gradient_top"
+    )
+    val animatedDualBottom by animateColorAsState(
+        targetValue = targetDualBottom,
+        animationSpec = tween(durationMillis = 420),
+        label = "theme_dual_gradient_bottom"
+    )
+
     // Harmonize surfaces, variants, and outlines with either rich dark colors or palette lite pastel accents.
     val harmonizedColorScheme = remember(
         baseColorScheme,
@@ -1004,12 +1095,16 @@ fun MyApplicationTheme(
     }
 
     val anyEffectEnabled = isGradientEffect || isGlassEffect
+    val effectiveDoubleTone = isGradientEffect && isDoubleToneGradient
     val glassConfig = remember(
         anyEffectEnabled,
         isGradientEffect,
+        effectiveDoubleTone,
         isGlassEffect,
         glassTintColor,
         glassSecondaryTint,
+        animatedDualTop,
+        animatedDualBottom,
         isDark,
         harmonizedColorScheme.background,
         harmonizedColorScheme.surface,
@@ -1030,7 +1125,10 @@ fun MyApplicationTheme(
             solidSurfaceVariant = harmonizedColorScheme.surfaceVariant,
             useDarkColors = useDarkColors,
             isDynamicArtworkEnabled = isDynamicArtworkEnabled,
-            isCustomDarkAccent = isCustomDarkAccent
+            isCustomDarkAccent = isCustomDarkAccent,
+            doubleToneGradientEnabled = effectiveDoubleTone,
+            dualGradientTopColor = animatedDualTop,
+            dualGradientBottomColor = animatedDualBottom
         )
     }
 

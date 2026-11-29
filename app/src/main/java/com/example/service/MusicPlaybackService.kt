@@ -627,6 +627,7 @@ class MusicPlaybackService : MediaSessionService() {
                         if (PlaybackManager.activeInstance?.playbackState?.value?.currentSong?.let {
                                 it.id == song.id && it.path == song.path
                             } == true) {
+                            PlaybackManager.activeInstance?.notifyLiveMetadataChanged()
                             triggerNotificationUpdate()
                         }
                     } else {
