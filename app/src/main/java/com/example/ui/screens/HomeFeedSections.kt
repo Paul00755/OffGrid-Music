@@ -14,6 +14,9 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowForward
 import androidx.compose.material.icons.automirrored.filled.QueueMusic
+import androidx.compose.material.icons.automirrored.filled.TrendingDown
+import androidx.compose.material.icons.automirrored.filled.TrendingFlat
+import androidx.compose.material.icons.automirrored.filled.TrendingUp
 import androidx.compose.material.icons.filled.*
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
@@ -46,7 +49,9 @@ import com.example.ui.theme.*
 import com.example.util.HapticUtils
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.flowOf
 import java.util.Calendar
+import kotlin.math.roundToInt
 
 data class HomeSectionDescriptor(
     val key: String,
@@ -2699,6 +2704,41 @@ private fun StudioChannelSongStrip(
 }
 
 private val cachedPeriodStats = java.util.concurrent.ConcurrentHashMap<StatsPeriod, Triple<Long, Int, Int>>()
+private val cachedPeriodComparisonDurations = java.util.concurrent.ConcurrentHashMap<StatsPeriod, Long>()
+
+internal data class HomeStatsDeltaBadge(
+    val headline: String,
+    val caption: String,
+    val direction: Int
+)
+
+internal fun computeHomeStatsComparison(
+    period: StatsPeriod,
+    currentDurationMs: Long,
+    previousDurationMs: Long
+): HomeStatsDeltaBadge? {
+    val vsLabel = when (period) {
+        StatsPeriod.TODAY -> "vs yesterday"
+        StatsPeriod.YESTERDAY -> "vs prior day"
+        StatsPeriod.WEEK -> "vs last wk"
+        StatsPeriod.MONTH -> "vs last mo"
+        StatsPeriod.ALL_TIME -> return null
+    }
+    if (currentDurationMs < 0L || previousDurationMs < 0L) return null
+    if (previousDurationMs == 0L && currentDurationMs == 0L) {
+        return HomeStatsDeltaBadge(headline = "0%", caption = vsLabel, direction = 0)
+    }
+    if (previousDurationMs == 0L) {
+        return HomeStatsDeltaBadge(headline = "New", caption = vsLabel, direction = 1)
+    }
+    val pct = (((currentDurationMs - previousDurationMs).toDouble() / previousDurationMs.toDouble()) * 100.0)
+        .roundToInt()
+    return when {
+        pct > 0 -> HomeStatsDeltaBadge(headline = "+$pct%", caption = vsLabel, direction = 1)
+        pct < 0 -> HomeStatsDeltaBadge(headline = "$pct%", caption = vsLabel, direction = -1)
+        else -> HomeStatsDeltaBadge(headline = "0%", caption = vsLabel, direction = 0)
+    }
+}
 
 @Composable
 fun HomeStatsPeriodCard(
@@ -2709,7 +2749,7 @@ fun HomeStatsPeriodCard(
     onClick: () -> Unit = {},
     feedStyle: HomeFeedVisualStyle = HomeFeedVisualStyle.BENTO_DEFAULT
 ) {
-    val pair = remember(period) {
+    val rangeBundle = remember(period) {
         val todayMidnight = Calendar.getInstance().apply {
             set(Calendar.HOUR_OF_DAY, 0)
             set(Calendar.MINUTE, 0)
@@ -2717,48 +2757,65 @@ fun HomeStatsPeriodCard(
             set(Calendar.MILLISECOND, 0)
         }.timeInMillis
 
+        fun shiftDays(days: Int): Long = Calendar.getInstance().apply {
+            timeInMillis = todayMidnight
+            add(Calendar.DAY_OF_YEAR, days)
+        }.timeInMillis
+
         when (period) {
-            StatsPeriod.TODAY -> Pair(todayMidnight, Long.MAX_VALUE)
-            StatsPeriod.YESTERDAY -> {
-                val yestMidnight = Calendar.getInstance().apply {
-                    timeInMillis = todayMidnight
-                    add(Calendar.DAY_OF_YEAR, -1)
-                }.timeInMillis
-                Pair(yestMidnight, todayMidnight)
-            }
-            StatsPeriod.WEEK -> {
-                val sevenDaysAgo = Calendar.getInstance().apply {
-                    timeInMillis = todayMidnight
-                    add(Calendar.DAY_OF_YEAR, -6)
-                }.timeInMillis
-                Pair(sevenDaysAgo, Long.MAX_VALUE)
-            }
-            StatsPeriod.MONTH -> {
-                val thirtyDaysAgo = Calendar.getInstance().apply {
-                    timeInMillis = todayMidnight
-                    add(Calendar.DAY_OF_YEAR, -29)
-                }.timeInMillis
-                Pair(thirtyDaysAgo, Long.MAX_VALUE)
-            }
-            StatsPeriod.ALL_TIME -> Pair(0L, Long.MAX_VALUE)
+            StatsPeriod.TODAY -> Pair(
+                Pair(todayMidnight, Long.MAX_VALUE),
+                Pair(shiftDays(-1), todayMidnight)
+            )
+            StatsPeriod.YESTERDAY -> Pair(
+                Pair(shiftDays(-1), todayMidnight),
+                Pair(shiftDays(-2), shiftDays(-1))
+            )
+            StatsPeriod.WEEK -> Pair(
+                Pair(shiftDays(-6), Long.MAX_VALUE),
+                Pair(shiftDays(-13), shiftDays(-6))
+            )
+            StatsPeriod.MONTH -> Pair(
+                Pair(shiftDays(-29), Long.MAX_VALUE),
+                Pair(shiftDays(-59), shiftDays(-29))
+            )
+            StatsPeriod.ALL_TIME -> Pair(
+                Pair(0L, Long.MAX_VALUE),
+                null
+            )
         }
     }
-    val periodStartMs = pair.first
-    val periodEndMs = pair.second
+    val periodStartMs = rangeBundle.first.first
+    val periodEndMs = rangeBundle.first.second
+    val comparisonRange = rangeBundle.second
 
     val cached = remember(period) { cachedPeriodStats[period] }
+    val cachedPrevDuration = remember(period) { cachedPeriodComparisonDurations[period] ?: -1L }
 
     val durationFlow = remember(periodStartMs, periodEndMs) { getDurationPlayedBetween(periodStartMs, periodEndMs) }
     val trackCountFlow = remember(periodStartMs, periodEndMs) { getTrackCountBetween(periodStartMs, periodEndMs) }
     val uniqueCountFlow = remember(periodStartMs, periodEndMs) { getUniqueTrackCountBetween(periodStartMs, periodEndMs) }
+    val prevDurationFlow = remember(comparisonRange, feedStyle) {
+        if (feedStyle == HomeFeedVisualStyle.HERO_SPOTLIGHT && comparisonRange != null) {
+            getDurationPlayedBetween(comparisonRange.first, comparisonRange.second)
+        } else {
+            flowOf(-1L)
+        }
+    }
 
     val durationMs by durationFlow.collectAsStateWithLifecycle(initialValue = cached?.first ?: -1L)
     val trackCount by trackCountFlow.collectAsStateWithLifecycle(initialValue = cached?.second ?: -1)
     val uniqueCount by uniqueCountFlow.collectAsStateWithLifecycle(initialValue = cached?.third ?: -1)
+    val prevDurationMs by prevDurationFlow.collectAsStateWithLifecycle(initialValue = cachedPrevDuration)
 
     LaunchedEffect(period, durationMs, trackCount, uniqueCount) {
         if (durationMs >= 0L && trackCount >= 0 && uniqueCount >= 0) {
             cachedPeriodStats[period] = Triple(durationMs, trackCount, uniqueCount)
+        }
+    }
+    LaunchedEffect(period, prevDurationMs) {
+        if (prevDurationMs >= 0L) {
+            cachedPeriodComparisonDurations[period] = prevDurationMs
         }
     }
 
@@ -2774,12 +2831,25 @@ fun HomeStatsPeriodCard(
 
     when (feedStyle) {
         HomeFeedVisualStyle.HERO_SPOTLIGHT -> {
+            val deltaBadge = remember(period, durationMs, prevDurationMs) {
+                computeHomeStatsComparison(
+                    period = period,
+                    currentDurationMs = durationMs,
+                    previousDurationMs = prevDurationMs
+                )
+            }
+            val isDarkSurface = BentoBackground.luminance() < 0.5f
+            val positiveColor = if (isDarkSurface) Color(0xFF4ADE80) else Color(0xFF15803D)
+            val negativeColor = if (isDarkSurface) Color(0xFFF87171) else Color(0xFFDC2626)
+
             Surface(
                 onClick = onClick,
                 shape = RoundedCornerShape(24.dp),
                 color = BentoCardSurface,
                 border = BorderStroke(1.dp, BentoPrimary.copy(alpha = 0.35f)),
-                modifier = Modifier.widthIn(min = 168.dp, max = 216.dp)
+                modifier = Modifier
+                    .widthIn(min = 204.dp, max = 252.dp)
+                    .testTag("hero_stats_card_${period.name.lowercase()}")
             ) {
                 Column(
                     modifier = Modifier
@@ -2830,14 +2900,106 @@ fun HomeStatsPeriodCard(
                             )
                         }
                     }
-                    Text(
-                        text = formattedTime,
-                        fontSize = 23.sp,
-                        fontWeight = FontWeight.ExtraBold,
-                        color = BentoTextPrimary,
-                        maxLines = 1,
-                        softWrap = false
-                    )
+
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Text(
+                            text = formattedTime,
+                            fontSize = 23.sp,
+                            fontWeight = FontWeight.ExtraBold,
+                            color = BentoTextPrimary,
+                            maxLines = 1,
+                            softWrap = false
+                        )
+
+                        if (deltaBadge != null) {
+                            val badgeColor = when {
+                                deltaBadge.direction > 0 -> positiveColor
+                                deltaBadge.direction < 0 -> negativeColor
+                                else -> BentoTextSecondary
+                            }
+                            val trendIcon = when {
+                                deltaBadge.direction > 0 -> Icons.AutoMirrored.Filled.TrendingUp
+                                deltaBadge.direction < 0 -> Icons.AutoMirrored.Filled.TrendingDown
+                                else -> Icons.AutoMirrored.Filled.TrendingFlat
+                            }
+                            Spacer(modifier = Modifier.width(10.dp))
+                            Column(
+                                horizontalAlignment = Alignment.End,
+                                verticalArrangement = Arrangement.spacedBy(2.dp),
+                                modifier = Modifier.testTag("hero_stats_comparison_${period.name.lowercase()}")
+                            ) {
+                                Surface(
+                                    shape = RoundedCornerShape(50),
+                                    color = badgeColor.copy(alpha = if (isDarkSurface) 0.16f else 0.12f),
+                                    border = BorderStroke(0.75.dp, badgeColor.copy(alpha = 0.35f))
+                                ) {
+                                    Row(
+                                        modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp),
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(2.dp)
+                                    ) {
+                                        Icon(
+                                            imageVector = trendIcon,
+                                            contentDescription = null,
+                                            tint = badgeColor,
+                                            modifier = Modifier.size(11.dp)
+                                        )
+                                        Text(
+                                            text = deltaBadge.headline,
+                                            fontSize = 10.5.sp,
+                                            fontWeight = FontWeight.ExtraBold,
+                                            color = badgeColor,
+                                            maxLines = 1,
+                                            softWrap = false
+                                        )
+                                    }
+                                }
+                                Text(
+                                    text = deltaBadge.caption,
+                                    fontSize = 9.sp,
+                                    fontWeight = FontWeight.Medium,
+                                    color = BentoTextSecondary,
+                                    maxLines = 1,
+                                    softWrap = false
+                                )
+                            }
+                        } else if (period == StatsPeriod.ALL_TIME) {
+                            Spacer(modifier = Modifier.width(10.dp))
+                            Column(
+                                horizontalAlignment = Alignment.End,
+                                verticalArrangement = Arrangement.spacedBy(2.dp),
+                                modifier = Modifier.testTag("hero_stats_comparison_all_time")
+                            ) {
+                                Surface(
+                                    shape = RoundedCornerShape(50),
+                                    color = BentoPrimary.copy(alpha = 0.14f)
+                                ) {
+                                    Text(
+                                        text = "Lifetime",
+                                        fontSize = 10.sp,
+                                        fontWeight = FontWeight.Bold,
+                                        color = BentoPrimary,
+                                        maxLines = 1,
+                                        softWrap = false,
+                                        modifier = Modifier.padding(horizontal = 7.dp, vertical = 2.dp)
+                                    )
+                                }
+                                Text(
+                                    text = "total history",
+                                    fontSize = 9.sp,
+                                    fontWeight = FontWeight.Medium,
+                                    color = BentoTextSecondary,
+                                    maxLines = 1,
+                                    softWrap = false
+                                )
+                            }
+                        }
+                    }
+
                     Surface(
                         shape = RoundedCornerShape(50),
                         color = BentoPrimary.copy(alpha = 0.12f)

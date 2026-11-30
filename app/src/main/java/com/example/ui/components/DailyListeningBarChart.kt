@@ -127,75 +127,71 @@ fun DailyListeningBarChart(
         maxOf(max, 15 * 60 * 1000L)
     }
 
+    val gridLineColor = BentoBorder.copy(alpha = 0.55f)
+    val emptyBarColor = BentoTextSecondary.copy(alpha = 0.14f)
+
     Column(modifier = modifier.fillMaxWidth()) {
         if (showSummaryHeader) {
-            Surface(
-                shape = RoundedCornerShape(12.dp),
-                color = BentoCardDarkPurple,
+            Row(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .padding(bottom = 12.dp)
+                    .padding(bottom = 14.dp),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
             ) {
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(horizontal = 14.dp, vertical = 10.dp),
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    if (selectedBucket != null) {
-                        Column(modifier = Modifier.weight(1f)) {
-                            Text(
-                                text = selectedBucket.rangeTitle,
-                                fontSize = 13.sp,
-                                fontWeight = FontWeight.Bold,
-                                color = BentoTextPrimary,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis
-                            )
-                            Spacer(modifier = Modifier.height(2.dp))
-                            Text(
-                                text = "${selectedBucket.trackCount} track${if (selectedBucket.trackCount != 1) "s" else ""} played",
-                                fontSize = 12.sp,
-                                color = BentoTextSecondary,
-                                maxLines = 1
-                            )
-                        }
-
-                        Spacer(modifier = Modifier.width(8.dp))
-
-                        Surface(
-                            shape = RoundedCornerShape(8.dp),
-                            color = accentColor.copy(alpha = 0.18f)
-                        ) {
-                            Row(
-                                modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp),
-                                verticalAlignment = Alignment.CenterVertically
-                            ) {
-                                Icon(
-                                    imageVector = Icons.Default.AccessTime,
-                                    contentDescription = null,
-                                    tint = accentColor,
-                                    modifier = Modifier.size(13.dp)
-                                )
-                                Spacer(modifier = Modifier.width(4.dp))
-                                Text(
-                                    text = formatListeningDuration(selectedBucket.durationMs),
-                                    fontSize = 13.sp,
-                                    fontWeight = FontWeight.Bold,
-                                    color = accentColor,
-                                    maxLines = 1,
-                                    softWrap = false
-                                )
-                            }
-                        }
-                    } else {
+                if (selectedBucket != null) {
+                    Column(modifier = Modifier.weight(1f)) {
                         Text(
-                            text = "Tap any bar to inspect listening activity",
-                            fontSize = 12.sp,
-                            color = BentoTextSecondary
+                            text = selectedBucket.rangeTitle,
+                            fontSize = 13.5.sp,
+                            fontWeight = FontWeight.SemiBold,
+                            color = BentoTextPrimary,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                        Spacer(modifier = Modifier.height(2.dp))
+                        Text(
+                            text = "${selectedBucket.trackCount} track${if (selectedBucket.trackCount != 1) "s" else ""} played",
+                            fontSize = 11.5.sp,
+                            color = BentoTextSecondary,
+                            maxLines = 1
                         )
                     }
+
+                    Spacer(modifier = Modifier.width(12.dp))
+
+                    Surface(
+                        shape = RoundedCornerShape(50),
+                        color = accentColor.copy(alpha = 0.12f)
+                    ) {
+                        Row(
+                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Icon(
+                                imageVector = Icons.Default.AccessTime,
+                                contentDescription = null,
+                                tint = accentColor,
+                                modifier = Modifier.size(13.dp)
+                            )
+                            Spacer(modifier = Modifier.width(5.dp))
+                            Text(
+                                text = formatListeningDuration(selectedBucket.durationMs),
+                                fontSize = 12.5.sp,
+                                fontWeight = FontWeight.Bold,
+                                color = accentColor,
+                                maxLines = 1,
+                                softWrap = false,
+                                style = androidx.compose.ui.text.TextStyle(fontFeatureSettings = "tnum")
+                            )
+                        }
+                    }
+                } else {
+                    Text(
+                        text = "Tap a bar to inspect daily listening",
+                        fontSize = 12.sp,
+                        color = BentoTextSecondary
+                    )
                 }
             }
         }
@@ -206,16 +202,15 @@ fun DailyListeningBarChart(
                 .height(chartHeight)
         ) {
             Canvas(modifier = Modifier.fillMaxSize()) {
-                val gridColor = Color(0xFF38384A).copy(alpha = 0.35f)
-                val pathEffect = PathEffect.dashPathEffect(floatArrayOf(8f, 8f), 0f)
+                val pathEffect = PathEffect.dashPathEffect(floatArrayOf(6f, 8f), 0f)
 
-                val yTop = 10f
-                val yMid = size.height * 0.5f
+                val yTop = 14f
+                val yMid = size.height * 0.46f
                 val yBottom = size.height - 34f
 
-                drawLine(color = gridColor, start = Offset(0f, yTop), end = Offset(size.width, yTop), pathEffect = pathEffect, strokeWidth = 1.5f)
-                drawLine(color = gridColor, start = Offset(0f, yMid), end = Offset(size.width, yMid), pathEffect = pathEffect, strokeWidth = 1.5f)
-                drawLine(color = gridColor.copy(alpha = 0.6f), start = Offset(0f, yBottom), end = Offset(size.width, yBottom), strokeWidth = 2f)
+                drawLine(color = gridLineColor.copy(alpha = 0.45f), start = Offset(0f, yTop), end = Offset(size.width, yTop), pathEffect = pathEffect, strokeWidth = 1.dp.toPx())
+                drawLine(color = gridLineColor.copy(alpha = 0.45f), start = Offset(0f, yMid), end = Offset(size.width, yMid), pathEffect = pathEffect, strokeWidth = 1.dp.toPx())
+                drawLine(color = gridLineColor.copy(alpha = 0.85f), start = Offset(0f, yBottom), end = Offset(size.width, yBottom), strokeWidth = 1.dp.toPx())
             }
 
             Row(
@@ -227,9 +222,17 @@ fun DailyListeningBarChart(
             ) {
                 buckets.forEachIndexed { index, bucket ->
                     val isSelected = selectedIndex == index
-                    val animatedHeightRatio = if (maxDurationMs > 0) {
+                    val targetHeightRatio = if (maxDurationMs > 0) {
                         (bucket.durationMs.toFloat() / maxDurationMs.toFloat()).coerceIn(0f, 1f)
                     } else 0f
+                    val animatedHeightRatio by animateFloatAsState(
+                        targetValue = targetHeightRatio,
+                        animationSpec = spring(
+                            dampingRatio = Spring.DampingRatioNoBouncy,
+                            stiffness = Spring.StiffnessMediumLow
+                        ),
+                        label = "bar_height_$index"
+                    )
 
                     Column(
                         horizontalAlignment = Alignment.CenterHorizontally,
@@ -244,7 +247,7 @@ fun DailyListeningBarChart(
                                 selectedIndex = index
                                 onDaySelected?.invoke(bucket.representativeStat)
                             }
-                            .padding(horizontal = if (buckets.size > 7) 2.dp else 3.dp)
+                            .padding(horizontal = if (buckets.size > 7) 2.dp else 4.dp)
                     ) {
                         Box(
                             modifier = Modifier
@@ -258,70 +261,54 @@ fun DailyListeningBarChart(
                                 modifier = Modifier.fillMaxHeight()
                             ) {
                                 if (isSelected && bucket.durationMs > 0) {
-                                    Surface(
-                                        shape = RoundedCornerShape(4.dp),
+                                    Text(
+                                        text = formatCompactDuration(bucket.durationMs),
+                                        fontSize = 8.5.sp,
+                                        fontWeight = FontWeight.Bold,
                                         color = accentColor,
+                                        maxLines = 1,
+                                        softWrap = false,
+                                        style = androidx.compose.ui.text.TextStyle(fontFeatureSettings = "tnum"),
                                         modifier = Modifier.padding(bottom = 4.dp)
-                                    ) {
-                                        Text(
-                                            text = formatCompactDuration(bucket.durationMs),
-                                            fontSize = 8.sp,
-                                            fontWeight = FontWeight.Bold,
-                                            color = BentoOnPrimary,
-                                            maxLines = 1,
-                                            softWrap = false,
-                                            modifier = Modifier.padding(horizontal = 3.dp, vertical = 1.dp)
-                                        )
-                                    }
+                                    )
                                 }
 
                                 Box(
                                     modifier = Modifier
-                                        .fillMaxWidth(if (buckets.size > 7) 0.78f else 0.88f)
-                                        .fillMaxHeight(fraction = (animatedHeightRatio * 0.82f).coerceAtLeast(0.06f))
+                                        .fillMaxWidth(if (buckets.size > 7) 0.70f else 0.64f)
+                                        .fillMaxHeight(fraction = (animatedHeightRatio * 0.80f).coerceAtLeast(0.04f))
                                         .clip(RoundedCornerShape(topStart = 6.dp, topEnd = 6.dp, bottomStart = 2.dp, bottomEnd = 2.dp))
                                         .background(
-                                            if (bucket.durationMs > 0) {
-                                                if (isSelected) {
-                                                    Brush.verticalGradient(
-                                                        colors = listOf(
-                                                            accentColor,
-                                                            BentoAccentPinkText
-                                                        )
-                                                    )
-                                                } else {
-                                                    Brush.verticalGradient(
-                                                        colors = listOf(
-                                                            accentColor.copy(alpha = 0.85f),
-                                                            accentColor.copy(alpha = 0.4f)
-                                                        )
-                                                    )
-                                                }
-                                            } else {
-                                                Brush.verticalGradient(
+                                            when {
+                                                bucket.durationMs <= 0L -> Brush.verticalGradient(
+                                                    colors = listOf(emptyBarColor, emptyBarColor.copy(alpha = 0.5f))
+                                                )
+                                                isSelected -> Brush.verticalGradient(
+                                                    colors = listOf(accentColor, accentColor.copy(alpha = 0.82f))
+                                                )
+                                                else -> Brush.verticalGradient(
                                                     colors = listOf(
-                                                        Color(0xFF3A3A4C).copy(alpha = 0.5f),
-                                                        Color(0xFF262635).copy(alpha = 0.3f)
+                                                        accentColor.copy(alpha = 0.36f),
+                                                        accentColor.copy(alpha = 0.22f)
                                                     )
                                                 )
                                             }
-                                        )
-                                        .then(
-                                            if (isSelected) {
-                                                Modifier.border(1.dp, Color.White.copy(alpha = 0.8f), RoundedCornerShape(topStart = 6.dp, topEnd = 6.dp))
-                                            } else Modifier
                                         )
                                 )
                             }
                         }
 
-                        Spacer(modifier = Modifier.height(6.dp))
+                        Spacer(modifier = Modifier.height(7.dp))
 
                         Text(
                             text = bucket.primaryLabel,
                             fontSize = if (buckets.size > 7) 9.sp else 10.sp,
-                            fontWeight = if (bucket.isCurrent || isSelected) FontWeight.Bold else FontWeight.Normal,
-                            color = if (isSelected) Color.White else if (bucket.isCurrent) accentColor else BentoTextSecondary,
+                            fontWeight = if (bucket.isCurrent || isSelected) FontWeight.Bold else FontWeight.Medium,
+                            color = when {
+                                isSelected -> BentoTextPrimary
+                                bucket.isCurrent -> accentColor
+                                else -> BentoTextSecondary
+                            },
                             textAlign = TextAlign.Center,
                             maxLines = 1,
                             softWrap = false,
@@ -331,11 +318,12 @@ fun DailyListeningBarChart(
                         Text(
                             text = bucket.secondaryLabel,
                             fontSize = 8.sp,
-                            color = if (isSelected) BentoTextPrimary else BentoTextSubtle,
+                            color = if (isSelected) BentoTextSecondary else BentoTextSubtle,
                             textAlign = TextAlign.Center,
                             maxLines = 1,
                             softWrap = false,
-                            overflow = TextOverflow.Clip
+                            overflow = TextOverflow.Clip,
+                            style = androidx.compose.ui.text.TextStyle(fontFeatureSettings = "tnum")
                         )
                     }
                 }

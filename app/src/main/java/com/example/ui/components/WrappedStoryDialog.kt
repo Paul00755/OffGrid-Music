@@ -3,14 +3,16 @@ package com.example.ui.components
 import androidx.compose.animation.*
 import androidx.compose.animation.core.*
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.detectTapGestures
-import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.*
 import androidx.compose.material3.*
@@ -19,12 +21,16 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.rotate
-import androidx.compose.ui.draw.scale
 import androidx.compose.ui.draw.shadow
+import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.lerp
+import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.input.pointer.pointerInput
-import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.res.painterResource
+import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
@@ -32,72 +38,62 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
-import androidx.compose.foundation.Image
-import androidx.compose.ui.graphics.luminance
-import androidx.compose.ui.res.painterResource
 import com.example.R
-import com.example.data.model.AlbumStat
-import com.example.data.model.ArtistStat
 import com.example.data.model.Song
-import com.example.data.model.TimeOfDayDistribution
 import com.example.data.model.WrappedData
 import com.example.ui.theme.*
-import kotlinx.coroutines.delay
+import java.util.Locale
 
 private data class WrappedStoryPalette(
     val isDark: Boolean,
+    val canvasBase: Color,
+    val canvasDeep: Color,
     val ink: Color,
     val subInk: Color,
     val mutedInk: Color,
     val cardBg: Color,
-    val cardBorder: Color,
-    val pillBg: Color,
+    val cardElevatedBg: Color,
+    val hairline: Color,
     val iconBtnBg: Color,
     val progressIndicator: Color,
     val progressTrack: Color,
-    val posterCardBg: Color,
-    val posterGradient: List<Color>,
-    val onAccentPink: Color
+    val streakAccent: Color
 )
 
 @Composable
 private fun rememberWrappedStoryPalette(): WrappedStoryPalette {
     val isDark = BentoBackground.luminance() < 0.5f
-    val onAccentPink = if (BentoAccentPinkText.luminance() > 0.45f) Color.Black else Color.White
     return if (isDark) {
         WrappedStoryPalette(
             isDark = true,
-            ink = Color.White,
-            subInk = Color.White.copy(alpha = 0.78f),
-            mutedInk = Color.White.copy(alpha = 0.55f),
-            cardBg = Color.White.copy(alpha = 0.08f),
-            cardBorder = Color.White.copy(alpha = 0.16f),
-            pillBg = Color.White.copy(alpha = 0.11f),
-            iconBtnBg = Color.Black.copy(alpha = 0.40f),
+            canvasBase = Color(0xFF101216),
+            canvasDeep = Color(0xFF0A0B0E),
+            ink = Color(0xFFF5F6F8),
+            subInk = Color(0xFFA0A6B4),
+            mutedInk = Color(0xFF6B7280),
+            cardBg = Color(0xFF171A21),
+            cardElevatedBg = Color(0xFF1E222B),
+            hairline = Color.White.copy(alpha = 0.11f),
+            iconBtnBg = Color.White.copy(alpha = 0.08f),
             progressIndicator = Color.White,
-            progressTrack = Color.White.copy(alpha = 0.25f),
-            posterCardBg = Color(0xFF1B1B26),
-            posterGradient = listOf(Color(0xFF281E48), Color(0xFF141420)),
-            onAccentPink = onAccentPink
+            progressTrack = Color.White.copy(alpha = 0.18f),
+            streakAccent = Color(0xFFE8B05C)
         )
     } else {
         WrappedStoryPalette(
             isDark = false,
-            ink = BentoTextPrimary,
-            subInk = BentoTextSecondary,
-            mutedInk = BentoTextSecondary.copy(alpha = 0.75f),
-            cardBg = Color.White.copy(alpha = 0.80f),
-            cardBorder = BentoTextPrimary.copy(alpha = 0.10f),
-            pillBg = BentoTextPrimary.copy(alpha = 0.07f),
-            iconBtnBg = Color.White.copy(alpha = 0.82f),
+            canvasBase = Color(0xFFF6F5F2),
+            canvasDeep = Color(0xFFECEAE4),
+            ink = Color(0xFF15171C),
+            subInk = Color(0xFF565C68),
+            mutedInk = Color(0xFF7D8390),
+            cardBg = Color.White.copy(alpha = 0.92f),
+            cardElevatedBg = Color.White,
+            hairline = Color(0xFF15171C).copy(alpha = 0.09f),
+            iconBtnBg = Color(0xFF15171C).copy(alpha = 0.06f),
             progressIndicator = BentoPrimary,
-            progressTrack = BentoTextPrimary.copy(alpha = 0.16f),
-            posterCardBg = Color.White,
-            posterGradient = listOf(
-                Color.White,
-                androidx.compose.ui.graphics.lerp(Color.White, BentoPrimary, 0.10f)
-            ),
-            onAccentPink = onAccentPink
+            progressTrack = Color(0xFF15171C).copy(alpha = 0.14f),
+            streakAccent = Color(0xFFB4690E)
         )
     }
 }
@@ -112,11 +108,10 @@ fun WrappedStoryDialog(
     loadWrappedData: (suspend (Long, Long) -> WrappedData)? = null,
     initialRange: StoryTimeRange? = null
 ) {
-    var currentSlide by remember { mutableStateOf(0) }
+    var currentSlide by remember { mutableIntStateOf(0) }
     val totalSlides = 6
     var isPaused by remember { mutableStateOf(false) }
     val slideProgress = remember { Animatable(0f) }
-    val context = LocalContext.current
     var showSharePeriodDialog by remember { mutableStateOf(false) }
     var showShareCardDialog by remember { mutableStateOf(false) }
 
@@ -212,42 +207,31 @@ fun WrappedStoryDialog(
             dismissOnClickOutside = false
         )
     ) {
-        val bgGradientColors = if (palette.isDark) {
-            listOf(
-                when (currentSlide) {
-                    0 -> Color(0xFF311B92)
-                    1 -> Color(0xFF880E4F)
-                    2 -> Color(0xFF004D40)
-                    3 -> Color(0xFF1A237E)
-                    4 -> Color(0xFF4A148C)
-                    else -> Color(0xFF1E1E2E)
-                },
-                Color(0xFF0D0D14),
-                Color(0xFF050508)
-            )
+        val accentTint = BentoPrimary
+        val topWashColor = if (palette.isDark) {
+            lerp(palette.canvasBase, accentTint, 0.14f)
         } else {
-            val slideAccentWash = when (currentSlide) {
-                0 -> Color(0xFFE0D7FF)
-                1 -> Color(0xFFFFD8E8)
-                2 -> Color(0xFFD0F3EA)
-                3 -> Color(0xFFD9E6FF)
-                4 -> Color(0xFFEBD7FA)
-                else -> Color(0xFFE8ECF8)
-            }
-            listOf(
-                slideAccentWash,
-                androidx.compose.ui.graphics.lerp(slideAccentWash, Color(0xFFF8FAFC), 0.58f),
-                Color(0xFFF6F7FB)
-            )
+            lerp(palette.canvasBase, accentTint, 0.11f)
+        }
+        val washCenter = when (currentSlide % 3) {
+            0 -> Offset(900f, 180f)
+            1 -> Offset(160f, 340f)
+            else -> Offset(780f, 520f)
         }
 
         Box(
             modifier = Modifier
                 .fillMaxSize()
                 .background(
+                    Brush.verticalGradient(
+                        colors = listOf(palette.canvasBase, palette.canvasDeep)
+                    )
+                )
+                .background(
                     Brush.radialGradient(
-                        colors = bgGradientColors,
-                        radius = 1200f
+                        colors = listOf(topWashColor.copy(alpha = 0.65f), Color.Transparent),
+                        center = washCenter,
+                        radius = 1100f
                     )
                 )
                 .pointerInput(Unit) {
@@ -260,10 +244,8 @@ fun WrappedStoryDialog(
                         onTap = { offset ->
                             val width = size.width
                             if (offset.x < width * 0.35f) {
-                                // Tap left side -> Prev
                                 if (currentSlide > 0) currentSlide--
                             } else {
-                                // Tap right side -> Next
                                 if (currentSlide < totalSlides - 1) {
                                     currentSlide++
                                 } else {
@@ -274,20 +256,24 @@ fun WrappedStoryDialog(
                     )
                 }
                 .systemBarsPadding()
-                .padding(horizontal = 16.dp, vertical = 12.dp)
+                .testTag("wrapped_story_dialog"),
+            contentAlignment = Alignment.Center
         ) {
             Column(
-                modifier = Modifier.fillMaxSize(),
+                modifier = Modifier
+                    .fillMaxHeight()
+                    .fillMaxWidth()
+                    .widthIn(max = 520.dp)
+                    .padding(horizontal = 20.dp, vertical = 12.dp),
                 verticalArrangement = Arrangement.SpaceBetween
             ) {
-                // Top Progress Bar & Header
+                // Top Progress Bar & Editorial Masthead
                 Column {
-                    // Segmented Story Bars
                     Row(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .padding(top = 8.dp, bottom = 12.dp),
-                        horizontalArrangement = Arrangement.spacedBy(4.dp)
+                            .padding(top = 6.dp, bottom = 14.dp),
+                        horizontalArrangement = Arrangement.spacedBy(5.dp)
                     ) {
                         for (i in 0 until totalSlides) {
                             val progress = when {
@@ -299,7 +285,7 @@ fun WrappedStoryDialog(
                                 progress = { progress },
                                 modifier = Modifier
                                     .weight(1f)
-                                    .height(3.dp)
+                                    .height(2.5.dp)
                                     .clip(CircleShape),
                                 color = palette.progressIndicator,
                                 trackColor = palette.progressTrack
@@ -307,58 +293,71 @@ fun WrappedStoryDialog(
                         }
                     }
 
-                    // Header with title and close button
                     Row(
                         modifier = Modifier.fillMaxWidth(),
                         horizontalArrangement = Arrangement.SpaceBetween,
                         verticalAlignment = Alignment.CenterVertically
                     ) {
-                        Row(verticalAlignment = Alignment.CenterVertically) {
-                            Surface(
-                                shape = RoundedCornerShape(6.dp),
-                                color = BentoPrimary.copy(alpha = if (palette.isDark) 0.2f else 0.14f),
-                                modifier = Modifier.padding(end = 8.dp)
-                            ) {
-                                Text(
-                                    text = "OFFGRID WRAPPED",
-                                    fontSize = 10.sp,
-                                    fontWeight = FontWeight.Black,
-                                    color = BentoPrimary,
-                                    modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
-                                )
-                            }
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            Text(
+                                text = "OFFGRID",
+                                fontSize = 11.5.sp,
+                                fontWeight = FontWeight.ExtraBold,
+                                letterSpacing = 1.6.sp,
+                                color = palette.ink
+                            )
+                            Text(
+                                text = "•",
+                                fontSize = 11.sp,
+                                color = palette.mutedInk
+                            )
                             Text(
                                 text = timePeriodTitle,
                                 fontSize = 12.sp,
                                 color = palette.subInk,
-                                fontWeight = FontWeight.Medium
+                                fontWeight = FontWeight.Medium,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
                             )
                         }
 
-                        Row(verticalAlignment = Alignment.CenterVertically) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(6.dp)
+                        ) {
+                            Text(
+                                text = String.format(Locale.US, "%02d / %02d", currentSlide + 1, totalSlides),
+                                fontSize = 11.sp,
+                                fontWeight = FontWeight.SemiBold,
+                                color = palette.mutedInk,
+                                style = TextStyle(fontFeatureSettings = "tnum"),
+                                modifier = Modifier.padding(end = 4.dp)
+                            )
                             IconButton(
                                 onClick = {
                                     isPaused = true
                                     showSharePeriodDialog = true
                                 },
                                 modifier = Modifier
-                                    .padding(end = 6.dp)
-                                    .size(36.dp)
+                                    .size(34.dp)
                                     .clip(CircleShape)
                                     .background(palette.iconBtnBg)
                             ) {
                                 Icon(
                                     imageVector = Icons.Default.Share,
-                                    contentDescription = "Share Stats Card",
+                                    contentDescription = "Share Recap Card",
                                     tint = palette.ink,
-                                    modifier = Modifier.size(18.dp)
+                                    modifier = Modifier.size(16.dp)
                                 )
                             }
 
                             IconButton(
                                 onClick = onDismiss,
                                 modifier = Modifier
-                                    .size(36.dp)
+                                    .size(34.dp)
                                     .clip(CircleShape)
                                     .background(palette.iconBtnBg)
                             ) {
@@ -366,19 +365,20 @@ fun WrappedStoryDialog(
                                     imageVector = Icons.Default.Close,
                                     contentDescription = "Close",
                                     tint = palette.ink,
-                                    modifier = Modifier.size(18.dp)
+                                    modifier = Modifier.size(16.dp)
                                 )
                             }
                         }
                     }
                 }
 
-                // Slide Content
+                // Slide Content Area
                 Box(
                     modifier = Modifier
                         .weight(1f)
                         .fillMaxWidth()
-                        .padding(vertical = 16.dp),
+                        .verticalScroll(rememberScrollState())
+                        .padding(vertical = 18.dp),
                     contentAlignment = Alignment.Center
                 ) {
                     if (isLoadingPeriodData) {
@@ -388,13 +388,13 @@ fun WrappedStoryDialog(
                         ) {
                             CircularProgressIndicator(
                                 color = BentoPrimary,
-                                strokeWidth = 3.dp,
-                                modifier = Modifier.size(34.dp)
+                                strokeWidth = 2.5.dp,
+                                modifier = Modifier.size(32.dp)
                             )
                             Text(
-                                text = "Loading your real listening recap…",
+                                text = "Preparing your listening recap…",
                                 fontSize = 13.sp,
-                                fontWeight = FontWeight.SemiBold,
+                                fontWeight = FontWeight.Medium,
                                 color = palette.subInk
                             )
                         }
@@ -403,11 +403,11 @@ fun WrappedStoryDialog(
                             targetState = currentSlide,
                             transitionSpec = {
                                 if (targetState > initialState) {
-                                    (fadeIn(animationSpec = tween(300)) + slideInHorizontally { it / 2 })
-                                        .togetherWith(fadeOut(animationSpec = tween(300)) + slideOutHorizontally { -it / 2 })
+                                    (fadeIn(animationSpec = tween(260)) + slideInHorizontally { it / 3 })
+                                        .togetherWith(fadeOut(animationSpec = tween(220)) + slideOutHorizontally { -it / 3 })
                                 } else {
-                                    (fadeIn(animationSpec = tween(300)) + slideInHorizontally { -it / 2 })
-                                        .togetherWith(fadeOut(animationSpec = tween(300)) + slideOutHorizontally { it / 2 })
+                                    (fadeIn(animationSpec = tween(260)) + slideInHorizontally { -it / 3 })
+                                        .togetherWith(fadeOut(animationSpec = tween(220)) + slideOutHorizontally { it / 3 })
                                 }
                             },
                             label = "slide_transition"
@@ -434,22 +434,29 @@ fun WrappedStoryDialog(
                     }
                 }
 
-                // Bottom Hint
+                // Minimal Footer Navigation Hint
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .padding(bottom = 6.dp),
+                        .padding(bottom = 4.dp),
                     horizontalArrangement = Arrangement.SpaceBetween,
                     verticalAlignment = Alignment.CenterVertically
                 ) {
                     Text(
-                        text = if (currentSlide > 0) "◀ Tap left for prev" else "",
+                        text = if (currentSlide > 0) "Previous" else "",
                         fontSize = 11.sp,
+                        fontWeight = FontWeight.Medium,
                         color = palette.mutedInk
                     )
                     Text(
-                        text = if (currentSlide < totalSlides - 1) "Tap right for next ▶" else "Finish",
+                        text = if (isPaused) "Paused" else "Hold to pause",
+                        fontSize = 10.5.sp,
+                        color = palette.mutedInk.copy(alpha = 0.7f)
+                    )
+                    Text(
+                        text = if (currentSlide < totalSlides - 1) "Next" else "Done",
                         fontSize = 11.sp,
+                        fontWeight = FontWeight.Medium,
                         color = palette.mutedInk
                     )
                 }
@@ -466,202 +473,154 @@ private fun SlideMinutesAndArchetype(
 ) {
     Column(
         modifier = Modifier.fillMaxWidth(),
-        horizontalAlignment = Alignment.CenterHorizontally,
-        verticalArrangement = Arrangement.Center
+        verticalArrangement = Arrangement.spacedBy(20.dp)
     ) {
-        val infiniteTransition = rememberInfiniteTransition(label = "pulse")
-        val scale by infiniteTransition.animateFloat(
-            initialValue = 0.96f,
-            targetValue = 1.04f,
-            animationSpec = infiniteRepeatable(
-                animation = tween(2000, easing = FastOutSlowInEasing),
-                repeatMode = RepeatMode.Reverse
-            ),
-            label = "scale"
-        )
+        // Editorial Eyebrow + Oversized Duration Display
+        Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+            Text(
+                text = "${timePeriodTitle.uppercase()}  •  LISTENING TIME",
+                fontSize = 11.sp,
+                fontWeight = FontWeight.Bold,
+                letterSpacing = 1.6.sp,
+                color = BentoPrimary
+            )
+            Text(
+                text = if (data.totalMinutes >= 60L) {
+                    formatListeningDuration(data.totalMinutes * 60_000L)
+                } else {
+                    "${data.totalMinutes} min${if (data.totalMinutes == 1L) "" else "s"}"
+                },
+                fontSize = 48.sp,
+                lineHeight = 52.sp,
+                fontWeight = FontWeight.ExtraBold,
+                letterSpacing = (-1.6).sp,
+                color = palette.ink,
+                style = TextStyle(fontFeatureSettings = "tnum")
+            )
+            val daysCount = data.activeDaysCount
+            val daysText = if (daysCount == 1) "1 active day" else "$daysCount active days"
+            Text(
+                text = "${data.totalTracks} plays across $daysText",
+                fontSize = 14.sp,
+                fontWeight = FontWeight.Medium,
+                color = palette.subInk
+            )
+        }
 
+        // Single Unified 3-Column Metric Strip
         Surface(
-            shape = CircleShape,
-            color = BentoAccentPinkText.copy(alpha = 0.15f),
-            border = BorderStroke(2.dp, BentoAccentPinkText.copy(alpha = 0.5f)),
-            modifier = Modifier
-                .size(130.dp)
-                .scale(scale)
+            shape = RoundedCornerShape(18.dp),
+            color = palette.cardBg,
+            border = BorderStroke(1.dp, palette.hairline),
+            modifier = Modifier.fillMaxWidth()
         ) {
-            Box(contentAlignment = Alignment.Center) {
-                Icon(
-                    imageVector = Icons.Default.Headphones,
-                    contentDescription = null,
-                    tint = BentoAccentPinkText,
-                    modifier = Modifier.size(64.dp)
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(vertical = 16.dp, horizontal = 8.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                StoryStatColumn(
+                    value = "${data.uniqueTracks}",
+                    label = "Unique Tracks",
+                    valueColor = palette.ink,
+                    palette = palette,
+                    modifier = Modifier.weight(1f)
+                )
+                Box(
+                    modifier = Modifier
+                        .width(1.dp)
+                        .height(34.dp)
+                        .background(palette.hairline)
+                )
+                StoryStatColumn(
+                    value = "${data.currentStreakDays}d",
+                    label = "Current Streak",
+                    valueColor = palette.streakAccent,
+                    palette = palette,
+                    modifier = Modifier.weight(1f)
+                )
+                Box(
+                    modifier = Modifier
+                        .width(1.dp)
+                        .height(34.dp)
+                        .background(palette.hairline)
+                )
+                StoryStatColumn(
+                    value = "${data.longestStreakDays}d",
+                    label = "Best Streak",
+                    valueColor = BentoPrimary,
+                    palette = palette,
+                    modifier = Modifier.weight(1f)
                 )
             }
         }
 
-        Spacer(modifier = Modifier.height(24.dp))
-
+        // Listener Profile Card
         Surface(
-            shape = RoundedCornerShape(12.dp),
-            color = BentoAccentPinkText.copy(alpha = 0.16f),
-            border = BorderStroke(1.dp, BentoAccentPinkText.copy(alpha = 0.4f)),
-            modifier = Modifier.padding(bottom = 12.dp)
-        ) {
-            Text(
-                text = timePeriodTitle.uppercase(),
-                fontSize = 11.sp,
-                fontWeight = FontWeight.Bold,
-                letterSpacing = 1.5.sp,
-                color = BentoAccentPinkText,
-                modifier = Modifier.padding(horizontal = 12.dp, vertical = 4.dp)
-            )
-        }
-
-        Text(
-            text = "YOU LISTENED FOR",
-            fontSize = 13.sp,
-            fontWeight = FontWeight.Black,
-            letterSpacing = 2.sp,
-            color = palette.subInk
-        )
-        Spacer(modifier = Modifier.height(6.dp))
-        Text(
-            text = if (data.totalMinutes >= 60L) {
-                formatListeningDuration(data.totalMinutes * 60_000L)
-            } else {
-                "${data.totalMinutes} Minute${if (data.totalMinutes == 1L) "" else "s"}"
-            },
-            fontSize = 36.sp,
-            fontWeight = FontWeight.ExtraBold,
-            color = palette.ink
-        )
-        val daysCount = data.activeDaysCount
-        val daysText = if (daysCount == 1) "1 active day" else "$daysCount active days"
-        Text(
-            text = if (data.totalMinutes >= 60L) {
-                "${data.totalMinutes} mins • $daysText • ${data.totalTracks} plays"
-            } else {
-                "Across $daysText • ${data.totalTracks} total play${if (data.totalTracks == 1) "" else "s"}"
-            },
-            fontSize = 13.sp,
-            color = palette.subInk,
-            textAlign = TextAlign.Center,
-            modifier = Modifier.padding(top = 4.dp)
-        )
-
-        Spacer(modifier = Modifier.height(16.dp))
-
-        // Real-data Quick Highlights Row (Unique Tracks + Streak)
-        Row(
-            modifier = Modifier.fillMaxWidth(0.9f),
-            horizontalArrangement = Arrangement.spacedBy(8.dp)
-        ) {
-            Surface(
-                shape = RoundedCornerShape(12.dp),
-                color = palette.cardBg,
-                border = BorderStroke(1.dp, palette.cardBorder),
-                modifier = Modifier.weight(1f)
-            ) {
-                Column(
-                    modifier = Modifier.padding(vertical = 8.dp, horizontal = 10.dp),
-                    horizontalAlignment = Alignment.CenterHorizontally
-                ) {
-                    Text(
-                        text = "${data.uniqueTracks}",
-                        fontSize = 16.sp,
-                        fontWeight = FontWeight.Black,
-                        color = BentoPrimary
-                    )
-                    Text(
-                        text = "Unique Tracks",
-                        fontSize = 10.sp,
-                        color = palette.subInk
-                    )
-                }
-            }
-            Surface(
-                shape = RoundedCornerShape(12.dp),
-                color = palette.cardBg,
-                border = BorderStroke(1.dp, palette.cardBorder),
-                modifier = Modifier.weight(1f)
-            ) {
-                Column(
-                    modifier = Modifier.padding(vertical = 8.dp, horizontal = 10.dp),
-                    horizontalAlignment = Alignment.CenterHorizontally
-                ) {
-                    Text(
-                        text = "${data.currentStreakDays}d",
-                        fontSize = 16.sp,
-                        fontWeight = FontWeight.Black,
-                        color = Color(0xFFFF7043)
-                    )
-                    Text(
-                        text = "Current Streak",
-                        fontSize = 10.sp,
-                        color = palette.subInk
-                    )
-                }
-            }
-            Surface(
-                shape = RoundedCornerShape(12.dp),
-                color = palette.cardBg,
-                border = BorderStroke(1.dp, palette.cardBorder),
-                modifier = Modifier.weight(1f)
-            ) {
-                Column(
-                    modifier = Modifier.padding(vertical = 8.dp, horizontal = 10.dp),
-                    horizontalAlignment = Alignment.CenterHorizontally
-                ) {
-                    Text(
-                        text = "${data.longestStreakDays}d",
-                        fontSize = 16.sp,
-                        fontWeight = FontWeight.Black,
-                        color = Color(0xFFFFCA28)
-                    )
-                    Text(
-                        text = "Best Streak",
-                        fontSize = 10.sp,
-                        color = palette.subInk
-                    )
-                }
-            }
-        }
-
-        Spacer(modifier = Modifier.height(16.dp))
-
-        // Archetype Card
-        Surface(
-            shape = RoundedCornerShape(16.dp),
+            shape = RoundedCornerShape(18.dp),
             color = palette.cardBg,
-            border = BorderStroke(1.dp, palette.cardBorder),
-            modifier = Modifier.fillMaxWidth(0.9f)
+            border = BorderStroke(1.dp, palette.hairline),
+            modifier = Modifier.fillMaxWidth()
         ) {
             Column(
-                modifier = Modifier.padding(16.dp),
-                horizontalAlignment = Alignment.CenterHorizontally
+                modifier = Modifier.padding(18.dp),
+                verticalArrangement = Arrangement.spacedBy(6.dp)
             ) {
                 Text(
-                    text = "YOUR LISTENER ARCHETYPE",
-                    fontSize = 10.sp,
+                    text = "LISTENER PROFILE",
+                    fontSize = 10.5.sp,
                     fontWeight = FontWeight.Bold,
                     color = BentoPrimary,
                     letterSpacing = 1.5.sp
                 )
-                Spacer(modifier = Modifier.height(4.dp))
                 Text(
                     text = data.listenerArchetype,
-                    fontSize = 20.sp,
-                    fontWeight = FontWeight.Black,
+                    fontSize = 22.sp,
+                    fontWeight = FontWeight.Bold,
+                    letterSpacing = (-0.4).sp,
                     color = palette.ink
                 )
-                Spacer(modifier = Modifier.height(4.dp))
                 Text(
                     text = data.archetypeDescription,
-                    fontSize = 12.sp,
-                    color = palette.subInk,
-                    textAlign = TextAlign.Center
+                    fontSize = 13.sp,
+                    lineHeight = 19.sp,
+                    color = palette.subInk
                 )
             }
         }
+    }
+}
+
+@Composable
+private fun StoryStatColumn(
+    value: String,
+    label: String,
+    valueColor: Color,
+    palette: WrappedStoryPalette,
+    modifier: Modifier = Modifier
+) {
+    Column(
+        modifier = modifier.padding(horizontal = 4.dp),
+        horizontalAlignment = Alignment.CenterHorizontally,
+        verticalArrangement = Arrangement.spacedBy(3.dp)
+    ) {
+        Text(
+            text = value,
+            fontSize = 20.sp,
+            fontWeight = FontWeight.Bold,
+            color = valueColor,
+            style = TextStyle(fontFeatureSettings = "tnum"),
+            maxLines = 1
+        )
+        Text(
+            text = label,
+            fontSize = 10.5.sp,
+            fontWeight = FontWeight.Medium,
+            color = palette.subInk,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis
+        )
     }
 }
 
@@ -677,7 +636,7 @@ private fun SlideTopTrack(
         initialValue = 0f,
         targetValue = 360f,
         animationSpec = infiniteRepeatable(
-            animation = tween(12000, easing = LinearEasing)
+            animation = tween(16000, easing = LinearEasing)
         ),
         label = "rotation"
     )
@@ -685,130 +644,166 @@ private fun SlideTopTrack(
     Column(
         modifier = Modifier.fillMaxWidth(),
         horizontalAlignment = Alignment.CenterHorizontally,
-        verticalArrangement = Arrangement.Center
+        verticalArrangement = Arrangement.spacedBy(20.dp)
     ) {
-        Text(
-            text = "YOUR #1 ANTHEM",
-            fontSize = 13.sp,
-            fontWeight = FontWeight.Black,
-            letterSpacing = 2.sp,
-            color = BentoAccentPinkText
-        )
-
-        Spacer(modifier = Modifier.height(20.dp))
+        Column(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalAlignment = Alignment.Start
+        ) {
+            Text(
+                text = "NO. 01  •  MOST PLAYED TRACK",
+                fontSize = 11.sp,
+                fontWeight = FontWeight.Bold,
+                letterSpacing = 1.6.sp,
+                color = BentoPrimary
+            )
+        }
 
         if (song != null) {
+            // Album Sleeve with Matte Vinyl Disc Peeking Out
             Box(
                 modifier = Modifier
-                    .size(200.dp)
-                    .shadow(16.dp, CircleShape)
+                    .width(248.dp)
+                    .height(196.dp),
+                contentAlignment = Alignment.CenterStart
             ) {
+                // Peeking matte vinyl disc on the right
                 Box(
                     modifier = Modifier
-                        .fillMaxSize()
+                        .align(Alignment.CenterEnd)
+                        .size(168.dp)
                         .clip(CircleShape)
-                        .background(Color(0xFF14151E))
-                        .border(4.dp, if (palette.isDark) Color(0xFF2B2B38) else Color(0xFF334155), CircleShape)
-                        .rotate(rotation)
+                        .background(Color(0xFF13151B))
+                        .border(1.5.dp, Color.White.copy(alpha = 0.12f), CircleShape)
+                        .rotate(rotation),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Box(
+                        modifier = Modifier
+                            .size(124.dp)
+                            .clip(CircleShape)
+                            .border(1.dp, Color.White.copy(alpha = 0.08f), CircleShape)
+                    )
+                    Box(
+                        modifier = Modifier
+                            .size(52.dp)
+                            .clip(CircleShape)
+                            .background(BentoPrimary.copy(alpha = 0.85f)),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Box(
+                            modifier = Modifier
+                                .size(12.dp)
+                                .clip(CircleShape)
+                                .background(Color(0xFF13151B))
+                        )
+                    }
+                }
+
+                // Crisp Square Album Sleeve
+                Box(
+                    modifier = Modifier
+                        .size(192.dp)
+                        .shadow(16.dp, RoundedCornerShape(18.dp))
+                        .clip(RoundedCornerShape(18.dp))
+                        .border(1.dp, palette.hairline, RoundedCornerShape(18.dp))
                 ) {
                     AlbumArtView(
                         song = song,
-                        modifier = Modifier
-                            .size(110.dp)
-                            .align(Alignment.Center)
-                            .clip(CircleShape),
-                        cornerRadius = 55
+                        modifier = Modifier.fillMaxSize(),
+                        cornerRadius = 18
                     )
                 }
+            }
 
-                Surface(
-                    shape = CircleShape,
-                    color = BentoPrimary,
+            Column(
+                modifier = Modifier.fillMaxWidth(),
+                verticalArrangement = Arrangement.spacedBy(4.dp)
+            ) {
+                Text(
+                    text = song.displayTitle,
+                    fontSize = 26.sp,
+                    lineHeight = 31.sp,
+                    fontWeight = FontWeight.Bold,
+                    letterSpacing = (-0.5).sp,
+                    color = palette.ink,
+                    maxLines = 2,
+                    overflow = TextOverflow.Ellipsis
+                )
+                Text(
+                    text = song.displayArtist,
+                    fontSize = 15.sp,
+                    fontWeight = FontWeight.Medium,
+                    color = palette.subInk,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+            }
+
+            Surface(
+                shape = RoundedCornerShape(14.dp),
+                color = palette.cardBg,
+                border = BorderStroke(1.dp, palette.hairline),
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                Row(
                     modifier = Modifier
-                        .size(36.dp)
-                        .align(Alignment.TopEnd)
+                        .fillMaxWidth()
+                        .padding(horizontal = 16.dp, vertical = 12.dp),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
                 ) {
-                    Box(contentAlignment = Alignment.Center) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        Icon(
+                            imageVector = Icons.Default.Repeat,
+                            contentDescription = null,
+                            tint = BentoPrimary,
+                            modifier = Modifier.size(16.dp)
+                        )
                         Text(
-                            text = "#1",
-                            fontSize = 14.sp,
-                            fontWeight = FontWeight.Black,
-                            color = BentoOnPrimary
+                            text = "${data.topSongPlayCount} play${if (data.topSongPlayCount == 1) "" else "s"}",
+                            fontSize = 13.5.sp,
+                            fontWeight = FontWeight.Bold,
+                            color = palette.ink,
+                            style = TextStyle(fontFeatureSettings = "tnum")
+                        )
+                    }
+                    if (data.topSongDurationMs > 0L) {
+                        Text(
+                            text = formatListeningDuration(data.topSongDurationMs),
+                            fontSize = 13.sp,
+                            fontWeight = FontWeight.SemiBold,
+                            color = BentoPrimary,
+                            style = TextStyle(fontFeatureSettings = "tnum")
                         )
                     }
                 }
             }
 
-            Spacer(modifier = Modifier.height(24.dp))
-
-            Text(
-                text = song.displayTitle,
-                fontSize = 22.sp,
-                fontWeight = FontWeight.Bold,
-                color = palette.ink,
-                textAlign = TextAlign.Center,
-                maxLines = 2,
-                overflow = TextOverflow.Ellipsis,
-                modifier = Modifier.padding(horizontal = 16.dp)
-            )
-            Spacer(modifier = Modifier.height(4.dp))
-            Text(
-                text = song.displayArtist,
-                fontSize = 15.sp,
-                color = palette.subInk,
-                textAlign = TextAlign.Center
-            )
-
-            Spacer(modifier = Modifier.height(16.dp))
-
-            Surface(
-                shape = RoundedCornerShape(12.dp),
-                color = palette.cardBg,
-                border = BorderStroke(1.dp, palette.cardBorder)
-            ) {
-                Row(
-                    modifier = Modifier.padding(horizontal = 16.dp, vertical = 8.dp),
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    Icon(
-                        imageVector = Icons.Default.Repeat,
-                        contentDescription = null,
-                        tint = BentoPrimary,
-                        modifier = Modifier.size(16.dp)
-                    )
-                    Spacer(modifier = Modifier.width(6.dp))
-                    Text(
-                        text = if (data.topSongDurationMs > 0L) {
-                            "Played ${data.topSongPlayCount} time${if (data.topSongPlayCount == 1) "" else "s"} • ${formatListeningDuration(data.topSongDurationMs)}"
-                        } else {
-                            "Played ${data.topSongPlayCount} time${if (data.topSongPlayCount == 1) "" else "s"}"
-                        },
-                        fontSize = 13.sp,
-                        fontWeight = FontWeight.Bold,
-                        color = palette.ink
-                    )
-                }
-            }
-
-            Spacer(modifier = Modifier.height(20.dp))
-
             Button(
                 onClick = { onPlaySong(song) },
-                colors = ButtonDefaults.buttonColors(containerColor = BentoPrimary),
-                shape = RoundedCornerShape(24.dp),
-                contentPadding = PaddingValues(horizontal = 20.dp, vertical = 10.dp)
+                colors = ButtonDefaults.buttonColors(
+                    containerColor = BentoPrimary,
+                    contentColor = BentoOnPrimary
+                ),
+                shape = RoundedCornerShape(14.dp),
+                contentPadding = PaddingValues(horizontal = 22.dp, vertical = 12.dp),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(48.dp)
             ) {
                 Icon(
                     imageVector = Icons.Default.PlayArrow,
                     contentDescription = null,
-                    tint = BentoOnPrimary,
                     modifier = Modifier.size(18.dp)
                 )
                 Spacer(modifier = Modifier.width(6.dp))
                 Text(
-                    text = "Play Anthem Now",
+                    text = "Play Track",
                     fontWeight = FontWeight.Bold,
-                    color = BentoOnPrimary,
                     fontSize = 14.sp
                 )
             }
@@ -828,65 +823,72 @@ private fun SlideTop5Leaderboard(
     onPlaySong: (Song) -> Unit,
     palette: WrappedStoryPalette
 ) {
-    Column(
-        modifier = Modifier
-            .fillMaxWidth()
-            .padding(horizontal = 8.dp),
-        horizontalAlignment = Alignment.CenterHorizontally
-    ) {
-        Text(
-            text = "YOUR TOP 5 SONGS",
-            fontSize = 13.sp,
-            fontWeight = FontWeight.Black,
-            letterSpacing = 2.sp,
-            color = BentoPrimary
-        )
-        Text(
-            text = "The tracks on heavy rotation",
-            fontSize = 12.sp,
-            color = palette.subInk,
-            modifier = Modifier.padding(top = 2.dp, bottom = 16.dp)
-        )
+    val top5 = data.topSongs.take(5)
+    val maxPlays = (top5.firstOrNull()?.playCount ?: 1).coerceAtLeast(1)
 
-        val top5 = data.topSongs.take(5)
+    Column(
+        modifier = Modifier.fillMaxWidth(),
+        verticalArrangement = Arrangement.spacedBy(16.dp)
+    ) {
+        Column(verticalArrangement = Arrangement.spacedBy(3.dp)) {
+            Text(
+                text = "TOP 5 ROTATION",
+                fontSize = 11.sp,
+                fontWeight = FontWeight.Bold,
+                letterSpacing = 1.6.sp,
+                color = BentoPrimary
+            )
+            Text(
+                text = "Tracks you returned to most",
+                fontSize = 22.sp,
+                fontWeight = FontWeight.Bold,
+                letterSpacing = (-0.4).sp,
+                color = palette.ink
+            )
+        }
+
         if (top5.isNotEmpty()) {
-            Column(
-                modifier = Modifier.fillMaxWidth(),
-                verticalArrangement = Arrangement.spacedBy(8.dp)
+            Surface(
+                shape = RoundedCornerShape(18.dp),
+                color = palette.cardBg,
+                border = BorderStroke(1.dp, palette.hairline),
+                modifier = Modifier.fillMaxWidth()
             ) {
-                top5.forEachIndexed { index, song ->
-                    Surface(
-                        shape = RoundedCornerShape(12.dp),
-                        color = palette.cardBg,
-                        border = BorderStroke(1.dp, if (index == 0) BentoPrimary.copy(alpha = 0.6f) else palette.cardBorder),
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .clickable { onPlaySong(song) }
-                    ) {
+                Column(modifier = Modifier.fillMaxWidth()) {
+                    top5.forEachIndexed { index, song ->
+                        if (index > 0) {
+                            HorizontalDivider(
+                                thickness = 0.6.dp,
+                                color = palette.hairline,
+                                modifier = Modifier.padding(horizontal = 14.dp)
+                            )
+                        }
                         Row(
                             modifier = Modifier
                                 .fillMaxWidth()
-                                .padding(horizontal = 12.dp, vertical = 8.dp),
+                                .clickable { onPlaySong(song) }
+                                .padding(horizontal = 14.dp, vertical = 11.dp),
                             verticalAlignment = Alignment.CenterVertically
                         ) {
                             Text(
-                                text = "#${index + 1}",
-                                fontSize = 16.sp,
-                                fontWeight = FontWeight.Black,
-                                color = if (index == 0) BentoPrimary else palette.subInk,
-                                modifier = Modifier.width(30.dp)
+                                text = String.format(Locale.US, "%02d", index + 1),
+                                fontSize = 13.sp,
+                                fontWeight = FontWeight.Bold,
+                                color = if (index == 0) BentoPrimary else palette.mutedInk,
+                                style = TextStyle(fontFeatureSettings = "tnum"),
+                                modifier = Modifier.width(26.dp)
                             )
                             AlbumArtView(
                                 song = song,
                                 modifier = Modifier.size(42.dp),
                                 cornerRadius = 8
                             )
-                            Spacer(modifier = Modifier.width(10.dp))
+                            Spacer(modifier = Modifier.width(12.dp))
                             Column(modifier = Modifier.weight(1f)) {
                                 Text(
                                     text = song.displayTitle,
                                     fontSize = 14.sp,
-                                    fontWeight = FontWeight.Bold,
+                                    fontWeight = FontWeight.SemiBold,
                                     color = palette.ink,
                                     maxLines = 1,
                                     overflow = TextOverflow.Ellipsis
@@ -900,17 +902,35 @@ private fun SlideTop5Leaderboard(
                                 )
                             }
                             if (song.playCount > 0) {
-                                Surface(
-                                    shape = RoundedCornerShape(6.dp),
-                                    color = BentoPrimary.copy(alpha = if (palette.isDark) 0.2f else 0.14f)
+                                Spacer(modifier = Modifier.width(8.dp))
+                                Column(
+                                    horizontalAlignment = Alignment.End,
+                                    verticalArrangement = Arrangement.spacedBy(4.dp)
                                 ) {
                                     Text(
-                                        text = "${song.playCount} plays",
-                                        fontSize = 11.sp,
+                                        text = "${song.playCount}",
+                                        fontSize = 13.sp,
                                         fontWeight = FontWeight.Bold,
-                                        color = BentoPrimary,
-                                        modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
+                                        color = if (index == 0) BentoPrimary else palette.ink,
+                                        style = TextStyle(fontFeatureSettings = "tnum")
                                     )
+                                    val barFraction = (song.playCount.toFloat() / maxPlays.toFloat()).coerceIn(0.14f, 1f)
+                                    Box(
+                                        modifier = Modifier
+                                            .width(42.dp)
+                                            .height(3.5.dp)
+                                            .clip(CircleShape)
+                                            .background(palette.progressTrack)
+                                    ) {
+                                        Box(
+                                            modifier = Modifier
+                                                .fillMaxWidth(barFraction)
+                                                .fillMaxHeight()
+                                                .align(Alignment.CenterEnd)
+                                                .clip(CircleShape)
+                                                .background(if (index == 0) BentoPrimary else palette.subInk)
+                                        )
+                                    }
                                 }
                             }
                         }
@@ -919,10 +939,10 @@ private fun SlideTop5Leaderboard(
             }
         } else {
             Text(
-                text = "Keep playing songs to unlock your top 5",
+                text = "Keep listening to unlock your top 5 tracks.",
                 fontSize = 14.sp,
                 color = palette.subInk,
-                modifier = Modifier.padding(top = 40.dp)
+                modifier = Modifier.padding(top = 24.dp)
             )
         }
     }
@@ -934,130 +954,142 @@ private fun SlideTopArtistsAlbums(
     palette: WrappedStoryPalette
 ) {
     Column(
-        modifier = Modifier
-            .fillMaxWidth()
-            .padding(horizontal = 8.dp),
-        horizontalAlignment = Alignment.CenterHorizontally
+        modifier = Modifier.fillMaxWidth(),
+        verticalArrangement = Arrangement.spacedBy(14.dp)
     ) {
-        Text(
-            text = "TOP ARTISTS & ALBUMS",
-            fontSize = 13.sp,
-            fontWeight = FontWeight.Black,
-            letterSpacing = 2.sp,
-            color = BentoAccentPinkText
-        )
-        Spacer(modifier = Modifier.height(16.dp))
+        Column(verticalArrangement = Arrangement.spacedBy(3.dp)) {
+            Text(
+                text = "ARTISTS & ALBUMS",
+                fontSize = 11.sp,
+                fontWeight = FontWeight.Bold,
+                letterSpacing = 1.6.sp,
+                color = BentoPrimary
+            )
+            Text(
+                text = "Who defined this period",
+                fontSize = 22.sp,
+                fontWeight = FontWeight.Bold,
+                letterSpacing = (-0.4).sp,
+                color = palette.ink
+            )
+        }
 
-        // Top Artists Box
+        // Top Artists Card
         Surface(
-            shape = RoundedCornerShape(14.dp),
+            shape = RoundedCornerShape(18.dp),
             color = palette.cardBg,
-            border = BorderStroke(1.dp, palette.cardBorder),
+            border = BorderStroke(1.dp, palette.hairline),
             modifier = Modifier.fillMaxWidth()
         ) {
-            Column(modifier = Modifier.padding(14.dp)) {
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    Icon(
-                        imageVector = Icons.Default.Person,
-                        contentDescription = null,
-                        tint = BentoAccentPinkText,
-                        modifier = Modifier.size(16.dp)
-                    )
-                    Spacer(modifier = Modifier.width(6.dp))
-                    Text(
-                        text = "Top Artists",
-                        fontSize = 14.sp,
-                        fontWeight = FontWeight.Bold,
-                        color = palette.ink
-                    )
-                }
+            Column(modifier = Modifier.padding(16.dp)) {
+                Text(
+                    text = "TOP ARTISTS",
+                    fontSize = 10.5.sp,
+                    fontWeight = FontWeight.Bold,
+                    letterSpacing = 1.3.sp,
+                    color = palette.subInk
+                )
                 Spacer(modifier = Modifier.height(10.dp))
 
                 val artists = data.topArtists.take(4)
+                val maxArtistPlays = (artists.firstOrNull()?.playCount ?: 1).coerceAtLeast(1)
                 if (artists.isNotEmpty()) {
                     artists.forEachIndexed { idx, artist ->
-                        Row(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .padding(vertical = 4.dp),
-                            horizontalArrangement = Arrangement.SpaceBetween,
-                            verticalAlignment = Alignment.CenterVertically
-                        ) {
+                        if (idx > 0) {
+                            HorizontalDivider(
+                                thickness = 0.5.dp,
+                                color = palette.hairline,
+                                modifier = Modifier.padding(vertical = 8.dp)
+                            )
+                        }
+                        Column(verticalArrangement = Arrangement.spacedBy(5.dp)) {
                             Row(
-                                modifier = Modifier.weight(1f),
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.SpaceBetween,
                                 verticalAlignment = Alignment.CenterVertically
                             ) {
+                                Row(
+                                    modifier = Modifier.weight(1f),
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    Text(
+                                        text = String.format(Locale.US, "%02d", idx + 1),
+                                        fontSize = 12.sp,
+                                        fontWeight = FontWeight.Bold,
+                                        color = if (idx == 0) BentoPrimary else palette.mutedInk,
+                                        style = TextStyle(fontFeatureSettings = "tnum"),
+                                        modifier = Modifier.width(24.dp)
+                                    )
+                                    Text(
+                                        text = artist.name,
+                                        fontSize = 14.sp,
+                                        fontWeight = FontWeight.SemiBold,
+                                        color = palette.ink,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                }
                                 Text(
-                                    text = "${idx + 1}.",
-                                    fontSize = 13.sp,
-                                    fontWeight = FontWeight.Bold,
-                                    color = BentoAccentPinkText,
-                                    modifier = Modifier.width(22.dp)
-                                )
-                                Text(
-                                    text = artist.name,
-                                    fontSize = 13.sp,
-                                    fontWeight = FontWeight.SemiBold,
-                                    color = palette.ink,
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis
+                                    text = if (artist.totalDurationMs > 0L) {
+                                        "${artist.playCount} plays • ${formatListeningDuration(artist.totalDurationMs)}"
+                                    } else {
+                                        "${artist.playCount} plays"
+                                    },
+                                    fontSize = 11.sp,
+                                    color = palette.subInk,
+                                    style = TextStyle(fontFeatureSettings = "tnum")
                                 )
                             }
-                            Text(
-                                text = if (artist.totalDurationMs > 0L) {
-                                    "${artist.playCount} plays • ${formatListeningDuration(artist.totalDurationMs)}"
-                                } else {
-                                    "${artist.playCount} plays"
-                                },
-                                fontSize = 11.sp,
-                                color = palette.subInk
+                            LinearProgressIndicator(
+                                progress = { (artist.playCount.toFloat() / maxArtistPlays.toFloat()).coerceIn(0.08f, 1f) },
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .height(4.dp)
+                                    .clip(CircleShape),
+                                color = if (idx == 0) BentoPrimary else palette.subInk.copy(alpha = 0.55f),
+                                trackColor = palette.progressTrack
                             )
                         }
                     }
                 } else {
                     Text(
                         text = "No artist stats yet",
-                        fontSize = 12.sp,
+                        fontSize = 12.5.sp,
                         color = palette.mutedInk
                     )
                 }
             }
         }
 
-        Spacer(modifier = Modifier.height(12.dp))
-
-        // Top Albums Box
+        // Top Albums Card
         Surface(
-            shape = RoundedCornerShape(14.dp),
+            shape = RoundedCornerShape(18.dp),
             color = palette.cardBg,
-            border = BorderStroke(1.dp, palette.cardBorder),
+            border = BorderStroke(1.dp, palette.hairline),
             modifier = Modifier.fillMaxWidth()
         ) {
-            Column(modifier = Modifier.padding(14.dp)) {
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    Icon(
-                        imageVector = Icons.Default.Album,
-                        contentDescription = null,
-                        tint = BentoPrimary,
-                        modifier = Modifier.size(16.dp)
-                    )
-                    Spacer(modifier = Modifier.width(6.dp))
-                    Text(
-                        text = "Top Albums",
-                        fontSize = 14.sp,
-                        fontWeight = FontWeight.Bold,
-                        color = palette.ink
-                    )
-                }
+            Column(modifier = Modifier.padding(16.dp)) {
+                Text(
+                    text = "TOP ALBUMS",
+                    fontSize = 10.5.sp,
+                    fontWeight = FontWeight.Bold,
+                    letterSpacing = 1.3.sp,
+                    color = palette.subInk
+                )
                 Spacer(modifier = Modifier.height(10.dp))
 
                 val albums = data.topAlbums.take(3)
                 if (albums.isNotEmpty()) {
                     albums.forEachIndexed { idx, album ->
+                        if (idx > 0) {
+                            HorizontalDivider(
+                                thickness = 0.5.dp,
+                                color = palette.hairline,
+                                modifier = Modifier.padding(vertical = 8.dp)
+                            )
+                        }
                         Row(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .padding(vertical = 4.dp),
+                            modifier = Modifier.fillMaxWidth(),
                             horizontalArrangement = Arrangement.SpaceBetween,
                             verticalAlignment = Alignment.CenterVertically
                         ) {
@@ -1066,16 +1098,17 @@ private fun SlideTopArtistsAlbums(
                                 verticalAlignment = Alignment.CenterVertically
                             ) {
                                 Text(
-                                    text = "${idx + 1}.",
-                                    fontSize = 13.sp,
+                                    text = String.format(Locale.US, "%02d", idx + 1),
+                                    fontSize = 12.sp,
                                     fontWeight = FontWeight.Bold,
-                                    color = BentoPrimary,
-                                    modifier = Modifier.width(22.dp)
+                                    color = if (idx == 0) BentoPrimary else palette.mutedInk,
+                                    style = TextStyle(fontFeatureSettings = "tnum"),
+                                    modifier = Modifier.width(24.dp)
                                 )
                                 Column {
                                     Text(
                                         text = album.name,
-                                        fontSize = 13.sp,
+                                        fontSize = 13.5.sp,
                                         fontWeight = FontWeight.SemiBold,
                                         color = palette.ink,
                                         maxLines = 1,
@@ -1083,23 +1116,26 @@ private fun SlideTopArtistsAlbums(
                                     )
                                     Text(
                                         text = album.artist,
-                                        fontSize = 11.sp,
+                                        fontSize = 11.5.sp,
                                         color = palette.mutedInk,
-                                        maxLines = 1
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
                                     )
                                 }
                             }
                             Text(
                                 text = "${album.playCount} plays",
-                                fontSize = 11.sp,
-                                color = palette.subInk
+                                fontSize = 11.5.sp,
+                                fontWeight = FontWeight.SemiBold,
+                                color = palette.subInk,
+                                style = TextStyle(fontFeatureSettings = "tnum")
                             )
                         }
                     }
                 } else {
                     Text(
                         text = "No album stats yet",
-                        fontSize = 12.sp,
+                        fontSize = 12.5.sp,
                         color = palette.mutedInk
                     )
                 }
@@ -1114,73 +1150,68 @@ private fun SlideTimeOfDay(
     palette: WrappedStoryPalette
 ) {
     val total = data.timeOfDay.totalMs.coerceAtLeast(1L)
-    val morningPct = ((data.timeOfDay.morningDurationMs.toFloat() / total) * 100).toInt()
-    val afternoonPct = ((data.timeOfDay.afternoonDurationMs.toFloat() / total) * 100).toInt()
-    val eveningPct = ((data.timeOfDay.eveningDurationMs.toFloat() / total) * 100).toInt()
-    val nightPct = ((data.timeOfDay.nightDurationMs.toFloat() / total) * 100).toInt()
+    val slots = listOf(
+        Triple("Morning", "05:00 – 12:00", data.timeOfDay.morningDurationMs),
+        Triple("Afternoon", "12:00 – 17:00", data.timeOfDay.afternoonDurationMs),
+        Triple("Evening", "17:00 – 22:00", data.timeOfDay.eveningDurationMs),
+        Triple("Night", "22:00 – 05:00", data.timeOfDay.nightDurationMs)
+    )
+    val peakMs = slots.maxOfOrNull { it.third } ?: 0L
+    val hasClockData = data.timeOfDay.totalMs > 0L
 
     Column(
-        modifier = Modifier
-            .fillMaxWidth()
-            .padding(horizontal = 8.dp),
-        horizontalAlignment = Alignment.CenterHorizontally,
-        verticalArrangement = Arrangement.Center
+        modifier = Modifier.fillMaxWidth(),
+        verticalArrangement = Arrangement.spacedBy(18.dp)
     ) {
-        Text(
-            text = "YOUR LISTENING CLOCK",
-            fontSize = 13.sp,
-            fontWeight = FontWeight.Black,
-            letterSpacing = 2.sp,
-            color = BentoPrimary
-        )
-        Spacer(modifier = Modifier.height(4.dp))
-        val hasClockData = data.timeOfDay.totalMs > 0L
-        Text(
-            text = if (hasClockData) "Dominant Vibe: ${data.timeOfDay.dominantVibe}" else "No listening logged yet",
-            fontSize = 20.sp,
-            fontWeight = FontWeight.ExtraBold,
-            color = palette.ink
-        )
+        Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+            Text(
+                text = "LISTENING RHYTHM",
+                fontSize = 11.sp,
+                fontWeight = FontWeight.Bold,
+                letterSpacing = 1.6.sp,
+                color = BentoPrimary
+            )
+            Text(
+                text = if (hasClockData) data.timeOfDay.dominantVibe else "No listening logged yet",
+                fontSize = 26.sp,
+                fontWeight = FontWeight.Bold,
+                letterSpacing = (-0.5).sp,
+                color = palette.ink
+            )
+            Text(
+                text = "Distribution across your day",
+                fontSize = 13.sp,
+                color = palette.subInk
+            )
+        }
 
-        Spacer(modifier = Modifier.height(24.dp))
-
-        // Time slots cards
-        Column(
-            modifier = Modifier.fillMaxWidth(0.92f),
-            verticalArrangement = Arrangement.spacedBy(10.dp)
+        Surface(
+            shape = RoundedCornerShape(18.dp),
+            color = palette.cardBg,
+            border = BorderStroke(1.dp, palette.hairline),
+            modifier = Modifier.fillMaxWidth()
         ) {
-            TimeSlotBar(
-                title = "Morning (05:00 - 12:00)",
-                percentage = morningPct,
-                durationFormatted = formatListeningDuration(data.timeOfDay.morningDurationMs),
-                icon = Icons.Default.WbSunny,
-                color = if (palette.isDark) Color(0xFFFFB74D) else Color(0xFFD97706),
-                palette = palette
-            )
-            TimeSlotBar(
-                title = "Afternoon (12:00 - 17:00)",
-                percentage = afternoonPct,
-                durationFormatted = formatListeningDuration(data.timeOfDay.afternoonDurationMs),
-                icon = Icons.Default.LightMode,
-                color = if (palette.isDark) Color(0xFF4FC3F7) else Color(0xFF0284C7),
-                palette = palette
-            )
-            TimeSlotBar(
-                title = "Evening (17:00 - 22:00)",
-                percentage = eveningPct,
-                durationFormatted = formatListeningDuration(data.timeOfDay.eveningDurationMs),
-                icon = Icons.Default.NightsStay,
-                color = if (palette.isDark) Color(0xFFBA68C8) else Color(0xFF9333EA),
-                palette = palette
-            )
-            TimeSlotBar(
-                title = "Night Owl (22:00 - 05:00)",
-                percentage = nightPct,
-                durationFormatted = formatListeningDuration(data.timeOfDay.nightDurationMs),
-                icon = Icons.Default.Bedtime,
-                color = if (palette.isDark) Color(0xFF7986CB) else Color(0xFF4F46E5),
-                palette = palette
-            )
+            Column(modifier = Modifier.padding(16.dp)) {
+                slots.forEachIndexed { idx, (label, hours, durationMs) ->
+                    val pct = if (hasClockData) ((durationMs.toFloat() / total) * 100f).toInt() else 0
+                    val isPeak = hasClockData && durationMs == peakMs && durationMs > 0L
+                    if (idx > 0) {
+                        HorizontalDivider(
+                            thickness = 0.5.dp,
+                            color = palette.hairline,
+                            modifier = Modifier.padding(vertical = 12.dp)
+                        )
+                    }
+                    TimeSlotBar(
+                        title = label,
+                        hours = hours,
+                        percentage = pct,
+                        durationFormatted = formatListeningDuration(durationMs),
+                        isPeak = isPeak,
+                        palette = palette
+                    )
+                }
+            }
         }
     }
 }
@@ -1188,70 +1219,80 @@ private fun SlideTimeOfDay(
 @Composable
 private fun TimeSlotBar(
     title: String,
+    hours: String,
     percentage: Int,
     durationFormatted: String,
-    icon: androidx.compose.ui.graphics.vector.ImageVector,
-    color: Color,
+    isPeak: Boolean,
     palette: WrappedStoryPalette
 ) {
-    Surface(
-        shape = RoundedCornerShape(12.dp),
-        color = palette.cardBg,
-        border = BorderStroke(1.dp, palette.cardBorder),
-        modifier = Modifier.fillMaxWidth()
-    ) {
-        Column(modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp)) {
+    val barColor = if (isPeak) BentoPrimary else palette.subInk.copy(alpha = 0.55f)
+    Column(verticalArrangement = Arrangement.spacedBy(7.dp)) {
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically
+        ) {
             Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.CenterVertically
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(6.dp)
             ) {
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    Icon(
-                        imageVector = icon,
-                        contentDescription = null,
-                        tint = color,
-                        modifier = Modifier.size(16.dp)
-                    )
-                    Spacer(modifier = Modifier.width(6.dp))
-                    Text(
-                        text = title,
-                        fontSize = 12.sp,
-                        fontWeight = FontWeight.Bold,
-                        color = palette.ink
-                    )
-                }
-                Row(
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(6.dp)
-                ) {
-                    Text(
-                        text = durationFormatted,
-                        fontSize = 11.sp,
-                        color = palette.subInk,
-                        fontWeight = FontWeight.Medium
-                    )
-                    Text(
-                        text = "$percentage%",
-                        fontSize = 13.sp,
-                        fontWeight = FontWeight.Black,
-                        color = color
-                    )
+                Text(
+                    text = title,
+                    fontSize = 14.sp,
+                    fontWeight = if (isPeak) FontWeight.Bold else FontWeight.SemiBold,
+                    color = palette.ink
+                )
+                Text(
+                    text = hours,
+                    fontSize = 11.sp,
+                    color = palette.mutedInk,
+                    style = TextStyle(fontFeatureSettings = "tnum")
+                )
+                if (isPeak) {
+                    Surface(
+                        shape = RoundedCornerShape(4.dp),
+                        color = BentoPrimary.copy(alpha = 0.14f)
+                    ) {
+                        Text(
+                            text = "PEAK",
+                            fontSize = 9.sp,
+                            fontWeight = FontWeight.Bold,
+                            letterSpacing = 0.8.sp,
+                            color = BentoPrimary,
+                            modifier = Modifier.padding(horizontal = 5.dp, vertical = 1.dp)
+                        )
+                    }
                 }
             }
-
-            Spacer(modifier = Modifier.height(6.dp))
-
-            LinearProgressIndicator(
-                progress = { (percentage / 100f).coerceIn(0f, 1f) },
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .height(6.dp)
-                    .clip(CircleShape),
-                color = color,
-                trackColor = palette.progressTrack
-            )
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                Text(
+                    text = durationFormatted,
+                    fontSize = 11.5.sp,
+                    color = palette.subInk,
+                    style = TextStyle(fontFeatureSettings = "tnum")
+                )
+                Text(
+                    text = "$percentage%",
+                    fontSize = 13.5.sp,
+                    fontWeight = FontWeight.Bold,
+                    color = if (isPeak) BentoPrimary else palette.ink,
+                    style = TextStyle(fontFeatureSettings = "tnum")
+                )
+            }
         }
+
+        LinearProgressIndicator(
+            progress = { (percentage / 100f).coerceIn(0f, 1f) },
+            modifier = Modifier
+                .fillMaxWidth()
+                .height(5.dp)
+                .clip(CircleShape),
+            color = barColor,
+            trackColor = palette.progressTrack
+        )
     }
 }
 
@@ -1265,185 +1306,176 @@ private fun SlideSummaryCard(
     palette: WrappedStoryPalette
 ) {
     Column(
-        modifier = Modifier
-            .fillMaxWidth()
-            .padding(horizontal = 6.dp),
-        horizontalAlignment = Alignment.CenterHorizontally
+        modifier = Modifier.fillMaxWidth(),
+        verticalArrangement = Arrangement.spacedBy(16.dp)
     ) {
-        // Summary Poster Card
+        // Editorial Summary Poster Card
         Surface(
-            shape = RoundedCornerShape(18.dp),
-            color = palette.posterCardBg,
-            border = BorderStroke(2.dp, BentoPrimary.copy(alpha = if (palette.isDark) 0.8f else 0.55f)),
-            modifier = Modifier
-                .fillMaxWidth()
-                .shadow(if (palette.isDark) 12.dp else 6.dp, RoundedCornerShape(18.dp))
+            shape = RoundedCornerShape(20.dp),
+            color = palette.cardElevatedBg,
+            border = BorderStroke(1.dp, palette.hairline),
+            modifier = Modifier.fillMaxWidth()
         ) {
             Column(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .background(Brush.verticalGradient(colors = palette.posterGradient))
-                    .padding(16.dp)
+                    .padding(18.dp),
+                verticalArrangement = Arrangement.spacedBy(14.dp)
             ) {
-                // Header
                 Row(
                     modifier = Modifier.fillMaxWidth(),
                     horizontalArrangement = Arrangement.SpaceBetween,
                     verticalAlignment = Alignment.CenterVertically
                 ) {
-                    Row(verticalAlignment = Alignment.CenterVertically) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
                         Image(
                             painter = painterResource(id = R.drawable.app_logo),
-                            contentDescription = "OffGrid Music logo",
+                            contentDescription = "OffGrid logo",
                             modifier = Modifier
                                 .size(22.dp)
                                 .clip(RoundedCornerShape(6.dp))
                         )
-                        Spacer(modifier = Modifier.width(6.dp))
                         Text(
                             text = "OFFGRID RECAP",
-                            fontSize = 13.sp,
-                            fontWeight = FontWeight.Black,
-                            color = BentoPrimary
+                            fontSize = 11.5.sp,
+                            fontWeight = FontWeight.ExtraBold,
+                            letterSpacing = 1.4.sp,
+                            color = palette.ink
                         )
                     }
                     Text(
-                        text = timePeriodTitle,
-                        fontSize = 11.sp,
-                        color = palette.subInk,
-                        fontWeight = FontWeight.Medium
+                        text = timePeriodTitle.uppercase(),
+                        fontSize = 10.5.sp,
+                        fontWeight = FontWeight.Bold,
+                        letterSpacing = 0.8.sp,
+                        color = BentoPrimary
                     )
                 }
 
-                Spacer(modifier = Modifier.height(12.dp))
+                HorizontalDivider(thickness = 0.6.dp, color = palette.hairline)
 
-                // Stats Pills Row
+                // Key Metrics Row
                 Row(
                     modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    horizontalArrangement = Arrangement.SpaceBetween
                 ) {
-                    Surface(
-                        shape = RoundedCornerShape(8.dp),
-                        color = palette.pillBg,
-                        modifier = Modifier.weight(1f)
-                    ) {
-                        Column(
-                            modifier = Modifier.padding(8.dp),
-                            horizontalAlignment = Alignment.CenterHorizontally
-                        ) {
-                            Text(
-                                text = if (data.totalMinutes >= 60L) formatListeningDuration(data.totalMinutes * 60_000L) else "${data.totalMinutes}m",
-                                fontSize = 15.sp,
-                                fontWeight = FontWeight.Black,
-                                color = palette.ink,
-                                maxLines = 1
-                            )
-                            Text("Listened", fontSize = 10.sp, color = palette.subInk)
-                        }
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(
+                            text = if (data.totalMinutes >= 60L) formatListeningDuration(data.totalMinutes * 60_000L) else "${data.totalMinutes}m",
+                            fontSize = 18.sp,
+                            fontWeight = FontWeight.Bold,
+                            color = palette.ink,
+                            style = TextStyle(fontFeatureSettings = "tnum"),
+                            maxLines = 1
+                        )
+                        Text("Listened", fontSize = 10.5.sp, color = palette.subInk)
                     }
-                    Surface(
-                        shape = RoundedCornerShape(8.dp),
-                        color = palette.pillBg,
-                        modifier = Modifier.weight(1f)
-                    ) {
-                        Column(
-                            modifier = Modifier.padding(8.dp),
-                            horizontalAlignment = Alignment.CenterHorizontally
-                        ) {
-                            Text("${data.totalTracks}", fontSize = 15.sp, fontWeight = FontWeight.Black, color = palette.ink)
-                            Text("Plays", fontSize = 10.sp, color = palette.subInk)
-                        }
+                    Column(modifier = Modifier.weight(0.8f), horizontalAlignment = Alignment.CenterHorizontally) {
+                        Text(
+                            text = "${data.totalTracks}",
+                            fontSize = 18.sp,
+                            fontWeight = FontWeight.Bold,
+                            color = palette.ink,
+                            style = TextStyle(fontFeatureSettings = "tnum")
+                        )
+                        Text("Plays", fontSize = 10.5.sp, color = palette.subInk)
                     }
-                    Surface(
-                        shape = RoundedCornerShape(8.dp),
-                        color = palette.pillBg,
-                        modifier = Modifier.weight(1f)
-                    ) {
-                        Column(
-                            modifier = Modifier.padding(8.dp),
-                            horizontalAlignment = Alignment.CenterHorizontally
-                        ) {
-                            Text(
-                                text = if (data.timeOfDay.totalMs > 0L) data.timeOfDay.dominantVibe else "—",
-                                fontSize = 13.sp,
-                                fontWeight = FontWeight.Black,
-                                color = BentoPrimary,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis
-                            )
-                            Text("Vibe", fontSize = 10.sp, color = palette.subInk)
-                        }
+                    Column(modifier = Modifier.weight(1.1f), horizontalAlignment = Alignment.End) {
+                        Text(
+                            text = if (data.timeOfDay.totalMs > 0L) data.timeOfDay.dominantVibe else "—",
+                            fontSize = 14.sp,
+                            fontWeight = FontWeight.Bold,
+                            color = BentoPrimary,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                        Text("Peak Window", fontSize = 10.5.sp, color = palette.subInk)
                     }
                 }
 
-                Spacer(modifier = Modifier.height(14.dp))
+                HorizontalDivider(thickness = 0.6.dp, color = palette.hairline)
 
-                // Top Songs List
-                Text(
-                    text = "TOP SONGS",
-                    fontSize = 11.sp,
-                    fontWeight = FontWeight.Black,
-                    letterSpacing = 1.sp,
-                    color = BentoAccentPinkText
-                )
-                Spacer(modifier = Modifier.height(4.dp))
-
-                if (data.topSongs.isEmpty()) {
+                // Top Tracks Compact Table
+                Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
                     Text(
-                        text = "No tracks played in this timeframe yet.",
-                        fontSize = 12.sp,
-                        color = palette.mutedInk,
-                        modifier = Modifier.padding(vertical = 6.dp)
+                        text = "TOP TRACKS",
+                        fontSize = 10.sp,
+                        fontWeight = FontWeight.Bold,
+                        letterSpacing = 1.2.sp,
+                        color = palette.subInk
                     )
-                } else {
-                    data.topSongs.take(4).forEachIndexed { idx, song ->
-                        Row(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .padding(vertical = 3.dp),
-                            verticalAlignment = Alignment.CenterVertically
-                        ) {
-                            Text(
-                                text = "${idx + 1}",
-                                fontSize = 12.sp,
-                                fontWeight = FontWeight.Bold,
-                                color = BentoPrimary,
-                                modifier = Modifier.width(18.dp)
-                            )
-                            Text(
-                                text = song.displayTitle,
-                                fontSize = 12.sp,
-                                fontWeight = FontWeight.Bold,
-                                color = palette.ink,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis,
-                                modifier = Modifier.weight(1f)
-                            )
-                            Text(
-                                text = song.displayArtist,
-                                fontSize = 11.sp,
-                                color = palette.mutedInk,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis,
-                                modifier = Modifier.padding(start = 6.dp)
-                            )
+
+                    if (data.topSongs.isEmpty()) {
+                        Text(
+                            text = "No tracks played in this timeframe yet.",
+                            fontSize = 12.sp,
+                            color = palette.mutedInk
+                        )
+                    } else {
+                        data.topSongs.take(4).forEachIndexed { idx, song ->
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Text(
+                                    text = String.format(Locale.US, "%02d", idx + 1),
+                                    fontSize = 11.5.sp,
+                                    fontWeight = FontWeight.Bold,
+                                    color = if (idx == 0) BentoPrimary else palette.mutedInk,
+                                    style = TextStyle(fontFeatureSettings = "tnum"),
+                                    modifier = Modifier.width(22.dp)
+                                )
+                                Text(
+                                    text = song.displayTitle,
+                                    fontSize = 12.5.sp,
+                                    fontWeight = FontWeight.SemiBold,
+                                    color = palette.ink,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                    modifier = Modifier.weight(1f)
+                                )
+                                Text(
+                                    text = song.displayArtist,
+                                    fontSize = 11.5.sp,
+                                    color = palette.mutedInk,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                    modifier = Modifier.padding(start = 8.dp)
+                                )
+                            }
                         }
                     }
                 }
 
                 if (data.topArtists.isNotEmpty()) {
-                    Spacer(modifier = Modifier.height(10.dp))
-                    Text(
-                        text = "TOP ARTIST: ${data.topArtists.first().name}",
-                        fontSize = 12.sp,
-                        fontWeight = FontWeight.ExtraBold,
-                        color = BentoPrimary
-                    )
+                    HorizontalDivider(thickness = 0.6.dp, color = palette.hairline)
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Text(
+                            text = "TOP ARTIST",
+                            fontSize = 10.sp,
+                            fontWeight = FontWeight.Bold,
+                            letterSpacing = 1.2.sp,
+                            color = palette.subInk
+                        )
+                        Text(
+                            text = data.topArtists.first().name,
+                            fontSize = 13.sp,
+                            fontWeight = FontWeight.Bold,
+                            color = BentoPrimary,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    }
                 }
             }
         }
-
-        Spacer(modifier = Modifier.height(18.dp))
 
         // Action Buttons
         Row(
@@ -1451,43 +1483,47 @@ private fun SlideSummaryCard(
             horizontalArrangement = Arrangement.spacedBy(10.dp)
         ) {
             if (data.topSongs.isNotEmpty()) {
-                Button(
+                OutlinedButton(
                     onClick = {
                         onPlayTopQueue(data.topSongs)
                         onDismiss()
                     },
-                    modifier = Modifier.weight(1f),
-                    colors = ButtonDefaults.buttonColors(containerColor = BentoPrimary),
-                    shape = RoundedCornerShape(12.dp)
+                    modifier = Modifier
+                        .weight(1f)
+                        .height(46.dp),
+                    shape = RoundedCornerShape(14.dp),
+                    border = BorderStroke(1.dp, palette.hairline),
+                    colors = ButtonDefaults.outlinedButtonColors(contentColor = palette.ink)
                 ) {
                     Icon(
                         imageVector = Icons.Default.PlayArrow,
                         contentDescription = null,
-                        tint = BentoOnPrimary,
-                        modifier = Modifier.size(16.dp)
+                        modifier = Modifier.size(17.dp)
                     )
-                    Spacer(modifier = Modifier.width(4.dp))
-                    Text("Play Top Queue", color = BentoOnPrimary, fontWeight = FontWeight.Bold, fontSize = 12.sp)
+                    Spacer(modifier = Modifier.width(5.dp))
+                    Text("Play Top Queue", fontWeight = FontWeight.SemiBold, fontSize = 12.5.sp)
                 }
             }
 
             Button(
                 onClick = onShareStatsCard,
-                modifier = Modifier.weight(1.1f),
-                shape = RoundedCornerShape(12.dp),
+                modifier = Modifier
+                    .weight(1f)
+                    .height(46.dp),
+                shape = RoundedCornerShape(14.dp),
                 colors = ButtonDefaults.buttonColors(
-                    containerColor = BentoAccentPinkText,
-                    contentColor = palette.onAccentPink
+                    containerColor = BentoPrimary,
+                    contentColor = BentoOnPrimary
                 )
             ) {
                 Icon(
                     imageVector = Icons.Default.Share,
                     contentDescription = null,
-                    tint = palette.onAccentPink,
+                    tint = BentoOnPrimary,
                     modifier = Modifier.size(16.dp)
                 )
-                Spacer(modifier = Modifier.width(4.dp))
-                Text("Share My Stats", fontWeight = FontWeight.Black, fontSize = 12.sp)
+                Spacer(modifier = Modifier.width(5.dp))
+                Text("Share Recap", fontWeight = FontWeight.Bold, fontSize = 12.5.sp)
             }
         }
     }

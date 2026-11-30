@@ -1359,10 +1359,10 @@ fun ShareStatsCardDialog(
                         Spacer(modifier = Modifier.width(10.dp))
                         Column {
                             Text(
-                                text = "Share My Stats Card",
+                                text = "Share Listening Card",
                                 style = MaterialTheme.typography.titleMedium.copy(
                                     fontWeight = FontWeight.Bold,
-                                    color = Color.White
+                                    color = BentoTextPrimary
                                 )
                             )
                             // Period badge that is clickable to switch periods
@@ -1403,7 +1403,7 @@ fun ShareStatsCardDialog(
                         Icon(
                             imageVector = Icons.Default.Close,
                             contentDescription = "Close",
-                            tint = Color.White.copy(alpha = 0.7f)
+                            tint = BentoTextSecondary
                         )
                     }
                 }
@@ -1416,8 +1416,8 @@ fun ShareStatsCardDialog(
                         .weight(1f)
                         .fillMaxWidth()
                         .clip(RoundedCornerShape(18.dp))
-                        .background(Color(0xFF090710))
-                        .border(1.dp, Color.White.copy(alpha = 0.1f), RoundedCornerShape(18.dp)),
+                        .background(BentoBackground)
+                        .border(1.dp, BentoBorder.copy(alpha = 0.6f), RoundedCornerShape(18.dp)),
                     contentAlignment = Alignment.Center
                 ) {
                     if (isGenerating || cardBitmap == null) {
@@ -1432,7 +1432,7 @@ fun ShareStatsCardDialog(
                             )
                             Spacer(modifier = Modifier.height(12.dp))
                             Text(
-                                text = "Generating ${currentRange.displayLabel} stats card...",
+                                text = "Generating ${currentRange.displayLabel} recap card...",
                                 color = BentoTextSecondary,
                                 fontSize = 13.sp
                             )
@@ -1478,11 +1478,11 @@ fun ShareStatsCardDialog(
                             .weight(1f)
                             .height(48.dp),
                         shape = RoundedCornerShape(14.dp),
-                        border = BorderStroke(1.dp, Color.White.copy(alpha = 0.25f)),
-                        colors = ButtonDefaults.outlinedButtonColors(contentColor = Color.White)
+                        border = BorderStroke(1.dp, BentoBorder),
+                        colors = ButtonDefaults.outlinedButtonColors(contentColor = BentoTextPrimary)
                     ) {
                         if (isSaving) {
-                            CircularProgressIndicator(color = Color.White, modifier = Modifier.size(16.dp), strokeWidth = 2.dp)
+                            CircularProgressIndicator(color = BentoPrimary, modifier = Modifier.size(16.dp), strokeWidth = 2.dp)
                         } else {
                             Icon(
                                 imageVector = Icons.Default.Download,
@@ -1490,7 +1490,7 @@ fun ShareStatsCardDialog(
                                 modifier = Modifier.size(18.dp)
                             )
                             Spacer(modifier = Modifier.width(6.dp))
-                            Text("Save Image", fontWeight = FontWeight.Bold, fontSize = 13.sp)
+                            Text("Save Image", fontWeight = FontWeight.SemiBold, fontSize = 13.sp)
                         }
                     }
 
@@ -1503,15 +1503,15 @@ fun ShareStatsCardDialog(
                                 val uri = StatsCardImageGenerator.saveBitmapToCache(context, bmp)
                                 if (uri != null) {
                                     val caption = buildString {
-                                        appendLine("🔥 My OffGrid Music Stats (${currentRange.displayLabel}):")
-                                        appendLine("⏱ Total Time: ${data.totalMinutes} mins")
+                                        appendLine("OffGrid Listening Recap (${currentRange.displayLabel})")
+                                        appendLine("Total Time: ${data.totalMinutes} mins")
                                         if (data.longestStreakDays > 0 || data.currentStreakDays > 0) {
-                                            appendLine("⚡ Streak: ${data.currentStreakDays}d Current • ${data.longestStreakDays}d Best")
+                                            appendLine("Streak: ${data.currentStreakDays}d Current • ${data.longestStreakDays}d Best")
                                         }
                                         if (data.topSong != null) {
-                                            appendLine("👑 #1 Track: ${data.topSong.displayTitle} by ${data.topSong.displayArtist}")
+                                            appendLine("#1 Track: ${data.topSong.displayTitle} — ${data.topSong.displayArtist}")
                                         }
-                                        appendLine("🎧 Persona: ${data.listenerArchetype}")
+                                        appendLine("Profile: ${data.listenerArchetype}")
                                     }
                                     StatsCardImageGenerator.shareImageCard(context, uri, caption)
                                 } else {
@@ -1536,7 +1536,7 @@ fun ShareStatsCardDialog(
                             modifier = Modifier.size(18.dp)
                         )
                         Spacer(modifier = Modifier.width(6.dp))
-                        Text("Share Image Card", fontWeight = FontWeight.Black, fontSize = 13.sp)
+                        Text("Share Card", fontWeight = FontWeight.Bold, fontSize = 13.sp)
                     }
                 }
             }
