@@ -314,26 +314,28 @@ fun WaveformStylePickerDialog(
 ) {
     val activeId = remember(currentStyle) { normalizeWaveformStyleId(currentStyle) }
 
-    Dialog(
+    AdaptiveDialogWindow(
         onDismissRequest = onDismiss,
-        properties = DialogProperties(usePlatformDefaultWidth = false)
-    ) {
+        size = AdaptiveDialogSize.STANDARD
+    ) { metrics, _, _ ->
         Surface(
-            shape = RoundedCornerShape(28.dp),
+            shape = RoundedCornerShape(metrics.dialogCornerRadius),
             color = BentoCardSurface,
             border = BorderStroke(1.dp, BentoBorder.copy(alpha = 0.55f)),
             tonalElevation = 8.dp,
             modifier = Modifier
-                .fillMaxWidth(0.92f)
-                .widthIn(max = 460.dp)
+                .fillMaxWidth()
                 .testTag("waveform_style_picker_dialog")
         ) {
             Column(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .padding(horizontal = 18.dp, vertical = 20.dp)
+                    .padding(
+                        horizontal = metrics.dialogContentPadding,
+                        vertical = if (metrics.isShortScreen) 14.dp else 20.dp
+                    )
                     .verticalScroll(rememberScrollState()),
-                verticalArrangement = Arrangement.spacedBy(12.dp)
+                verticalArrangement = Arrangement.spacedBy(if (metrics.isShortScreen) 8.dp else 12.dp)
             ) {
                 Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
                     Text(

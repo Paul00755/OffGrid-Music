@@ -254,6 +254,8 @@ fun SmartPlaylistDetailScreen(
     if (showDeleteConfirm) {
         AlertDialog(
             onDismissRequest = { showDeleteConfirm = false },
+            properties = androidx.compose.ui.window.DialogProperties(usePlatformDefaultWidth = false),
+            modifier = rememberAdaptiveAlertDialogModifier(AdaptiveDialogSize.COMPACT),
             containerColor = BentoCardSurface,
             title = { Text("Delete Smart Playlist", color = BentoTextPrimary, fontWeight = FontWeight.Bold) },
             text = {

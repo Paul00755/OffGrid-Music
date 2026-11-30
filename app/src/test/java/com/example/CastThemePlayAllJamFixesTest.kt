@@ -228,22 +228,22 @@ class CastThemePlayAllJamFixesTest {
         assertEquals(1.0f, JamFeatureController.computeJamPllSpeed(45L), 0.0001f)
         assertEquals(1.0f, JamFeatureController.computeJamPllSpeed(-120L), 0.0001f)
 
-        // Sustained drift guard: ignores jitter < 95ms, settling window, < 3 consecutive samples, or active cooldown
+        // Sustained drift guard: ignores jitter < 38ms, settling window, < 3 consecutive samples, or active cooldown
         assertEquals(
             JamFeatureController.JamDriftDecision.NONE,
-            JamFeatureController.decideDriftCorrection(driftMs = 45L, consecutiveSameSignSamples = 5, elapsedSinceLastCorrectionMs = 10_000L, isPostSeekSettling = false)
+            JamFeatureController.decideDriftCorrection(driftMs = 18L, consecutiveSameSignSamples = 5, elapsedSinceLastCorrectionMs = 10_000L, isPostSeekSettling = false)
         )
         assertEquals(
             JamFeatureController.JamDriftDecision.NONE,
-            JamFeatureController.decideDriftCorrection(driftMs = 130L, consecutiveSameSignSamples = 2, elapsedSinceLastCorrectionMs = 10_000L, isPostSeekSettling = false)
+            JamFeatureController.decideDriftCorrection(driftMs = 50L, consecutiveSameSignSamples = 2, elapsedSinceLastCorrectionMs = 10_000L, isPostSeekSettling = false)
         )
         assertEquals(
             JamFeatureController.JamDriftDecision.NONE,
-            JamFeatureController.decideDriftCorrection(driftMs = 130L, consecutiveSameSignSamples = 3, elapsedSinceLastCorrectionMs = 2_000L, isPostSeekSettling = false)
+            JamFeatureController.decideDriftCorrection(driftMs = 50L, consecutiveSameSignSamples = 3, elapsedSinceLastCorrectionMs = 2_000L, isPostSeekSettling = false)
         )
         assertEquals(
             JamFeatureController.JamDriftDecision.SEEK,
-            JamFeatureController.decideDriftCorrection(driftMs = 130L, consecutiveSameSignSamples = 3, elapsedSinceLastCorrectionMs = 6_000L, isPostSeekSettling = false)
+            JamFeatureController.decideDriftCorrection(driftMs = 50L, consecutiveSameSignSamples = 3, elapsedSinceLastCorrectionMs = 6_000L, isPostSeekSettling = false)
         )
     }
 

@@ -270,6 +270,8 @@ fun SongActionMenu(
         if (showDeleteDialog) {
             AlertDialog(
                 onDismissRequest = { showDeleteDialog = false },
+                properties = androidx.compose.ui.window.DialogProperties(usePlatformDefaultWidth = false),
+                modifier = rememberAdaptiveAlertDialogModifier(AdaptiveDialogSize.COMPACT),
                 title = { Text("Delete ${song.displayTitle} from your device?", color = BentoTextPrimary, fontWeight = FontWeight.Bold) },
                 text = {
                     Text(

@@ -24,11 +24,14 @@ import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Image
@@ -61,6 +64,8 @@ import androidx.compose.ui.window.DialogProperties
 import androidx.core.content.ContextCompat
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import com.example.jam.extractJamInviteCode
+import com.example.ui.theme.AdaptiveDialogSize
+import com.example.ui.theme.AdaptiveDialogWindow
 import com.example.ui.theme.BentoCardBorder
 import com.example.ui.theme.BentoCardSurface
 import com.example.ui.theme.BentoPrimary
@@ -138,29 +143,30 @@ fun JamQrScannerDialog(
         }
     }
 
-    Dialog(
+    AdaptiveDialogWindow(
         onDismissRequest = {
             isDisposed.set(true)
             releaseCameraHardware()
             onDismiss()
         },
-        properties = DialogProperties(usePlatformDefaultWidth = false)
-    ) {
+        size = AdaptiveDialogSize.STANDARD
+    ) { metrics, _, maxDialogHeight ->
+        val previewMaxSize = (maxDialogHeight * 0.48f).coerceIn(170.dp, 320.dp)
         Card(
             modifier = Modifier
-                .widthIn(max = 420.dp)
                 .fillMaxWidth()
-                .padding(horizontal = 20.dp, vertical = 24.dp)
+                .heightIn(max = maxDialogHeight)
                 .testTag("jam_qr_scanner_dialog"),
-            shape = RoundedCornerShape(24.dp),
+            shape = RoundedCornerShape(metrics.dialogCornerRadius),
             colors = CardDefaults.cardColors(containerColor = BentoCardSurface),
             border = BorderStroke(1.dp, BentoCardBorder)
         ) {
             Column(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .padding(20.dp),
-                verticalArrangement = Arrangement.spacedBy(16.dp),
+                    .verticalScroll(rememberScrollState())
+                    .padding(metrics.dialogContentPadding),
+                verticalArrangement = Arrangement.spacedBy(if (metrics.isShortScreen) 12.dp else 16.dp),
                 horizontalAlignment = Alignment.CenterHorizontally
             ) {
                 Row(
@@ -205,6 +211,7 @@ fun JamQrScannerDialog(
 
                 Box(
                     modifier = Modifier
+                        .widthIn(max = previewMaxSize)
                         .fillMaxWidth()
                         .aspectRatio(1f)
                         .clip(RoundedCornerShape(20.dp))

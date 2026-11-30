@@ -527,9 +527,11 @@ internal fun BottomNavOrderManagerCard(
     if (showJamLockedDialog) {
         AlertDialog(
             onDismissRequest = { showJamLockedDialog = false },
+            properties = androidx.compose.ui.window.DialogProperties(usePlatformDefaultWidth = false),
             containerColor = BentoCardSurface,
             shape = RoundedCornerShape(24.dp),
-            modifier = Modifier.testTag("jam_locked_reason_dialog"),
+            modifier = rememberAdaptiveAlertDialogModifier(AdaptiveDialogSize.COMPACT)
+                .testTag("jam_locked_reason_dialog"),
             icon = {
                 Box(
                     modifier = Modifier

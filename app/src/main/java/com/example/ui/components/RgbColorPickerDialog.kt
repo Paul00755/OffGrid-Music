@@ -116,35 +116,31 @@ fun RgbColorPickerDialog(
     val isPickedLight = pickedColor.luminance() > 0.48f
     val onPickedColor = if (isPickedLight) Color(0xFF0A0C12) else Color.White
 
-    Dialog(
+    AdaptiveDialogWindow(
         onDismissRequest = onDismiss,
-        properties = DialogProperties(usePlatformDefaultWidth = false)
-    ) {
-        Box(
+        size = AdaptiveDialogSize.STANDARD
+    ) { metrics, _, _ ->
+        Surface(
+            shape = RoundedCornerShape(metrics.dialogCornerRadius),
+            color = BentoCardSurface,
+            tonalElevation = 8.dp,
+            shadowElevation = 18.dp,
+            border = BorderStroke(1.dp, pickedColor.copy(alpha = 0.42f)),
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(horizontal = 20.dp, vertical = 16.dp),
-            contentAlignment = Alignment.Center
+                .testTag("rgb_color_picker_dialog")
         ) {
-            Surface(
-                shape = RoundedCornerShape(28.dp),
-                color = BentoCardSurface,
-                tonalElevation = 8.dp,
-                shadowElevation = 18.dp,
-                border = BorderStroke(1.dp, pickedColor.copy(alpha = 0.42f)),
+            Column(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .widthIn(max = 460.dp)
-                    .testTag("rgb_color_picker_dialog")
+                    .verticalScroll(rememberScrollState())
+                    .padding(
+                        horizontal = metrics.dialogContentPadding,
+                        vertical = if (metrics.isShortScreen) 14.dp else 18.dp
+                    ),
+                verticalArrangement = Arrangement.spacedBy(if (metrics.isShortScreen) 12.dp else 16.dp),
+                horizontalAlignment = Alignment.CenterHorizontally
             ) {
-                Column(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .verticalScroll(rememberScrollState())
-                        .padding(horizontal = 20.dp, vertical = 18.dp),
-                    verticalArrangement = Arrangement.spacedBy(16.dp),
-                    horizontalAlignment = Alignment.CenterHorizontally
-                ) {
                     // Header
                     Row(
                         modifier = Modifier.fillMaxWidth(),
@@ -548,7 +544,6 @@ fun RgbColorPickerDialog(
                 }
             }
         }
-    }
 }
 
 @Composable

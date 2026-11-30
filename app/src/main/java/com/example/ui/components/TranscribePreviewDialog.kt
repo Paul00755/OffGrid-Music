@@ -23,6 +23,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
@@ -71,23 +72,22 @@ fun TranscribePreviewDialog(
 
     val isModified = editableLyrics.trim() != initialFormatted.trim()
 
-    Dialog(
+    AdaptiveDialogWindow(
         onDismissRequest = onDiscard,
-        properties = DialogProperties(usePlatformDefaultWidth = false)
-    ) {
+        size = AdaptiveDialogSize.STANDARD
+    ) { metrics, _, _ ->
         Surface(
-            shape = RoundedCornerShape(28.dp),
+            shape = RoundedCornerShape(metrics.dialogCornerRadius),
             color = BentoCardSurface,
             tonalElevation = 8.dp,
             border = BorderStroke(1.dp, BentoBorder.copy(alpha = 0.55f)),
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(horizontal = 20.dp, vertical = 14.dp)
-                .widthIn(max = 480.dp)
+                .testTag("transcribe_preview_dialog")
         ) {
             Column(
-                modifier = Modifier.padding(20.dp),
-                verticalArrangement = Arrangement.spacedBy(14.dp)
+                modifier = Modifier.padding(metrics.dialogContentPadding),
+                verticalArrangement = Arrangement.spacedBy(if (metrics.isShortScreen) 10.dp else 14.dp)
             ) {
                 // Header
                 Row(

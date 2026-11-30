@@ -129,7 +129,7 @@ fun HomeScreenStudioDashboard(
     )
     val bottomAmbientColor by androidx.compose.animation.animateColorAsState(
         targetValue = if (glassConfig.isDynamicArtworkEnabled) {
-            dualPalette.second.toAdaptiveCompanionHue(useDarkColors = useRichDarkPalette)
+            dualPalette.second.toAdaptiveThemeAccent(useDarkColors = useRichDarkPalette)
         } else {
             fallbackSecondary
         },

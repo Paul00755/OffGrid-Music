@@ -129,26 +129,33 @@ fun SleepTimerDialog(
     val predefinedMinutes = remember { listOf(5, 10, 15, 30, 45, 60, 90, 120, 180) }
     val predefinedSongCounts = remember { listOf(1, 2, 5, 10, 25, 50) }
 
-    Dialog(
+    AdaptiveDialogWindow(
         onDismissRequest = onDismiss,
-        properties = DialogProperties(usePlatformDefaultWidth = false)
-    ) {
+        size = AdaptiveDialogSize.COMPACT
+    ) { dialogMetrics, _, _ ->
+        val dialSize = when {
+            dialogMetrics.isShortScreen || dialogMetrics.isCompactNarrow -> 154.dp
+            dialogMetrics.isMediumOrWider -> 204.dp
+            else -> 184.dp
+        }
+        val contentPadH = if (dialogMetrics.isCompactNarrow) 12.dp else 16.dp
+        val contentPadV = if (dialogMetrics.isShortScreen) 10.dp else 14.dp
+        val sectionGap = if (dialogMetrics.isShortScreen) 7.dp else 10.dp
         Surface(
-            shape = RoundedCornerShape(26.dp),
+            shape = RoundedCornerShape(dialogMetrics.dialogCornerRadius),
             color = BentoCardSurface,
             border = BorderStroke(1.dp, BentoBorder.copy(alpha = 0.55f)),
             shadowElevation = 14.dp,
             modifier = Modifier
-                .padding(horizontal = 20.dp, vertical = 14.dp)
-                .widthIn(max = 380.dp)
                 .fillMaxWidth()
+                .testTag("sleep_timer_dialog")
         ) {
             Column(
                 modifier = Modifier
                     .fillMaxWidth()
                     .verticalScroll(rememberScrollState())
-                    .padding(horizontal = 16.dp, vertical = 14.dp),
-                verticalArrangement = Arrangement.spacedBy(10.dp)
+                    .padding(horizontal = contentPadH, vertical = contentPadV),
+                verticalArrangement = Arrangement.spacedBy(sectionGap)
             ) {
                 // Compact Header
                 Row(
@@ -343,7 +350,7 @@ fun SleepTimerDialog(
                                 errorMessage = null
                             },
                             modifier = Modifier
-                                .size(188.dp)
+                                .size(dialSize)
                                 .testTag("sleep_timer_time_dial")
                         )
 

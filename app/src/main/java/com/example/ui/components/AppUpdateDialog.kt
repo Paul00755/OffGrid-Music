@@ -136,22 +136,19 @@ fun AppUpdateDialog(
         BentoCardPurple.copy(alpha = 0.35f)
     }
 
-    Dialog(
+    AdaptiveDialogWindow(
         onDismissRequest = onDismiss,
-        properties = DialogProperties(
-            dismissOnBackPress = true,
-            dismissOnClickOutside = false,
-            usePlatformDefaultWidth = false
-        )
-    ) {
+        size = AdaptiveDialogSize.STANDARD,
+        dismissOnBackPress = true,
+        dismissOnClickOutside = false
+    ) { metrics, _, maxDialogHeight ->
+        val changelogMaxHeight = (maxDialogHeight * 0.52f).coerceIn(140.dp, 460.dp)
         Surface(
             modifier = Modifier
-                .fillMaxWidth(0.92f)
-                .widthIn(max = 460.dp)
+                .fillMaxWidth()
                 .wrapContentHeight()
-                .padding(vertical = 20.dp)
                 .testTag("app_update_dialog"),
-            shape = RoundedCornerShape(28.dp),
+            shape = RoundedCornerShape(metrics.dialogCornerRadius),
             color = BentoCardSurface,
             border = BorderStroke(1.dp, BentoBorder.copy(alpha = 0.45f)),
             tonalElevation = 8.dp
@@ -159,8 +156,8 @@ fun AppUpdateDialog(
             Column(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .padding(horizontal = 18.dp, vertical = 18.dp),
-                verticalArrangement = Arrangement.spacedBy(14.dp)
+                    .padding(horizontal = metrics.dialogContentPadding, vertical = if (metrics.isShortScreen) 14.dp else 18.dp),
+                verticalArrangement = Arrangement.spacedBy(if (metrics.isShortScreen) 10.dp else 14.dp)
             ) {
                 // Top Header Card: pill badge + "Version vX.Y.Z is available"
                 Surface(
@@ -219,7 +216,7 @@ fun AppUpdateDialog(
                     modifier = Modifier
                         .fillMaxWidth()
                         .weight(1f, fill = false)
-                        .heightIn(max = 420.dp)
+                        .heightIn(max = changelogMaxHeight)
                 ) {
                     Column(
                         modifier = Modifier
@@ -321,23 +318,19 @@ fun UpdateNotesDialog(
         BentoCardPurple.copy(alpha = 0.35f)
     }
 
-    Dialog(
+    AdaptiveDialogWindow(
         onDismissRequest = onDismiss,
-        properties = DialogProperties(
-            dismissOnBackPress = true,
-            dismissOnClickOutside = true,
-            usePlatformDefaultWidth = false
-        )
-    ) {
-        val metrics = LocalAdaptiveMetrics.current
+        size = AdaptiveDialogSize.STANDARD,
+        dismissOnBackPress = true,
+        dismissOnClickOutside = true
+    ) { metrics, _, maxDialogHeight ->
+        val notesScrollMaxHeight = (maxDialogHeight * 0.56f).coerceIn(150.dp, 480.dp)
         Surface(
             modifier = Modifier
-                .fillMaxWidth(if (metrics.isCompactNarrow) 0.96f else 0.92f)
-                .widthIn(max = 480.dp)
+                .fillMaxWidth()
                 .wrapContentHeight()
-                .padding(vertical = if (metrics.isShortScreen) 12.dp else 20.dp)
                 .testTag("update_notes_dialog"),
-            shape = RoundedCornerShape(28.dp),
+            shape = RoundedCornerShape(metrics.dialogCornerRadius),
             color = BentoCardSurface,
             border = BorderStroke(1.dp, BentoBorder.copy(alpha = 0.45f)),
             tonalElevation = 8.dp
@@ -345,8 +338,8 @@ fun UpdateNotesDialog(
             Column(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .padding(horizontal = if (metrics.isCompactNarrow) 14.dp else 18.dp, vertical = 18.dp),
-                verticalArrangement = Arrangement.spacedBy(12.dp)
+                    .padding(horizontal = metrics.dialogContentPadding, vertical = if (metrics.isShortScreen) 14.dp else 18.dp),
+                verticalArrangement = Arrangement.spacedBy(if (metrics.isShortScreen) 10.dp else 12.dp)
             ) {
                 // Header card matching AppUpdateDialog
                 Surface(
@@ -474,7 +467,7 @@ fun UpdateNotesDialog(
                     modifier = Modifier
                         .fillMaxWidth()
                         .weight(1f, fill = false)
-                        .heightIn(min = 160.dp, max = if (metrics.isShortScreen) 320.dp else 430.dp)
+                        .heightIn(min = 120.dp, max = notesScrollMaxHeight)
                         .verticalScroll(rememberScrollState()),
                     verticalArrangement = Arrangement.spacedBy(12.dp)
                 ) {

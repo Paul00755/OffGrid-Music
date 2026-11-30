@@ -354,6 +354,8 @@ fun DuplicateFinderSheet(
 
         AlertDialog(
             onDismissRequest = { showConfirmDeleteDialog = false },
+            properties = androidx.compose.ui.window.DialogProperties(usePlatformDefaultWidth = false),
+            modifier = rememberAdaptiveAlertDialogModifier(AdaptiveDialogSize.COMPACT),
             icon = {
                 Icon(
                     imageVector = Icons.Default.DeleteForever,

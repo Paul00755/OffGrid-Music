@@ -143,7 +143,10 @@ fun PlaylistsScreen(
 
         AlertDialog(
             onDismissRequest = { showCreateDialog = false },
+            properties = androidx.compose.ui.window.DialogProperties(usePlatformDefaultWidth = false),
+            modifier = rememberAdaptiveAlertDialogModifier(AdaptiveDialogSize.COMPACT),
             containerColor = BentoCardSurface,
+            shape = RoundedCornerShape(LocalAdaptiveMetrics.current.dialogCornerRadius),
             title = { Text("Create New Playlist", color = BentoTextPrimary, fontSize = 18.sp, fontWeight = FontWeight.Bold) },
             text = {
                 Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
@@ -950,6 +953,8 @@ fun PlaylistsScreen(
     if (isParsingM3uFiles) {
         AlertDialog(
             onDismissRequest = {},
+            properties = androidx.compose.ui.window.DialogProperties(usePlatformDefaultWidth = false),
+            modifier = rememberAdaptiveAlertDialogModifier(AdaptiveDialogSize.COMPACT),
             title = { Text("Reading Playlist Files...", color = BentoTextPrimary, fontWeight = FontWeight.Bold) },
             text = {
                 Row(
@@ -977,6 +982,8 @@ fun PlaylistsScreen(
     playlistToRename?.let { targetPlaylist ->
         AlertDialog(
             onDismissRequest = { playlistToRename = null },
+            properties = androidx.compose.ui.window.DialogProperties(usePlatformDefaultWidth = false),
+            modifier = rememberAdaptiveAlertDialogModifier(AdaptiveDialogSize.COMPACT),
             title = { Text("Rename Playlist", color = BentoTextPrimary, fontWeight = FontWeight.Bold) },
             text = {
                 OutlinedTextField(
@@ -1021,6 +1028,8 @@ fun PlaylistsScreen(
     playlistToDelete?.let { targetPlaylist ->
         AlertDialog(
             onDismissRequest = { playlistToDelete = null },
+            properties = androidx.compose.ui.window.DialogProperties(usePlatformDefaultWidth = false),
+            modifier = rememberAdaptiveAlertDialogModifier(AdaptiveDialogSize.COMPACT),
             title = { Text("Delete playlist \"${targetPlaylist.name}\"?", color = BentoTextPrimary, fontWeight = FontWeight.Bold) },
             text = {
                 Text(
@@ -1054,6 +1063,8 @@ fun PlaylistsScreen(
     smartPlaylistToDelete?.let { targetSmart ->
         AlertDialog(
             onDismissRequest = { smartPlaylistToDelete = null },
+            properties = androidx.compose.ui.window.DialogProperties(usePlatformDefaultWidth = false),
+            modifier = rememberAdaptiveAlertDialogModifier(AdaptiveDialogSize.COMPACT),
             title = { Text("Delete smart playlist \"${targetSmart.name}\"?", color = BentoTextPrimary, fontWeight = FontWeight.Bold) },
             text = {
                 Text(
@@ -1088,6 +1099,8 @@ fun PlaylistsScreen(
     if (result != null) {
         AlertDialog(
             onDismissRequest = { importResultDialog = null },
+            properties = androidx.compose.ui.window.DialogProperties(usePlatformDefaultWidth = false),
+            modifier = rememberAdaptiveAlertDialogModifier(AdaptiveDialogSize.COMPACT),
             title = { Text("M3U Import Summary", color = BentoTextPrimary, fontWeight = FontWeight.Bold) },
             text = {
                 Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -1125,8 +1138,11 @@ fun PlaylistsScreen(
         val totalSongsToImport = multiResults.sumOf { it.matchedSongs.size }
         val totalMissing = multiResults.sumOf { it.missingPaths.size }
 
+        val batchMetrics = LocalAdaptiveMetrics.current
         AlertDialog(
             onDismissRequest = { multiImportResultDialog = null },
+            properties = androidx.compose.ui.window.DialogProperties(usePlatformDefaultWidth = false),
+            modifier = rememberAdaptiveAlertDialogModifier(AdaptiveDialogSize.STANDARD),
             title = {
                 Text(
                     "Batch Import Playlists ($totalPlaylists)",
@@ -1144,7 +1160,7 @@ fun PlaylistsScreen(
                     LazyColumn(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .heightIn(max = 220.dp)
+                            .heightIn(max = (batchMetrics.dialogMaxHeight * 0.36f).coerceIn(130.dp, 260.dp))
                             .background(BentoCardDarkPurple.copy(alpha = 0.5f), RoundedCornerShape(10.dp))
                             .border(1.dp, BentoBorder.copy(alpha = 0.4f), RoundedCornerShape(10.dp))
                             .padding(10.dp),

@@ -116,10 +116,10 @@ class JamRepository(
      * discards cold/high-RTT spikes, and computes an inverse-RTT-squared weighted average of the most
      * symmetric lowest-RTT probes for sub-12ms cross-device clock lock.
      */
-    suspend fun calibrateServerClock(sessionId: String, samples: Int = 7): Pair<Long, Long>? {
+    suspend fun calibrateServerClock(sessionId: String, samples: Int = 9): Pair<Long, Long>? {
         val uid = authManager.currentUser?.uid?.takeIf(String::isNotBlank) ?: return null
         val member = sessionRef(sessionId).collection(PARTICIPANTS).document(uid)
-        val probeCount = samples.coerceIn(1, 7)
+        val probeCount = samples.coerceIn(1, 9)
         val collected = ArrayList<Pair<Long, Long>>(probeCount)
         repeat(probeCount) { idx ->
             val probe = runCatching {
@@ -136,7 +136,7 @@ class JamRepository(
                 collected += probe
             }
             if (idx < probeCount - 1) {
-                kotlinx.coroutines.delay(35L)
+                kotlinx.coroutines.delay(28L)
             }
         }
         return aggregateClockCalibrationProbes(collected)
@@ -1963,7 +1963,7 @@ class JamRepository(
                 probes
             }
             val cleanMinRtt = trimmed.minOf { it.second }.coerceAtLeast(1L)
-            val rttCeiling = maxOf((cleanMinRtt * 1.45).toLong(), cleanMinRtt + 24L)
+            val rttCeiling = maxOf((cleanMinRtt * 1.35).toLong(), cleanMinRtt + 16L)
             val inliers = trimmed
                 .filter { it.second <= rttCeiling }
                 .sortedBy { it.second }

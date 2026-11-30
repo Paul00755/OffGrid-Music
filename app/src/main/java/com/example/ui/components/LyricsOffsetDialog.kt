@@ -69,10 +69,13 @@ fun LyricsOffsetDialog(
 
     val isDark = MaterialTheme.colorScheme.background.luminance() < 0.5f
 
+    val metrics = LocalAdaptiveMetrics.current
     AlertDialog(
         onDismissRequest = onDismiss,
+        properties = androidx.compose.ui.window.DialogProperties(usePlatformDefaultWidth = false),
+        modifier = rememberAdaptiveAlertDialogModifier(AdaptiveDialogSize.COMPACT),
         containerColor = if (isDark) Color(0xFF14141E) else MaterialTheme.colorScheme.surface,
-        shape = RoundedCornerShape(24.dp),
+        shape = RoundedCornerShape(metrics.dialogCornerRadius),
         title = {
             Row(
                 modifier = Modifier.fillMaxWidth(),

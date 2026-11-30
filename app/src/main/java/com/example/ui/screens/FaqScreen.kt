@@ -247,6 +247,7 @@ fun FaqScreen(
         }
     }
 
+    val metrics = LocalAdaptiveMetrics.current
     Box(
         modifier = modifier
             .fillMaxSize()
@@ -259,21 +260,24 @@ fun FaqScreen(
         LazyColumn(
             modifier = Modifier
                 .align(Alignment.TopCenter)
-                .widthIn(max = 720.dp)
+                .widthIn(max = metrics.formContentMaxWidth)
                 .fillMaxSize()
                 .statusBarsPadding()
                 .navigationBarsPadding()
                 .testTag("faq_list"),
-            contentPadding = PaddingValues(horizontal = 18.dp, vertical = 12.dp),
-            verticalArrangement = Arrangement.spacedBy(12.dp)
+            contentPadding = PaddingValues(
+                horizontal = metrics.horizontalPadding,
+                vertical = if (metrics.isShortScreen) 8.dp else 12.dp
+            ),
+            verticalArrangement = Arrangement.spacedBy(if (metrics.isShortScreen) 10.dp else 12.dp)
         ) {
             item(key = "faq_top_bar") {
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .padding(vertical = 4.dp),
+                        .padding(vertical = if (metrics.isShortScreen) 2.dp else 4.dp),
                     verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(10.dp)
+                    horizontalArrangement = Arrangement.spacedBy(if (metrics.isCompactNarrow) 6.dp else 10.dp)
                 ) {
                     IconButton(
                         onClick = {
@@ -295,7 +299,7 @@ fun FaqScreen(
                     Column(modifier = Modifier.weight(1f)) {
                         Text(
                             text = "Frequently Asked Questions",
-                            fontSize = 20.sp,
+                            fontSize = if (metrics.isCompactNarrow) 18.sp else 20.sp,
                             fontWeight = FontWeight.Bold,
                             color = BentoTextPrimary,
                             maxLines = 1,

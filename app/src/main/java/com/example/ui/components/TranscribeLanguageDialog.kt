@@ -21,6 +21,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -53,25 +54,27 @@ fun TranscribeLanguageDialog(
 
     var selectedLang by remember { mutableStateOf(initialLanguage) }
 
-    Dialog(
+    AdaptiveDialogWindow(
         onDismissRequest = onDismiss,
-        properties = DialogProperties(usePlatformDefaultWidth = false)
-    ) {
+        size = AdaptiveDialogSize.STANDARD
+    ) { metrics, _, _ ->
         Surface(
-            shape = RoundedCornerShape(28.dp),
+            shape = RoundedCornerShape(metrics.dialogCornerRadius),
             color = BentoCardSurface,
             tonalElevation = 8.dp,
             border = BorderStroke(1.dp, BentoBorder.copy(alpha = 0.55f)),
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(horizontal = 20.dp, vertical = 16.dp)
-                .widthIn(max = 460.dp)
+                .testTag("transcribe_language_dialog")
         ) {
             Column(
                 modifier = Modifier
-                    .padding(horizontal = 20.dp, vertical = 20.dp)
+                    .padding(
+                        horizontal = metrics.dialogContentPadding,
+                        vertical = if (metrics.isShortScreen) 14.dp else 20.dp
+                    )
                     .verticalScroll(rememberScrollState()),
-                verticalArrangement = Arrangement.spacedBy(16.dp)
+                verticalArrangement = Arrangement.spacedBy(if (metrics.isShortScreen) 12.dp else 16.dp)
             ) {
                 // 1. Studio Header
                 Row(

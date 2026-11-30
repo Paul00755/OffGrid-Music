@@ -257,30 +257,29 @@ fun NowPlayingScreen(
         val fieldBg = if (searchDialogDark) BentoCardDarkPurple.copy(alpha = 0.85f) else Color(0xFFF8FAFC)
         val subtleBorder = if (searchDialogDark) BentoBorder.copy(alpha = 0.45f) else Color(0xFFE2E8F0)
 
-        androidx.compose.ui.window.Dialog(
+        AdaptiveDialogWindow(
             onDismissRequest = { showSearchLyricsDialog = false },
-            properties = androidx.compose.ui.window.DialogProperties(
-                usePlatformDefaultWidth = false,
-                decorFitsSystemWindows = true
-            )
-        ) {
+            size = AdaptiveDialogSize.WIDE
+        ) { dialogMetrics, maxDialogWidth, maxDialogHeight ->
             Surface(
-                shape = RoundedCornerShape(26.dp),
+                shape = RoundedCornerShape(dialogMetrics.dialogCornerRadius),
                 color = dialogBg,
                 border = BorderStroke(1.dp, subtleBorder),
                 tonalElevation = 8.dp,
                 shadowElevation = 18.dp,
                 modifier = Modifier
-                    .fillMaxWidth(0.94f)
-                    .widthIn(max = 560.dp)
-                    .heightIn(min = 320.dp, max = 640.dp)
-                    .padding(vertical = 12.dp)
+                    .widthIn(max = maxDialogWidth)
+                    .fillMaxWidth()
+                    .heightIn(min = minOf(240.dp, maxDialogHeight), max = maxDialogHeight)
                     .testTag("lyrics_online_search_dialog")
             ) {
                 Column(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .padding(horizontal = 18.dp, vertical = 16.dp)
+                        .padding(
+                            horizontal = dialogMetrics.dialogContentPadding,
+                            vertical = if (dialogMetrics.isShortScreen) 12.dp else 16.dp
+                        )
                 ) {
                     // Header
                     Row(
@@ -855,8 +854,12 @@ fun NowPlayingScreen(
     }
     val rawBottomTarget = if (glassConfig.isDynamicArtworkEnabled) {
         val rawBottomArtwork = dualArtworkPalette?.second ?: dynamicArtworkColor ?: glassConfig.secondaryTintColor
-        androidx.compose.ui.graphics.lerp(rawBottomArtwork, glassConfig.secondaryTintColor, 0.28f)
-            .toAdaptiveCompanionHue(useDarkColors = useRichDarkPalette)
+        if (dualArtworkPalette != null) {
+            rawBottomArtwork.toAdaptiveThemeAccent(useDarkColors = useRichDarkPalette)
+        } else {
+            androidx.compose.ui.graphics.lerp(rawBottomArtwork, glassConfig.secondaryTintColor, 0.28f)
+                .toAdaptiveCompanionHue(useDarkColors = useRichDarkPalette)
+        }
     } else {
         glassConfig.secondaryTintColor
     }
@@ -2551,6 +2554,8 @@ fun NowPlayingScreen(
         if (showDeleteConfirmDialog) {
             AlertDialog(
                 onDismissRequest = { showDeleteConfirmDialog = false },
+                properties = androidx.compose.ui.window.DialogProperties(usePlatformDefaultWidth = false),
+                modifier = rememberAdaptiveAlertDialogModifier(AdaptiveDialogSize.COMPACT),
                 title = { Text("Delete ${song.displayTitle}?", color = BentoTextPrimary, fontWeight = FontWeight.Bold) },
                 text = {
                     Text(

@@ -1564,6 +1564,8 @@ fun OnboardingScreen(
         if (showFullScanToggleConfirmDialog) {
             AlertDialog(
                 onDismissRequest = { showFullScanToggleConfirmDialog = false },
+                properties = androidx.compose.ui.window.DialogProperties(usePlatformDefaultWidth = false),
+                modifier = rememberAdaptiveAlertDialogModifier(AdaptiveDialogSize.COMPACT),
                 title = {
                     Text(
                         text = "Enable Full-Device Scan?",
@@ -1605,6 +1607,8 @@ fun OnboardingScreen(
         if (showFullScanStartConfirmDialog) {
             AlertDialog(
                 onDismissRequest = { showFullScanStartConfirmDialog = false },
+                properties = androidx.compose.ui.window.DialogProperties(usePlatformDefaultWidth = false),
+                modifier = rememberAdaptiveAlertDialogModifier(AdaptiveDialogSize.COMPACT),
                 title = {
                     Text(
                         text = "Confirm Full-Device Scan",

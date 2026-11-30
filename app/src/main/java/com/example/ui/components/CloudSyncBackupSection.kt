@@ -484,6 +484,8 @@ fun CloudSyncBackupSection(
         val isBackup = action == PendingCloudAction.Backup
         AlertDialog(
             onDismissRequest = { pendingAction = null },
+            properties = androidx.compose.ui.window.DialogProperties(usePlatformDefaultWidth = false),
+            modifier = rememberAdaptiveAlertDialogModifier(AdaptiveDialogSize.COMPACT),
             containerColor = BentoCardSurface,
             shape = RoundedCornerShape(24.dp),
             title = {

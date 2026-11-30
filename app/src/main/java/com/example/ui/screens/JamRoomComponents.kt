@@ -19,6 +19,8 @@ import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
+import com.example.ui.theme.LocalAdaptiveMetrics
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.rememberScrollState
@@ -1823,6 +1825,7 @@ internal fun AllMatchingSongsDialog(
     }
     val solidDialogSurfaceColor = if (glass.isDark) Color(0xFF14141F) else Color(0xFFF7F7FC)
 
+    val metrics = LocalAdaptiveMetrics.current
     Dialog(
         onDismissRequest = onDismiss,
         properties = DialogProperties(usePlatformDefaultWidth = false)
@@ -1831,15 +1834,21 @@ internal fun AllMatchingSongsDialog(
             modifier = Modifier
                 .fillMaxSize()
                 .background(Color.Black.copy(alpha = 0.72f))
-                .clickable(onClick = onDismiss),
+                .clickable(onClick = onDismiss)
+                .padding(
+                    horizontal = metrics.dialogOuterPadding,
+                    vertical = if (metrics.isShortScreen || metrics.isLandscape) 8.dp else 16.dp
+                ),
             contentAlignment = Alignment.Center
         ) {
             Surface(
                 modifier = Modifier
-                    .fillMaxWidth(0.95f)
-                    .fillMaxHeight(0.88f)
+                    .widthIn(max = metrics.wideDialogMaxWidth)
+                    .fillMaxWidth()
+                    .heightIn(max = metrics.dialogMaxHeight)
+                    .fillMaxHeight(if (metrics.isShortScreen || metrics.isLandscape) 0.96f else 0.88f)
                     .clickable(enabled = false) {},
-                shape = RoundedCornerShape(24.dp),
+                shape = RoundedCornerShape(metrics.dialogCornerRadius),
                 color = solidDialogSurfaceColor,
                 shadowElevation = 12.dp,
                 border = BorderStroke(1.dp, BentoCardBorder)
@@ -1847,8 +1856,8 @@ internal fun AllMatchingSongsDialog(
                 Column(
                     modifier = Modifier
                         .fillMaxSize()
-                        .padding(18.dp),
-                    verticalArrangement = Arrangement.spacedBy(12.dp)
+                        .padding(metrics.dialogContentPadding),
+                    verticalArrangement = Arrangement.spacedBy(if (metrics.isShortScreen) 8.dp else 12.dp)
                 ) {
                     Row(
                         modifier = Modifier.fillMaxWidth(),

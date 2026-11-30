@@ -684,6 +684,8 @@ fun RecentlyPlayedScreen(
     if (showClearConfirmDialog) {
         AlertDialog(
             onDismissRequest = { showClearConfirmDialog = false },
+            properties = androidx.compose.ui.window.DialogProperties(usePlatformDefaultWidth = false),
+            modifier = rememberAdaptiveAlertDialogModifier(AdaptiveDialogSize.COMPACT),
             title = {
                 Text("Clear History?", color = BentoTextPrimary, fontWeight = FontWeight.Bold)
             },

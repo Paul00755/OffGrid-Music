@@ -2488,6 +2488,12 @@ class PlaybackManager(
         }
         if (jamPlaybackActive == active) return
         jamPlaybackActive = active
+        runCatching {
+            player.setSeekParameters(
+                if (active) androidx.media3.exoplayer.SeekParameters.EXACT
+                else androidx.media3.exoplayer.SeekParameters.DEFAULT
+            )
+        }
         if (active) {
             jamRestoreGeneration++
             fadeJob?.cancel()

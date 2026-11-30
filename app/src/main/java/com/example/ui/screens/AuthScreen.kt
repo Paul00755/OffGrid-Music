@@ -615,6 +615,8 @@ fun AuthScreen(
     if (pendingSignInAction != null) {
         AlertDialog(
             onDismissRequest = { pendingSignInAction = null },
+            properties = androidx.compose.ui.window.DialogProperties(usePlatformDefaultWidth = false),
+            modifier = rememberAdaptiveAlertDialogModifier(AdaptiveDialogSize.COMPACT),
             title = {
                 Text(
                     text = "Confirm Sign In?",
@@ -660,6 +662,8 @@ fun AuthScreen(
                 showForgotPasswordDialog = false
                 onDismissPasswordReset()
             },
+            properties = androidx.compose.ui.window.DialogProperties(usePlatformDefaultWidth = false),
+            modifier = rememberAdaptiveAlertDialogModifier(AdaptiveDialogSize.COMPACT),
             title = {
                 Text(
                     text = "Reset Password",

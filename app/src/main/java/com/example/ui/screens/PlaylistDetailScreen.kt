@@ -1097,6 +1097,8 @@ fun PlaylistDetailScreen(
     if (showRenameDialog) {
         AlertDialog(
             onDismissRequest = { showRenameDialog = false },
+            properties = androidx.compose.ui.window.DialogProperties(usePlatformDefaultWidth = false),
+            modifier = rememberAdaptiveAlertDialogModifier(AdaptiveDialogSize.COMPACT),
             title = { Text("Rename Playlist", color = BentoTextPrimary, fontWeight = FontWeight.Bold) },
             text = {
                 OutlinedTextField(
@@ -1142,6 +1144,8 @@ fun PlaylistDetailScreen(
     if (showDeleteConfirmation) {
         AlertDialog(
             onDismissRequest = { showDeleteConfirmation = false },
+            properties = androidx.compose.ui.window.DialogProperties(usePlatformDefaultWidth = false),
+            modifier = rememberAdaptiveAlertDialogModifier(AdaptiveDialogSize.COMPACT),
             title = { Text("Delete playlist?", color = BentoTextPrimary) },
             text = {
                 Text(

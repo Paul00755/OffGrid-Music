@@ -262,28 +262,29 @@ fun StoryCalendarRangePickerDialog(
     val dayFormat = remember { SimpleDateFormat("MMM d, yyyy", Locale.getDefault()) }
     val shortDayFormat = remember { SimpleDateFormat("MMM d", Locale.getDefault()) }
 
-    Dialog(
+    AdaptiveDialogWindow(
         onDismissRequest = onDismiss,
-        properties = DialogProperties(
-            usePlatformDefaultWidth = false,
-            dismissOnBackPress = true,
-            dismissOnClickOutside = true
-        )
-    ) {
+        size = AdaptiveDialogSize.STANDARD,
+        dismissOnBackPress = true,
+        dismissOnClickOutside = true
+    ) { metrics, _, _ ->
         val isDarkCalendar = BentoBackground.luminance() < 0.5f
         Surface(
             modifier = Modifier
-                .fillMaxWidth(0.94f)
+                .fillMaxWidth()
                 .wrapContentHeight()
-                .clip(RoundedCornerShape(28.dp))
-                .border(1.dp, BentoBorder, RoundedCornerShape(28.dp)),
+                .clip(RoundedCornerShape(metrics.dialogCornerRadius))
+                .border(1.dp, BentoBorder, RoundedCornerShape(metrics.dialogCornerRadius)),
             color = BentoCardSurface
         ) {
             Column(
                 modifier = Modifier
                     .fillMaxWidth()
                     .verticalScroll(rememberScrollState())
-                    .padding(horizontal = 18.dp, vertical = 18.dp)
+                    .padding(
+                        horizontal = metrics.dialogContentPadding,
+                        vertical = if (metrics.isShortScreen) 14.dp else 18.dp
+                    )
             ) {
                 // Top Header
                 Row(
@@ -921,27 +922,25 @@ fun SharePeriodSelectionDialog(
         )
     }
 
-    Dialog(
+    AdaptiveDialogWindow(
         onDismissRequest = onDismiss,
-        properties = DialogProperties(
-            usePlatformDefaultWidth = false,
-            dismissOnBackPress = true,
-            dismissOnClickOutside = true
-        )
-    ) {
+        size = AdaptiveDialogSize.STANDARD,
+        dismissOnBackPress = true,
+        dismissOnClickOutside = true
+    ) { metrics, _, _ ->
         Surface(
             modifier = Modifier
-                .fillMaxWidth(0.92f)
+                .fillMaxWidth()
                 .wrapContentHeight()
-                .clip(RoundedCornerShape(28.dp))
-                .border(1.dp, BentoBorder, RoundedCornerShape(28.dp)),
+                .clip(RoundedCornerShape(metrics.dialogCornerRadius))
+                .border(1.dp, BentoBorder, RoundedCornerShape(metrics.dialogCornerRadius)),
             color = BentoCardSurface
         ) {
             Column(
                 modifier = Modifier
                     .fillMaxWidth()
                     .verticalScroll(rememberScrollState())
-                    .padding(20.dp),
+                    .padding(metrics.dialogContentPadding),
                 horizontalAlignment = Alignment.CenterHorizontally
             ) {
                 // Header
@@ -1315,26 +1314,25 @@ fun ShareStatsCardDialog(
         }
     }
 
-    Dialog(
+    AdaptiveDialogWindow(
         onDismissRequest = onDismiss,
-        properties = DialogProperties(
-            usePlatformDefaultWidth = false,
-            dismissOnBackPress = true,
-            dismissOnClickOutside = true
-        )
-    ) {
+        size = AdaptiveDialogSize.WIDE,
+        dismissOnBackPress = true,
+        dismissOnClickOutside = true
+    ) { metrics, _, maxDialogHeight ->
         Surface(
             modifier = Modifier
-                .fillMaxWidth(0.94f)
-                .fillMaxHeight(0.92f)
-                .clip(RoundedCornerShape(28.dp))
-                .border(1.dp, BentoBorder, RoundedCornerShape(28.dp)),
+                .fillMaxWidth()
+                .heightIn(max = maxDialogHeight)
+                .fillMaxHeight(if (metrics.isShortScreen || metrics.isLandscape) 0.96f else 0.94f)
+                .clip(RoundedCornerShape(metrics.dialogCornerRadius))
+                .border(1.dp, BentoBorder, RoundedCornerShape(metrics.dialogCornerRadius)),
             color = BentoCardSurface
         ) {
             Column(
                 modifier = Modifier
                     .fillMaxSize()
-                    .padding(20.dp),
+                    .padding(metrics.dialogContentPadding),
                 horizontalAlignment = Alignment.CenterHorizontally
             ) {
                 // Header Row

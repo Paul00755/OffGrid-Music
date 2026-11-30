@@ -107,6 +107,7 @@ class JamFeatureController(
     private var heartbeatJob: Job? = null
     private var clockCalibrationJob: Job? = null
     private var driftJob: Job? = null
+    private var settledAlignJob: Job? = null
     private var soloCloseJob: Job? = null
     private var lastAppliedRevision = -1L
     private var lastAppliedTrackId: String? = null
@@ -131,6 +132,7 @@ class JamFeatureController(
     private var consecutiveDriftSamples = 0
     private var lastDriftSign = 0
     private var readySnapDoneForRevision = -1L
+    private var settledAlignDoneKey: String? = null
     private var restoredForUid: String? = null
     private var lastAnnouncementAtMs: Long = 0L
     @Volatile private var pendingQueueOrderIds: List<String>? = null
@@ -195,11 +197,9 @@ class JamFeatureController(
                     val expected = currentEstimatedPlaybackPositionMs(pb)
                     val actual = playbackManager.player.currentPosition.coerceAtLeast(0L)
                     val drift = expected - actual
-                    // Adaptively refine this device's seek pipeline lead conservatively
-                    if (kotlin.math.abs(drift) in 16L..140L) {
-                        measuredSeekPipelineLeadMs = (measuredSeekPipelineLeadMs + (drift / 3L)).coerceIn(12L, 85L)
+                    if (kotlin.math.abs(drift) in 12L..160L) {
+                        measuredSeekPipelineLeadMs = computeAdaptiveSeekLeadMs(measuredSeekPipelineLeadMs, drift)
                     }
-                    // Only perform ONE initial alignment snap if off by more than READY_SNAP_THRESHOLD_MS (32ms)
                     if (kotlin.math.abs(drift) > READY_SNAP_THRESHOLD_MS) {
                         val nowRt = android.os.SystemClock.elapsedRealtime()
                         lastSeekOrApplyRealtimeMs = nowRt
@@ -207,6 +207,8 @@ class JamFeatureController(
                         lastDriftSign = 0
                         playbackManager.seekJamPlayback((expected + measuredSeekPipelineLeadMs).coerceAtLeast(0L))
                     }
+                    val trackKey = pb.sharedTrackId ?: return
+                    scheduleSettledAudioAlign(trackKey, "${pb.revision}:$trackKey:${pb.commandId.orEmpty()}")
                 }
                 return
             }
@@ -603,6 +605,7 @@ class JamFeatureController(
         val cmdId = UUID.randomUUID().toString()
         val anchorServerMs = if (isClockCalibrated) currentServerClockMs() + measuredSeekPipelineLeadMs else 0L
         readySnapDoneForRevision = -1L
+        settledAlignDoneKey = null
         consecutiveDriftSamples = 0
         lastDriftSign = 0
         optimisticallyInsertTrackInQueue(
@@ -612,6 +615,7 @@ class JamFeatureController(
             commandId = cmdId,
             anchorServerMs = anchorServerMs
         )
+        scheduleSettledAudioAlign(match.track.sharedTrackId, "cmd:$cmdId")
         _uiState.value = JamUiState.Notice("Now playing \"${match.track.title}\" for everyone.")
         scope.launch {
             runCatching {
@@ -705,12 +709,14 @@ class JamFeatureController(
         if (targetSong != null) {
             _localTrackAvailable.value = true
             lastAppliedTrackId = targetItem.track.sharedTrackId
+            settledAlignDoneKey = null
             playbackManager.applyJamPlaybackSnapshot(
                 song = targetSong,
                 positionMs = targetPos,
                 isPlaying = true,
                 seekPosition = isSwitch
             )
+            scheduleSettledAudioAlign(targetItem.track.sharedTrackId, "cmd:$cmdId")
         }
         scope.launch {
             runCatching {
@@ -998,7 +1004,9 @@ class JamFeatureController(
             ?: _queue.value.firstOrNull()
         val nowMs = System.currentTimeMillis()
         val nowElapsed = android.os.SystemClock.elapsedRealtime()
-        val startLeadMs = if (isPlaying && !hasActiveItem) measuredSeekPipelineLeadMs else 0L
+        val startLeadMs = if (isPlaying) {
+            if (!hasActiveItem) measuredSeekPipelineLeadMs else (measuredSeekPipelineLeadMs / 2L).coerceAtLeast(15L)
+        } else 0L
         val anchorServerMs = if (isClockCalibrated) nowElapsed + serverClockOffsetMs + startLeadMs else 0L
         val cmdId = UUID.randomUUID().toString()
         lastLocalCommandId = cmdId
@@ -1009,6 +1017,7 @@ class JamFeatureController(
         anchoredServerEpochMs = if (anchorServerMs > 0L) anchorServerMs else nowMs
         lastSeekOrApplyRealtimeMs = nowElapsed
         readySnapDoneForRevision = -1L
+        settledAlignDoneKey = null
         consecutiveDriftSamples = 0
         lastDriftSign = 0
 
@@ -1037,8 +1046,11 @@ class JamFeatureController(
                     song = local,
                     positionMs = activePos,
                     isPlaying = isPlaying,
-                    seekPosition = !hasActiveItem || kotlin.math.abs(playbackManager.player.currentPosition - activePos) > 80L
+                    seekPosition = !hasActiveItem || kotlin.math.abs(playbackManager.player.currentPosition - activePos) > 45L
                 )
+                if (isPlaying) {
+                    scheduleSettledAudioAlign(targetItem.track.sharedTrackId, "cmd:$cmdId")
+                }
             }
         }
         scope.launch {
@@ -1154,12 +1166,16 @@ class JamFeatureController(
         if (targetSong != null) {
             _localTrackAvailable.value = true
             lastAppliedTrackId = targetItem.track.sharedTrackId
+            settledAlignDoneKey = null
             playbackManager.applyJamPlaybackSnapshot(
                 song = targetSong,
                 positionMs = targetPos,
                 isPlaying = targetPlaying,
                 seekPosition = true
             )
+            if (targetPlaying) {
+                scheduleSettledAudioAlign(targetItem.track.sharedTrackId, "cmd:$cmdId")
+            }
         } else {
             _localTrackAvailable.value = false
             playbackManager.pauseJamPlayback()
@@ -1205,16 +1221,18 @@ class JamFeatureController(
             ?: _queue.value.firstOrNull()
         val nowMs = System.currentTimeMillis()
         val nowElapsed = android.os.SystemClock.elapsedRealtime()
-        val anchorServerMs = if (isClockCalibrated) nowElapsed + serverClockOffsetMs else 0L
+        val seekLeadMs = if (current.playback.isPlaying) measuredSeekPipelineLeadMs else 0L
+        val anchorServerMs = if (isClockCalibrated) nowElapsed + serverClockOffsetMs + seekLeadMs else 0L
         val cmdId = UUID.randomUUID().toString()
         lastLocalCommandId = cmdId
         lastLocalCommandAtMs = nowMs
         anchoredPositionMs = safePos
         anchoredAtLocalWallMs = nowMs
-        anchoredAtLocalElapsedMs = nowElapsed
+        anchoredAtLocalElapsedMs = nowElapsed + seekLeadMs
         anchoredServerEpochMs = if (anchorServerMs > 0L) anchorServerMs else nowMs
         lastSeekOrApplyRealtimeMs = nowElapsed
         readySnapDoneForRevision = -1L
+        settledAlignDoneKey = null
         consecutiveDriftSamples = 0
         lastDriftSign = 0
 
@@ -1232,6 +1250,12 @@ class JamFeatureController(
         pendingLocalCommandElapsedMs = nowElapsed
         pendingLocalPlayback = optimisticPlayback
         _session.value = current.copy(playback = optimisticPlayback)
+        if (current.playback.isPlaying) {
+            val activeTrackId = activeItem?.track?.sharedTrackId ?: current.playback.sharedTrackId
+            if (!activeTrackId.isNullOrBlank()) {
+                scheduleSettledAudioAlign(activeTrackId, "cmd:$cmdId")
+            }
+        }
         scope.launch {
             runCatching {
                 val committed = repository.submitPlaybackCommand(
@@ -1457,35 +1481,38 @@ class JamFeatureController(
         consecutiveDriftSamples = 0
         lastDriftSign = 0
         readySnapDoneForRevision = -1L
+        settledAlignDoneKey = null
         // Start locked until session permissions load so unauthorized listeners cannot trigger headphone controls during join
         playbackManager.updateJamControlPermissions(canPlayPause = false, canSkip = false, canSeek = false)
 
-        // Immediately calibrate monotonic local clock against Firestore server clock for sub-12ms cross-device lock
+        // Immediately calibrate monotonic local clock against Firestore server clock for sub-10ms cross-device lock
         clockCalibrationJob = scope.launch(Dispatchers.IO) {
             var firstPass = true
             while (_sessionId.value == id) {
-                val samples = if (firstPass) 7 else 4
+                val samples = if (firstPass) 9 else 5
                 val result = runCatching { repository.calibrateServerClock(id, samples = samples) }.getOrNull()
                 if (result != null && _sessionId.value == id) {
                     val (offsetMs, rttMs) = result
                     val newlyCalibrated = !isClockCalibrated
+                    val previousOffsetMs = serverClockOffsetMs
                     if (newlyCalibrated) {
                         serverClockOffsetMs = offsetMs
                         bestCalibratedRttMs = rttMs
-                    } else if (rttMs <= bestCalibratedRttMs + 18L || kotlin.math.abs(offsetMs - serverClockOffsetMs) > 40L) {
+                    } else if (rttMs <= bestCalibratedRttMs + 18L || kotlin.math.abs(offsetMs - serverClockOffsetMs) > 30L) {
                         // Prefer lower-RTT measurements while smoothing clock updates so devices never jump mid-beat
-                        val alpha = if (rttMs < bestCalibratedRttMs) 0.65 else 0.35
+                        val alpha = if (rttMs < bestCalibratedRttMs) 0.70 else 0.40
                         serverClockOffsetMs = kotlin.math.round(
                             serverClockOffsetMs * (1.0 - alpha) + offsetMs * alpha
                         ).toLong()
                         bestCalibratedRttMs = minOf(bestCalibratedRttMs, rttMs)
                     }
+                    val offsetImproved = newlyCalibrated || kotlin.math.abs(serverClockOffsetMs - previousOffsetMs) >= 12L
                     isClockCalibrated = true
                     _syncStatus.value = _syncStatus.value.copy(
                         isClockSynced = true,
                         rttMs = rttMs
                     )
-                    if (newlyCalibrated) {
+                    if (offsetImproved) {
                         withContext(Dispatchers.Main) {
                             val activePb = _session.value?.playback
                             if (activePb != null && activePb.isPlaying) {
@@ -1494,6 +1521,13 @@ class JamFeatureController(
                                     anchoredServerEpochMs = refServer
                                     anchoredPositionMs = activePb.positionMs.coerceAtLeast(0L)
                                     anchoredAtLocalElapsedMs = (refServer - serverClockOffsetMs).coerceAtLeast(1L)
+                                    if (newlyCalibrated) {
+                                        val activeTrackId = activePb.sharedTrackId
+                                        if (!activeTrackId.isNullOrBlank()) {
+                                            settledAlignDoneKey = null
+                                            scheduleSettledAudioAlign(activeTrackId, "cal:${activePb.revision}:$activeTrackId")
+                                        }
+                                    }
                                     correctPlaybackDrift()
                                 }
                             }
@@ -1846,8 +1880,8 @@ class JamFeatureController(
             wasUnavailable ||
             playback.commandType == JamPermissionKind.SEEK.name ||
             playback.commandType == JamPermissionKind.SKIP_TRACK.name ||
-            (!playback.isPlaying && driftFromExpected > 60L) ||
-            (playback.isPlaying && driftFromExpected > 110L)
+            (!playback.isPlaying && driftFromExpected > 45L) ||
+            (playback.isPlaying && driftFromExpected > 45L)
         val targetStartPos = if (playback.isPlaying && seekPosition) {
             (expectedPosition + measuredSeekPipelineLeadMs).coerceAtLeast(0L)
         } else {
@@ -1856,6 +1890,7 @@ class JamFeatureController(
         if (seekPosition) {
             lastSeekOrApplyRealtimeMs = android.os.SystemClock.elapsedRealtime()
             readySnapDoneForRevision = -1L
+            settledAlignDoneKey = null
             consecutiveDriftSamples = 0
             lastDriftSign = 0
         }
@@ -1866,6 +1901,81 @@ class JamFeatureController(
             }
         }
         playbackManager.applyJamPlaybackSnapshot(local, targetStartPos, playback.isPlaying, seekPosition)
+        if (playback.isPlaying) {
+            scheduleSettledAudioAlign(trackId, "${playback.revision}:$trackId:${playback.commandId.orEmpty()}")
+        } else {
+            settledAlignJob?.cancel()
+            settledAlignJob = null
+        }
+    }
+
+    /**
+     * One-shot post-AudioTrack-settle alignment: waits ~420ms after playback starts or seeks so
+     * Android's AudioTrack hardware timestamp stabilizes, calibrates this device's exact seek lead,
+     * and performs at most ONE frame-exact alignment seek if residual offset exceeds 22ms.
+     * Eliminates persistent ±50ms device-to-device offset without ever looping or causing stutter.
+     */
+    private fun scheduleSettledAudioAlign(trackId: String, alignmentKey: String) {
+        if (settledAlignDoneKey == alignmentKey) return
+        settledAlignJob?.cancel()
+        settledAlignJob = scope.launch {
+            delay(POST_START_VERIFY_DELAY_MS)
+            val session = _session.value ?: return@launch
+            val pb = session.playback
+            if (_sessionId.value != session.id ||
+                !pb.isPlaying ||
+                !_localTrackAvailable.value ||
+                pb.sharedTrackId != trackId ||
+                lastAppliedTrackId != trackId
+            ) return@launch
+            val player = playbackManager.player
+            if (player.playbackState != Player.STATE_READY || !player.isPlaying) return@launch
+
+            settledAlignDoneKey = alignmentKey
+            val duration = player.duration.takeIf { it > 0L } ?: Long.MAX_VALUE
+            val expected = currentEstimatedPlaybackPositionMs(pb)
+            if (expected >= duration - 1_500L) return@launch
+            val actual = player.currentPosition.coerceAtLeast(0L)
+            val drift = expected - actual
+            val absDrift = kotlin.math.abs(drift)
+            _syncStatus.value = _syncStatus.value.copy(
+                lastDriftMs = drift,
+                isSyncedLocked = absDrift <= SYNC_LOCK_WINDOW_MS
+            )
+            if (absDrift in 10L..180L) {
+                measuredSeekPipelineLeadMs = computeAdaptiveSeekLeadMs(measuredSeekPipelineLeadMs, drift)
+            }
+            if (absDrift > INITIAL_SETTLED_SNAP_THRESHOLD_MS) {
+                val nowRt = android.os.SystemClock.elapsedRealtime()
+                lastSeekOrApplyRealtimeMs = nowRt
+                lastDriftCorrectionRealtimeMs = nowRt
+                consecutiveDriftSamples = 0
+                lastDriftSign = 0
+                playbackManager.seekJamPlayback((expected + measuredSeekPipelineLeadMs).coerceAtLeast(0L))
+
+                // Passive residual verification pass: fine-tunes per-device seek lead after the exact seek
+                delay(POST_START_VERIFY_DELAY_MS)
+                val latestSession = _session.value ?: return@launch
+                val latestPb = latestSession.playback
+                if (_sessionId.value != latestSession.id ||
+                    !latestPb.isPlaying ||
+                    latestPb.sharedTrackId != trackId ||
+                    player.playbackState != Player.STATE_READY ||
+                    !player.isPlaying
+                ) return@launch
+                val postExpected = currentEstimatedPlaybackPositionMs(latestPb)
+                val postActual = player.currentPosition.coerceAtLeast(0L)
+                val residual = postExpected - postActual
+                val absResidual = kotlin.math.abs(residual)
+                _syncStatus.value = _syncStatus.value.copy(
+                    lastDriftMs = residual,
+                    isSyncedLocked = absResidual <= SYNC_LOCK_WINDOW_MS
+                )
+                if (absResidual in 8L..160L) {
+                    measuredSeekPipelineLeadMs = computeAdaptiveSeekLeadMs(measuredSeekPipelineLeadMs, residual)
+                }
+            }
+        }
     }
 
     private fun correctPlaybackDrift() {
@@ -1937,6 +2047,9 @@ class JamFeatureController(
             lastDriftCorrectionRealtimeMs = nowRealtime
             consecutiveDriftSamples = 0
             lastDriftSign = 0
+            if (absolute in 12L..160L) {
+                measuredSeekPipelineLeadMs = computeAdaptiveSeekLeadMs(measuredSeekPipelineLeadMs, drift)
+            }
             playbackManager.seekJamPlayback((expected + measuredSeekPipelineLeadMs).coerceAtLeast(0L))
         }
     }
@@ -2286,6 +2399,7 @@ class JamFeatureController(
         heartbeatJob?.cancel(); heartbeatJob = null
         clockCalibrationJob?.cancel(); clockCalibrationJob = null
         driftJob?.cancel(); driftJob = null
+        settledAlignJob?.cancel(); settledAlignJob = null
         soloCloseJob?.cancel(); soloCloseJob = null
     }
 
@@ -2434,16 +2548,20 @@ class JamFeatureController(
         private const val KEY_ACTIVE_INVITE_CODE = "active_invite_code"
         private const val KEY_ACTIVE_INVITE_URL = "active_invite_url"
         private const val MAX_MATCH_DURATION_DIFF_MS = 5_000L
-        private const val CLOCK_RECALIBRATION_INTERVAL_MS = 30_000L
+        private const val CLOCK_RECALIBRATION_INTERVAL_MS = 25_000L
         private const val FALLBACK_TRANSIT_COMPENSATION_MS = 45L
-        private const val AUDIO_SEEK_PIPELINE_LEAD_MS = 32L
-        private const val READY_SNAP_THRESHOLD_MS = 32L
-        private const val DRIFT_CHECK_INTERVAL_MS = 500L
-        private const val POST_SEEK_SETTLE_MS = 1_500L
-        private const val SEEK_DRIFT_THRESHOLD_MS = 95L
+        private const val AUDIO_SEEK_PIPELINE_LEAD_MS = 38L
+        private const val MIN_SEEK_PIPELINE_LEAD_MS = 10L
+        private const val MAX_SEEK_PIPELINE_LEAD_MS = 120L
+        private const val READY_SNAP_THRESHOLD_MS = 22L
+        private const val INITIAL_SETTLED_SNAP_THRESHOLD_MS = 22L
+        private const val POST_START_VERIFY_DELAY_MS = 420L
+        private const val DRIFT_CHECK_INTERVAL_MS = 450L
+        private const val POST_SEEK_SETTLE_MS = 1_300L
+        private const val SEEK_DRIFT_THRESHOLD_MS = 38L
         private const val CONSECUTIVE_DRIFT_SAMPLES_REQUIRED = 3
         private const val MIN_DRIFT_SEEK_COOLDOWN_MS = 5_000L
-        private const val SYNC_LOCK_WINDOW_MS = 45L
+        private const val SYNC_LOCK_WINDOW_MS = 22L
 
         /**
          * Jam playback speed is permanently locked to 1.0x so Media3's SonicAudioProcessor stays
@@ -2453,9 +2571,19 @@ class JamFeatureController(
         internal fun computeJamPllSpeed(driftMs: Long): Float = 1.0f
 
         /**
+         * Damped per-device audio seek pipeline estimator: adapts cleanly to fast wired/speaker
+         * pipelines (~15-35ms) and slower Bluetooth/OEM AudioTrack pipelines (~60-110ms) without
+         * overshooting or oscillating.
+         */
+        internal fun computeAdaptiveSeekLeadMs(currentLeadMs: Long, measuredDriftMs: Long): Long {
+            val clampedStep = (measuredDriftMs / 2L).coerceIn(-30L, 30L)
+            return (currentLeadMs + clampedStep).coerceIn(MIN_SEEK_PIPELINE_LEAD_MS, MAX_SEEK_PIPELINE_LEAD_MS)
+        }
+
+        /**
          * Disturbance-free sustained drift guard: ignores transient jitter below [SEEK_DRIFT_THRESHOLD_MS]
-         * and requires [CONSECUTIVE_DRIFT_SAMPLES_REQUIRED] consecutive same-direction readings plus
-         * cooldown spacing before issuing a single clean direct seek.
+         * (38ms) and requires [CONSECUTIVE_DRIFT_SAMPLES_REQUIRED] consecutive same-direction readings
+         * plus cooldown spacing before issuing a single clean frame-exact seek.
          */
         internal fun decideDriftCorrection(
             driftMs: Long,

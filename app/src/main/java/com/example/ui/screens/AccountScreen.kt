@@ -473,6 +473,8 @@ fun AccountScreen(
         if (showEditNameDialog) {
             AlertDialog(
                 onDismissRequest = { showEditNameDialog = false },
+                properties = androidx.compose.ui.window.DialogProperties(usePlatformDefaultWidth = false),
+                modifier = rememberAdaptiveAlertDialogModifier(AdaptiveDialogSize.COMPACT),
                 containerColor = BentoCardSurface,
                 shape = RoundedCornerShape(24.dp),
                 title = {
@@ -525,6 +527,8 @@ fun AccountScreen(
         if (showSignInConfirmDialog) {
             AlertDialog(
                 onDismissRequest = { showSignInConfirmDialog = false },
+                properties = androidx.compose.ui.window.DialogProperties(usePlatformDefaultWidth = false),
+                modifier = rememberAdaptiveAlertDialogModifier(AdaptiveDialogSize.COMPACT),
                 containerColor = BentoCardSurface,
                 shape = RoundedCornerShape(24.dp),
                 title = {
@@ -566,6 +570,8 @@ fun AccountScreen(
         if (showSignOutConfirmDialog) {
             AlertDialog(
                 onDismissRequest = { showSignOutConfirmDialog = false },
+                properties = androidx.compose.ui.window.DialogProperties(usePlatformDefaultWidth = false),
+                modifier = rememberAdaptiveAlertDialogModifier(AdaptiveDialogSize.COMPACT),
                 containerColor = BentoCardSurface,
                 shape = RoundedCornerShape(24.dp),
                 title = {

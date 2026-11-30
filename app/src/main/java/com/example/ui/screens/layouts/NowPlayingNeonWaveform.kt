@@ -140,13 +140,21 @@ fun NowPlayingNeonWaveform(
     }
 
     val targetTopBg = remember(activePair.first, useRichDark) {
-        if (useRichDark) activePair.first.ensureNeonDarkStage() else activePair.first.ensureNeonPastelStage()
+        if (useRichDark) {
+            activePair.first.ensureNeonDarkStage(isBottom = false)
+        } else {
+            activePair.first.ensureNeonPastelStage(isBottom = false)
+        }
     }
     val targetBottomBg = remember(activePair.second, useRichDark) {
-        if (useRichDark) activePair.second.ensureNeonDarkStage() else activePair.second.ensureNeonPastelStage()
+        if (useRichDark) {
+            activePair.second.ensureNeonDarkStage(isBottom = true)
+        } else {
+            activePair.second.ensureNeonPastelStage(isBottom = true)
+        }
     }
     val targetMidBg = remember(targetTopBg, targetBottomBg) {
-        androidx.compose.ui.graphics.lerp(targetTopBg, targetBottomBg, 0.48f)
+        androidx.compose.ui.graphics.lerp(targetTopBg, targetBottomBg, 0.50f)
     }
 
     val topBgColor by animateColorAsState(
@@ -192,9 +200,11 @@ fun NowPlayingNeonWaveform(
             .fillMaxSize()
             .background(
                 Brush.verticalGradient(
-                    0.0f to topBgColor,
-                    0.50f to midBgColor,
-                    1.0f to bottomBgColor
+                    0.00f to topBgColor,
+                    0.26f to androidx.compose.ui.graphics.lerp(topBgColor, midBgColor, 0.28f),
+                    0.54f to midBgColor,
+                    0.80f to androidx.compose.ui.graphics.lerp(midBgColor, bottomBgColor, 0.72f),
+                    1.00f to bottomBgColor
                 )
             ),
         contentAlignment = Alignment.Center
@@ -647,36 +657,42 @@ fun NowPlayingNeonWaveform(
  * each dominant color's authentic hue (e.g. blue top + warm brown bottom stay distinctly
  * blue and warm brown) and preserving neutral charcoal/slate for black & white artworks.
  */
-internal fun Color.ensureNeonPastelStage(): Color {
+internal fun Color.ensureNeonPastelStage(isBottom: Boolean = false): Color {
     val hsv = FloatArray(3)
     android.graphics.Color.colorToHSV(this.toArgb(), hsv)
     if (hsv[1] < 0.05f) {
         hsv[1] = 0f
-        hsv[2] = hsv[2].coerceIn(0.18f, 0.36f)
+        hsv[2] = if (isBottom) hsv[2].coerceIn(0.14f, 0.28f) else hsv[2].coerceIn(0.24f, 0.38f)
         return Color(android.graphics.Color.HSVToColor(hsv))
     }
-    hsv[1] = hsv[1].coerceIn(0.32f, 0.84f)
+    hsv[1] = hsv[1].coerceIn(0.36f, 0.88f)
     val maxValue = when {
-        hsv[0] in 45f..168f -> 0.44f
-        else -> 0.58f
+        hsv[0] in 45f..70f -> if (isBottom) 0.46f else 0.52f
+        hsv[0] in 70f..140f -> if (isBottom) 0.40f else 0.46f
+        hsv[0] in 140f..175f -> if (isBottom) 0.44f else 0.50f
+        else -> if (isBottom) 0.52f else 0.62f
     }
-    hsv[2] = hsv[2].coerceIn(0.28f, maxValue)
+    val minValue = if (isBottom) 0.20f else 0.30f
+    hsv[2] = hsv[2].coerceIn(minValue, maxValue)
     return Color(android.graphics.Color.HSVToColor(hsv))
 }
 
-internal fun Color.ensureNeonDarkStage(): Color {
+internal fun Color.ensureNeonDarkStage(isBottom: Boolean = false): Color {
     val hsv = FloatArray(3)
     android.graphics.Color.colorToHSV(this.toArgb(), hsv)
     if (hsv[1] < 0.05f) {
         hsv[1] = 0f
-        hsv[2] = hsv[2].coerceIn(0.10f, 0.24f)
+        hsv[2] = if (isBottom) hsv[2].coerceIn(0.08f, 0.18f) else hsv[2].coerceIn(0.14f, 0.26f)
         return Color(android.graphics.Color.HSVToColor(hsv))
     }
-    hsv[1] = hsv[1].coerceIn(0.36f, 0.86f)
+    hsv[1] = hsv[1].coerceIn(0.40f, 0.88f)
     val maxValue = when {
-        hsv[0] in 45f..168f -> 0.30f
-        else -> 0.40f
+        hsv[0] in 45f..70f -> if (isBottom) 0.30f else 0.36f
+        hsv[0] in 70f..140f -> if (isBottom) 0.26f else 0.32f
+        hsv[0] in 140f..175f -> if (isBottom) 0.30f else 0.36f
+        else -> if (isBottom) 0.36f else 0.44f
     }
-    hsv[2] = hsv[2].coerceIn(0.16f, maxValue)
+    val minValue = if (isBottom) 0.13f else 0.20f
+    hsv[2] = hsv[2].coerceIn(minValue, maxValue)
     return Color(android.graphics.Color.HSVToColor(hsv))
 }

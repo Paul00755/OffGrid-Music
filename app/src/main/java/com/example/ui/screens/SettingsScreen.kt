@@ -48,6 +48,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.Dialog
+import androidx.compose.ui.window.DialogProperties
 import kotlin.math.roundToInt
 import com.example.BuildConfig
 import com.example.data.model.FolderInfo
@@ -181,6 +182,8 @@ fun HomeScreenSectionsManagerCard(
 
         AlertDialog(
             onDismissRequest = { showSavePresetDialog = false },
+            properties = DialogProperties(usePlatformDefaultWidth = false),
+            modifier = rememberAdaptiveAlertDialogModifier(AdaptiveDialogSize.COMPACT),
             title = {
                 Text(
                     text = "Save Custom Feed Configuration",
@@ -263,6 +266,8 @@ fun HomeScreenSectionsManagerCard(
     presetToDelete?.let { target ->
         AlertDialog(
             onDismissRequest = { presetToDelete = null },
+            properties = DialogProperties(usePlatformDefaultWidth = false),
+            modifier = rememberAdaptiveAlertDialogModifier(AdaptiveDialogSize.COMPACT),
             title = {
                 Text(
                     text = "Delete \"${target.name}\"?",
@@ -1117,9 +1122,12 @@ fun SettingsScreen(
     if (showCustomTrackDialog) {
         var trackInput by remember { mutableStateOf("5") }
         var trackError by remember { mutableStateOf<String?>(null) }
-        Dialog(onDismissRequest = { showCustomTrackDialog = false }) {
+        AdaptiveDialogWindow(
+            onDismissRequest = { showCustomTrackDialog = false },
+            size = AdaptiveDialogSize.COMPACT
+        ) { dlgMetrics, _, _ ->
             Surface(
-                shape = RoundedCornerShape(26.dp),
+                shape = RoundedCornerShape(dlgMetrics.dialogCornerRadius),
                 color = BentoCardSurface,
                 border = BorderStroke(
                     1.dp,
@@ -1130,13 +1138,13 @@ fun SettingsScreen(
                         )
                     )
                 ),
-                modifier = Modifier.padding(16.dp).fillMaxWidth()
+                modifier = Modifier.fillMaxWidth()
             ) {
                 Column(
                     modifier = Modifier
-                        .padding(24.dp)
+                        .padding(dlgMetrics.dialogContentPadding)
                         .verticalScroll(rememberScrollState()),
-                    verticalArrangement = Arrangement.spacedBy(16.dp),
+                    verticalArrangement = Arrangement.spacedBy(if (dlgMetrics.isShortScreen) 12.dp else 16.dp),
                     horizontalAlignment = Alignment.CenterHorizontally
                 ) {
                     Box(
@@ -1260,9 +1268,12 @@ fun SettingsScreen(
     if (showCustomMinutesDialog) {
         var minInput by remember { mutableStateOf("30") }
         var minError by remember { mutableStateOf<String?>(null) }
-        Dialog(onDismissRequest = { showCustomMinutesDialog = false }) {
+        AdaptiveDialogWindow(
+            onDismissRequest = { showCustomMinutesDialog = false },
+            size = AdaptiveDialogSize.COMPACT
+        ) { dlgMetrics, _, _ ->
             Surface(
-                shape = RoundedCornerShape(26.dp),
+                shape = RoundedCornerShape(dlgMetrics.dialogCornerRadius),
                 color = BentoCardSurface,
                 border = BorderStroke(
                     1.dp,
@@ -1273,13 +1284,13 @@ fun SettingsScreen(
                         )
                     )
                 ),
-                modifier = Modifier.padding(16.dp).fillMaxWidth()
+                modifier = Modifier.fillMaxWidth()
             ) {
                 Column(
                     modifier = Modifier
-                        .padding(24.dp)
+                        .padding(dlgMetrics.dialogContentPadding)
                         .verticalScroll(rememberScrollState()),
-                    verticalArrangement = Arrangement.spacedBy(16.dp),
+                    verticalArrangement = Arrangement.spacedBy(if (dlgMetrics.isShortScreen) 12.dp else 16.dp),
                     horizontalAlignment = Alignment.CenterHorizontally
                 ) {
                     Box(
@@ -1445,6 +1456,8 @@ fun SettingsScreen(
                 showHeadphonePermissionDialog = false
                 onSetAutoPlayOnHeadphoneConnection(false)
             },
+            properties = DialogProperties(usePlatformDefaultWidth = false),
+            modifier = rememberAdaptiveAlertDialogModifier(AdaptiveDialogSize.COMPACT),
             title = {
                 Text(
                     text = "Nearby Devices Permission",
@@ -1528,8 +1541,10 @@ fun SettingsScreen(
         )
         AlertDialog(
             onDismissRequest = { showQueuePositionDialog = false },
+            properties = DialogProperties(usePlatformDefaultWidth = false),
+            modifier = rememberAdaptiveAlertDialogModifier(AdaptiveDialogSize.COMPACT),
             containerColor = BentoCardSurface,
-            shape = RoundedCornerShape(24.dp),
+            shape = RoundedCornerShape(LocalAdaptiveMetrics.current.dialogCornerRadius),
             title = {
                 Row(
                     verticalAlignment = Alignment.CenterVertically,
@@ -1618,8 +1633,10 @@ fun SettingsScreen(
         )
         AlertDialog(
             onDismissRequest = { showPlaylistPositionDialog = false },
+            properties = DialogProperties(usePlatformDefaultWidth = false),
+            modifier = rememberAdaptiveAlertDialogModifier(AdaptiveDialogSize.COMPACT),
             containerColor = BentoCardSurface,
-            shape = RoundedCornerShape(24.dp),
+            shape = RoundedCornerShape(LocalAdaptiveMetrics.current.dialogCornerRadius),
             title = {
                 Row(
                     verticalAlignment = Alignment.CenterVertically,
@@ -5334,6 +5351,8 @@ fun SettingsScreen(
                             val excCount = folders.count { it.isExcluded }
                             AlertDialog(
                                 onDismissRequest = { showFullDeviceScanConfirmDialog = false },
+                                properties = DialogProperties(usePlatformDefaultWidth = false),
+                                modifier = rememberAdaptiveAlertDialogModifier(AdaptiveDialogSize.COMPACT),
                                 title = {
                                     Text(
                                         text = "Confirm Full-Device Scan",
@@ -5482,6 +5501,8 @@ fun SettingsScreen(
                         if (showStoreIndexedLocallyConfirmDialog) {
                             AlertDialog(
                                 onDismissRequest = { showStoreIndexedLocallyConfirmDialog = false },
+                                properties = DialogProperties(usePlatformDefaultWidth = false),
+                                modifier = rememberAdaptiveAlertDialogModifier(AdaptiveDialogSize.COMPACT),
                                 title = {
                                     Text(
                                         text = "Update & Store Indexed Songs Locally",
@@ -6047,6 +6068,8 @@ fun SettingsScreen(
                                 if (showResetSettingsConfirmDialog) {
                                     AlertDialog(
                                         onDismissRequest = { showResetSettingsConfirmDialog = false },
+                                        properties = DialogProperties(usePlatformDefaultWidth = false),
+                                        modifier = rememberAdaptiveAlertDialogModifier(AdaptiveDialogSize.STANDARD),
                                         icon = {
                                             Box(
                                                 modifier = Modifier

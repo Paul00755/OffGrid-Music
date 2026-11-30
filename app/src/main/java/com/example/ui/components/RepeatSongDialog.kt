@@ -54,26 +54,28 @@ fun RepeatSongDialog(
     val parsedCount = inputText.toIntOrNull()
     val quickCounts = (1..MAX_SONG_REPEAT_COUNT).toList()
 
-    Dialog(
+    AdaptiveDialogWindow(
         onDismissRequest = onDismiss,
-        properties = DialogProperties(usePlatformDefaultWidth = false)
-    ) {
+        size = AdaptiveDialogSize.COMPACT
+    ) { metrics, _, _ ->
         Surface(
-            shape = RoundedCornerShape(28.dp),
+            shape = RoundedCornerShape(metrics.dialogCornerRadius),
             color = BentoCardSurface,
             border = BorderStroke(1.dp, BentoBorder.copy(alpha = 0.55f)),
             shadowElevation = 12.dp,
             modifier = Modifier
-                .padding(horizontal = 20.dp, vertical = 24.dp)
-                .widthIn(max = 440.dp)
                 .fillMaxWidth()
+                .testTag("repeat_song_dialog")
         ) {
             Column(
                 modifier = Modifier
                     .fillMaxWidth()
                     .verticalScroll(rememberScrollState())
-                    .padding(horizontal = 22.dp, vertical = 20.dp),
-                verticalArrangement = Arrangement.spacedBy(16.dp)
+                    .padding(
+                        horizontal = metrics.dialogContentPadding,
+                        vertical = if (metrics.isShortScreen) 14.dp else 20.dp
+                    ),
+                verticalArrangement = Arrangement.spacedBy(if (metrics.isShortScreen) 10.dp else 14.dp)
             ) {
                 // Header
                 Row(

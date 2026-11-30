@@ -46,22 +46,19 @@ fun GeminiApiKeyGuideDialog(
     val isDarkSurface = BentoCardSurface.luminance() < 0.5f
     val cardBg = if (isDarkSurface) BentoBackground.copy(alpha = 0.62f) else BentoCardPurple.copy(alpha = 0.38f)
 
-    Dialog(
+    AdaptiveDialogWindow(
         onDismissRequest = onDismiss,
-        properties = DialogProperties(
-            dismissOnBackPress = true,
-            dismissOnClickOutside = true,
-            usePlatformDefaultWidth = false
-        )
-    ) {
+        size = AdaptiveDialogSize.STANDARD,
+        dismissOnBackPress = true,
+        dismissOnClickOutside = true
+    ) { metrics, _, maxDialogHeight ->
+        val stepsMaxHeight = (maxDialogHeight * 0.56f).coerceIn(140.dp, 460.dp)
         Surface(
             modifier = Modifier
-                .fillMaxWidth(0.92f)
-                .widthIn(max = 460.dp)
+                .fillMaxWidth()
                 .wrapContentHeight()
-                .padding(vertical = 20.dp)
                 .testTag("gemini_api_key_guide_dialog"),
-            shape = RoundedCornerShape(26.dp),
+            shape = RoundedCornerShape(metrics.dialogCornerRadius),
             color = BentoCardSurface,
             border = BorderStroke(1.dp, BentoBorder.copy(alpha = 0.5f)),
             tonalElevation = 8.dp
@@ -69,8 +66,8 @@ fun GeminiApiKeyGuideDialog(
             Column(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .padding(horizontal = 18.dp, vertical = 18.dp),
-                verticalArrangement = Arrangement.spacedBy(14.dp)
+                    .padding(horizontal = metrics.dialogContentPadding, vertical = if (metrics.isShortScreen) 14.dp else 18.dp),
+                verticalArrangement = Arrangement.spacedBy(if (metrics.isShortScreen) 10.dp else 14.dp)
             ) {
                 // Header
                 Row(
@@ -115,7 +112,7 @@ fun GeminiApiKeyGuideDialog(
                     modifier = Modifier
                         .fillMaxWidth()
                         .weight(1f, fill = false)
-                        .heightIn(max = 410.dp)
+                        .heightIn(max = stepsMaxHeight)
                 ) {
                     Column(
                         modifier = Modifier

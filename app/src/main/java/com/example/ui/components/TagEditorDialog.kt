@@ -80,21 +80,22 @@ fun TagEditorDialog(
         }
     }
 
-    Dialog(
+    AdaptiveDialogWindow(
         onDismissRequest = onDismiss,
-        properties = DialogProperties(usePlatformDefaultWidth = false)
-    ) {
+        size = AdaptiveDialogSize.WIDE
+    ) { metrics, _, maxDialogHeight ->
         Surface(
             modifier = Modifier
-                .fillMaxWidth(0.92f)
-                .fillMaxHeight(0.85f)
-                .clip(RoundedCornerShape(24.dp)),
+                .fillMaxWidth()
+                .heightIn(max = maxDialogHeight)
+                .fillMaxHeight(if (metrics.isShortScreen || metrics.isLandscape) 0.96f else 0.92f)
+                .clip(RoundedCornerShape(metrics.dialogCornerRadius)),
             color = BentoCardSurface
         ) {
             Column(
                 modifier = Modifier
                     .fillMaxSize()
-                    .padding(20.dp)
+                    .padding(metrics.dialogContentPadding)
             ) {
                 // Header
                 Row(
@@ -454,6 +455,8 @@ fun TagEditorDialog(
         if (showConfirmSave) {
             AlertDialog(
                 onDismissRequest = { showConfirmSave = false },
+                properties = DialogProperties(usePlatformDefaultWidth = false),
+                modifier = rememberAdaptiveAlertDialogModifier(AdaptiveDialogSize.COMPACT),
                 title = {
                     Text(
                         text = "Confirm Tag Updates",
@@ -500,21 +503,22 @@ fun TagEditorDialog(
         if (showArtworkSearchDialog) {
             var tempSelectedUri by remember { mutableStateOf<String?>(artworkUri) }
 
-            Dialog(
+            AdaptiveDialogWindow(
                 onDismissRequest = { showArtworkSearchDialog = false },
-                properties = DialogProperties(usePlatformDefaultWidth = false)
-            ) {
+                size = AdaptiveDialogSize.WIDE
+            ) { searchMetrics, _, searchMaxH ->
                 Surface(
                     modifier = Modifier
-                        .fillMaxWidth(0.95f)
-                        .fillMaxHeight(0.85f)
-                        .clip(RoundedCornerShape(24.dp)),
+                        .fillMaxWidth()
+                        .heightIn(max = searchMaxH)
+                        .fillMaxHeight(if (searchMetrics.isShortScreen || searchMetrics.isLandscape) 0.96f else 0.92f)
+                        .clip(RoundedCornerShape(searchMetrics.dialogCornerRadius)),
                     color = BentoCardSurface
                 ) {
                     Column(
                         modifier = Modifier
                             .fillMaxSize()
-                            .padding(16.dp)
+                            .padding(searchMetrics.dialogContentPadding)
                     ) {
                         // Dialog Header
                         Row(

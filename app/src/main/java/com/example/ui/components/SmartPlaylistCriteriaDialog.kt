@@ -253,9 +253,13 @@ fun SmartPlaylistCriteriaDialog(
         durationFilter != "ANY" ||
         trackLimit > 0
 
+    val metrics = LocalAdaptiveMetrics.current
+    val sheetHorizontalPadding = metrics.dialogContentPadding
+
     ModalBottomSheet(
         onDismissRequest = onDismiss,
         sheetState = sheetState,
+        sheetMaxWidth = metrics.sheetContentMaxWidth,
         containerColor = BentoBackground,
         contentColor = BentoTextPrimary,
         dragHandle = {
@@ -265,27 +269,29 @@ fun SmartPlaylistCriteriaDialog(
         Column(
             modifier = Modifier
                 .fillMaxWidth()
-                .widthIn(max = 600.dp)
+                .widthIn(max = metrics.sheetContentMaxWidth)
+                .heightIn(max = metrics.dialogMaxHeight)
                 .navigationBarsPadding()
                 .imePadding()
+                .testTag("smart_playlist_criteria_dialog")
         ) {
             // Sheet Header
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .padding(horizontal = 20.dp, vertical = 4.dp),
+                    .padding(horizontal = sheetHorizontalPadding, vertical = if (metrics.isShortScreen) 2.dp else 4.dp),
                 horizontalArrangement = Arrangement.SpaceBetween,
                 verticalAlignment = Alignment.CenterVertically
             ) {
                 Row(
                     verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(12.dp),
+                    horizontalArrangement = Arrangement.spacedBy(if (metrics.isCompactNarrow) 10.dp else 12.dp),
                     modifier = Modifier.weight(1f)
                 ) {
                     Box(
                         modifier = Modifier
-                            .size(42.dp)
-                            .clip(RoundedCornerShape(14.dp))
+                            .size(if (metrics.isCompactNarrow) 36.dp else 42.dp)
+                            .clip(RoundedCornerShape(if (metrics.isCompactNarrow) 12.dp else 14.dp))
                             .background(
                                 Brush.linearGradient(
                                     listOf(
@@ -300,13 +306,13 @@ fun SmartPlaylistCriteriaDialog(
                             imageVector = Icons.Default.AutoAwesome,
                             contentDescription = null,
                             tint = BentoPrimary,
-                            modifier = Modifier.size(22.dp)
+                            modifier = Modifier.size(if (metrics.isCompactNarrow) 18.dp else 22.dp)
                         )
                     }
                     Column {
                         Text(
                             text = if (isEditMode) "Edit Smart Playlist" else "Smart Playlist Studio",
-                            fontSize = 19.sp,
+                            fontSize = if (metrics.isCompactNarrow) 17.sp else 19.sp,
                             fontWeight = FontWeight.ExtraBold,
                             color = BentoTextPrimary
                         )

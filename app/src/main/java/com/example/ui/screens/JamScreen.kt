@@ -29,6 +29,9 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
+import com.example.ui.theme.AdaptiveDialogSize
+import com.example.ui.theme.LocalAdaptiveMetrics
+import com.example.ui.theme.rememberAdaptiveAlertDialogModifier
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.rememberScrollState
@@ -220,6 +223,8 @@ fun JamScreen(
                 context.getSharedPreferences("offgrid_jam_notifications", android.content.Context.MODE_PRIVATE)
                     .edit().putBoolean("rationale_seen", true).apply()
             },
+            properties = androidx.compose.ui.window.DialogProperties(usePlatformDefaultWidth = false),
+            modifier = rememberAdaptiveAlertDialogModifier(AdaptiveDialogSize.COMPACT),
             title = { Text("Stay connected to your Jam") },
             text = { Text("Receive song recommendation updates when OffGrid Music is in the background. Voting windows last 30 seconds. Notifications are optional; Jam playback still works if you decline.") },
             confirmButton = {
@@ -279,6 +284,8 @@ fun JamScreen(
         val removalClosesJam = participants.size <= 2
         AlertDialog(
             onDismissRequest = { participantUidToRemove = null },
+            properties = androidx.compose.ui.window.DialogProperties(usePlatformDefaultWidth = false),
+            modifier = rememberAdaptiveAlertDialogModifier(AdaptiveDialogSize.COMPACT),
             title = { Text(if (removalClosesJam) "Remove listener and close Jam?" else "Remove listener?") },
             text = {
                 Text(
@@ -852,12 +859,17 @@ private fun JamHowItWorksDialog(
     onDismiss: () -> Unit
 ) {
     val step = JAM_HOW_IT_WORKS_STEPS[currentStep]
+    val metrics = LocalAdaptiveMetrics.current
     AlertDialog(
         onDismissRequest = onDismiss,
+        properties = androidx.compose.ui.window.DialogProperties(usePlatformDefaultWidth = false),
+        modifier = rememberAdaptiveAlertDialogModifier(AdaptiveDialogSize.STANDARD),
         title = { Text("How OffGrid Jam works") },
         text = {
             Column(
-                modifier = Modifier.heightIn(max = 420.dp).verticalScroll(rememberScrollState()),
+                modifier = Modifier
+                    .heightIn(max = (metrics.dialogMaxHeight * 0.62f).coerceIn(180.dp, 460.dp))
+                    .verticalScroll(rememberScrollState()),
                 verticalArrangement = Arrangement.spacedBy(10.dp)
             ) {
                 JamCard {
@@ -917,8 +929,11 @@ private fun RoomLeaveDialog(
         participants.filter { it.uid != currentUid }.sortedBy { it.joinedAtMs }
     }
     val nextHost = candidates.firstOrNull()
+    val metrics = LocalAdaptiveMetrics.current
     AlertDialog(
         onDismissRequest = onDismiss,
+        properties = androidx.compose.ui.window.DialogProperties(usePlatformDefaultWidth = false),
+        modifier = rememberAdaptiveAlertDialogModifier(AdaptiveDialogSize.COMPACT),
         title = {
             Text(when {
                 !isHost -> "Leave this Jam?"
@@ -928,7 +943,9 @@ private fun RoomLeaveDialog(
         },
         text = {
             Column(
-                modifier = Modifier.heightIn(max = 360.dp).verticalScroll(rememberScrollState()),
+                modifier = Modifier
+                    .heightIn(max = (metrics.dialogMaxHeight * 0.52f).coerceIn(140.dp, 360.dp))
+                    .verticalScroll(rememberScrollState()),
                 verticalArrangement = Arrangement.spacedBy(8.dp)
             ) {
                 if (isHost) {
@@ -1181,6 +1198,8 @@ private fun ActivePage(
     selectedFeatureRequest?.takeIf { it.isPending(requestClockMs) }?.let { request ->
         AlertDialog(
             onDismissRequest = { selectedFeatureRequest = null; blockFeatureRequester = false },
+            properties = androidx.compose.ui.window.DialogProperties(usePlatformDefaultWidth = false),
+            modifier = rememberAdaptiveAlertDialogModifier(AdaptiveDialogSize.COMPACT),
             title = { Text("Respond to Request") },
             text = {
                 Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {

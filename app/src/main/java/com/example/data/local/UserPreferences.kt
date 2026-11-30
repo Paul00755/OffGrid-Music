@@ -646,6 +646,7 @@ class UserPreferencesRepository(private val context: Context) {
                 prefs[PreferenceKeys.NOTIFICATION_ENABLED] = cloud.notificationEnabled
                 prefs[PreferenceKeys.AUTOPLAY_ON_APP_STARTUP] = cloud.autoplayOnAppStartup
                 prefs[PreferenceKeys.FETCH_ONLINE_ARTWORK_HIGH_RES] = cloud.fetchOnlineArtworkHighRes
+                cachedFetchOnlineArtworkHighRes = cloud.fetchOnlineArtworkHighRes
                 prefs[PreferenceKeys.CACHE_LYRICS_ENABLED] = cloud.cacheLyricsEnabled
                 prefs[PreferenceKeys.CACHE_ALBUM_ART_ENABLED] = cloud.cacheAlbumArtEnabled
                 prefs[PreferenceKeys.CACHE_SONG_ART_WORK_ENABLED] = cloud.cacheSongArtWorkEnabled
@@ -2582,6 +2583,8 @@ class UserPreferencesRepository(private val context: Context) {
             bootCachePrefs.edit()
                 .putBoolean("pref_fetch_online_artwork_high_res_explicit_v2", true)
                 .putBoolean("migrated_prefer_hires_default_off_v2", true)
+                .putBoolean("pref_fetch_online_artwork_high_res_explicit_v3", true)
+                .putBoolean("migrated_prefer_hires_default_off_v3", true)
                 .apply()
         } catch (_: Exception) {}
         writeBoolCached("fetch_online_artwork_high_res", enabled, now)
@@ -2765,19 +2768,27 @@ class UserPreferencesRepository(private val context: Context) {
 
     init {
         val needsHiResDefaultOffMigration = try {
-            val alreadyMigrated = bootCachePrefs.getBoolean("migrated_prefer_hires_default_off_v2", false)
-            val explicitlySet = bootCachePrefs.getBoolean("pref_fetch_online_artwork_high_res_explicit_v2", false)
+            val alreadyMigrated = bootCachePrefs.getBoolean("migrated_prefer_hires_default_off_v3", false)
+            val explicitlySet = bootCachePrefs.getBoolean("pref_fetch_online_artwork_high_res_explicit_v3", false)
             if (!alreadyMigrated) {
                 if (!explicitlySet) {
+                    val wasEnabled = bootCachePrefs.getBoolean("pref_fetch_online_artwork_high_res", false)
                     cachedFetchOnlineArtworkHighRes = false
                     bootCachePrefs.edit()
                         .putBoolean("pref_fetch_online_artwork_high_res", false)
                         .putBoolean("migrated_prefer_hires_default_off_v2", true)
+                        .putBoolean("migrated_prefer_hires_default_off_v3", true)
+                        .apply {
+                            if (wasEnabled) {
+                                putLong("pref_settings_last_updated_at", System.currentTimeMillis())
+                            }
+                        }
                         .apply()
                     true
                 } else {
                     bootCachePrefs.edit()
                         .putBoolean("migrated_prefer_hires_default_off_v2", true)
+                        .putBoolean("migrated_prefer_hires_default_off_v3", true)
                         .apply()
                     false
                 }
@@ -2811,9 +2822,13 @@ class UserPreferencesRepository(private val context: Context) {
         }
         kotlinx.coroutines.CoroutineScope(kotlinx.coroutines.Dispatchers.IO).launch {
             try {
-                if (needsHiResDefaultOffMigration && !bootCachePrefs.getBoolean("pref_fetch_online_artwork_high_res_explicit_v2", false)) {
+                if (needsHiResDefaultOffMigration && !bootCachePrefs.getBoolean("pref_fetch_online_artwork_high_res_explicit_v3", false)) {
                     context.dataStore.edit { prefs ->
+                        val wasTrue = prefs[PreferenceKeys.FETCH_ONLINE_ARTWORK_HIGH_RES] == true
                         prefs[PreferenceKeys.FETCH_ONLINE_ARTWORK_HIGH_RES] = false
+                        if (wasTrue) {
+                            prefs[PreferenceKeys.SETTINGS_LAST_UPDATED_AT] = System.currentTimeMillis()
+                        }
                     }
                 }
                 if (needsAddToQueueBottomDefaultMigration && !bootCachePrefs.getBoolean("pref_add_to_queue_position_explicit_v1", false)) {
@@ -3059,6 +3074,7 @@ class UserPreferencesRepository(private val context: Context) {
                 .putBoolean("pref_notification_enabled", true)
                 .putBoolean("pref_fetch_online_artwork_high_res", false)
                 .putBoolean("pref_fetch_online_artwork_high_res_explicit_v2", false)
+                .putBoolean("pref_fetch_online_artwork_high_res_explicit_v3", false)
                 .putBoolean("pref_cache_lyrics_enabled", true)
                 .putBoolean("pref_cache_album_art_enabled", true)
                 .putBoolean("pref_cache_song_art_work_enabled", true)
