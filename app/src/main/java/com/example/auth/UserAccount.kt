@@ -7,7 +7,8 @@ data class UserAccount(
     val photoUrl: String? = null,
     val isAnonymous: Boolean = false,
     val providerId: String = "password",
-    val isEmailVerified: Boolean = false
+    val isEmailVerified: Boolean = false,
+    val isNewUser: Boolean = false
 ) {
     val displayInitial: String
         get() = (displayName?.takeIf { it.isNotBlank() }

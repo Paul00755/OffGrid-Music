@@ -177,7 +177,7 @@ fun LibraryScreen(
                 if (deltaY == 0f) return Offset.Zero
 
                 val nowMs = android.os.SystemClock.uptimeMillis()
-                val inTransitionCooldown = (nowMs - scrollAcc.lastTransitionMs) in 1..220L
+                val inTransitionCooldown = (nowMs - scrollAcc.lastTransitionMs) in 1..360L
                 val firstIndex = songsListState.firstVisibleItemIndex
                 val firstOffset = songsListState.firstVisibleItemScrollOffset
                 val isAtTop = firstIndex == 0 && firstOffset <= 12
@@ -193,7 +193,7 @@ fun LibraryScreen(
                     }
                     scrollAcc.upward = 0f
                     scrollAcc.downward += -deltaY
-                    val collapseThreshold = if (inTransitionCooldown) 40f else 18f
+                    val collapseThreshold = if (inTransitionCooldown) 64f else 30f
                     val nextState = resolveLibraryHeaderStateOnScroll(
                         currentState = headerState,
                         deltaY = deltaY,
@@ -210,7 +210,7 @@ fun LibraryScreen(
                 } else if (deltaY > 0f) {
                     scrollAcc.downward = 0f
                     scrollAcc.upward += deltaY
-                    val revealThreshold = if (inTransitionCooldown) 40f else 18f
+                    val revealThreshold = if (inTransitionCooldown) 72f else 36f
                     val nextState = resolveLibraryHeaderStateOnScroll(
                         currentState = headerState,
                         deltaY = deltaY,
@@ -586,7 +586,21 @@ fun LibraryScreen(
 
             Spacer(modifier = Modifier.height(8.dp))
 
-            if (areLibraryControlsVisible) {
+            AnimatedVisibility(
+                visible = areLibraryControlsVisible,
+                enter = expandVertically(
+                    animationSpec = tween(durationMillis = 480, easing = FastOutSlowInEasing),
+                    expandFrom = Alignment.Top
+                ) + fadeIn(
+                    animationSpec = tween(durationMillis = 420, easing = FastOutSlowInEasing)
+                ),
+                exit = shrinkVertically(
+                    animationSpec = tween(durationMillis = 320, easing = FastOutSlowInEasing),
+                    shrinkTowards = Alignment.Top
+                ) + fadeOut(
+                    animationSpec = tween(durationMillis = 240, easing = FastOutSlowInEasing)
+                )
+            ) {
                 Column(
                     modifier = Modifier
                         .fillMaxWidth()
@@ -595,7 +609,7 @@ fun LibraryScreen(
                     verticalArrangement = Arrangement.spacedBy(10.dp)
                 ) {
                     LazyRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                        items(SortOption.values(), key = { it.name }, contentType = { "sort_chip" }) { option ->
+                        items(SortOption.entries, key = { it.name }, contentType = { "sort_chip" }) { option ->
                             val isSelected = option == selectedSort
                             Box(
                                 modifier = Modifier
@@ -618,7 +632,7 @@ fun LibraryScreen(
                     }
 
                     LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        items(LibraryCategory.values(), key = { it.name }, contentType = { "category_chip" }) { category ->
+                        items(LibraryCategory.entries, key = { it.name }, contentType = { "category_chip" }) { category ->
                             val isSelected = category == selectedCategory
                             Box(
                                 modifier = Modifier
@@ -701,7 +715,21 @@ fun LibraryScreen(
                 }
             }
 
-            if (isLibrarySearchVisible) {
+            AnimatedVisibility(
+                visible = isLibrarySearchVisible,
+                enter = expandVertically(
+                    animationSpec = tween(durationMillis = 400, easing = FastOutSlowInEasing),
+                    expandFrom = Alignment.Top
+                ) + fadeIn(
+                    animationSpec = tween(durationMillis = 360, easing = FastOutSlowInEasing)
+                ),
+                exit = shrinkVertically(
+                    animationSpec = tween(durationMillis = 280, easing = FastOutSlowInEasing),
+                    shrinkTowards = Alignment.Top
+                ) + fadeOut(
+                    animationSpec = tween(durationMillis = 220, easing = FastOutSlowInEasing)
+                )
+            ) {
                 Box(
                     modifier = Modifier
                         .fillMaxWidth()

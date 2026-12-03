@@ -114,8 +114,14 @@ class AutoBackupWorker(
                 smartPlaylistDao = db.smartPlaylistDao(),
                 userPreferences = userPrefs,
                 folderDao = db.folderDao(),
-                recentSearchDao = db.recentSearchDao()
+                recentSearchDao = db.recentSearchDao(),
+                appDatabase = db
             )
+
+            if (syncRepo.isAutoOperationsPausedOrSkipped(uid)) {
+                Log.d(TAG, "Auto backup paused due to pending sign-in decision or user-skipped cloud sync. Skipping.")
+                return@withContext Result.success()
+            }
 
             val success = syncRepo.performBackupInternal(isAutoBackup = true)
             if (success) {

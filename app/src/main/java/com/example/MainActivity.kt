@@ -312,8 +312,49 @@ class MainActivity : ComponentActivity() {
                     val showAccountScreen by viewModel.showAccountScreen.collectAsStateWithLifecycle()
                     val authUiState by viewModel.authUiState.collectAsStateWithLifecycle()
                     val syncStatus by viewModel.syncStatus.collectAsStateWithLifecycle()
+                    val signInSyncWorkflowState by viewModel.signInSyncWorkflowState.collectAsStateWithLifecycle()
                     val updateCheckResult by viewModel.updateCheckResult.collectAsStateWithLifecycle()
                     val forceShowUpdateDialog by viewModel.forceShowUpdateDialog.collectAsStateWithLifecycle()
+
+                    LaunchedEffect(signInSyncWorkflowState) {
+                        val completed = signInSyncWorkflowState as? com.example.data.sync.SignInSyncWorkflowState.Completed
+                        if (completed != null) {
+                            android.widget.Toast.makeText(
+                                this@MainActivity,
+                                completed.message,
+                                android.widget.Toast.LENGTH_LONG
+                            ).show()
+                            viewModel.onSignInSyncDismissCompleted()
+                        }
+                    }
+
+                    val jamUiState = viewModel.jamController?.uiState?.collectAsStateWithLifecycle()?.value
+                    var activeJamToast by remember { mutableStateOf<android.widget.Toast?>(null) }
+                    LaunchedEffect(jamUiState) {
+                        when (jamUiState) {
+                            is com.example.jam.JamUiState.Notice -> {
+                                if (jamUiState.message.isNotBlank()) {
+                                    activeJamToast?.cancel()
+                                    activeJamToast = android.widget.Toast.makeText(
+                                        this@MainActivity,
+                                        jamUiState.message,
+                                        android.widget.Toast.LENGTH_SHORT
+                                    ).also { it.show() }
+                                }
+                            }
+                            is com.example.jam.JamUiState.Error -> {
+                                if (jamUiState.message.isNotBlank()) {
+                                    activeJamToast?.cancel()
+                                    activeJamToast = android.widget.Toast.makeText(
+                                        this@MainActivity,
+                                        jamUiState.message,
+                                        android.widget.Toast.LENGTH_LONG
+                                    ).also { it.show() }
+                                }
+                            }
+                            else -> Unit
+                        }
+                    }
 
                     // If user is signed out and not actively completing a Jam sign-in flow, keep them off the hidden Jam tab.
                     LaunchedEffect(userAccount, selectedTab, showAuthScreen, jamInviteCode, jamRecommendation) {
@@ -1297,6 +1338,23 @@ class MainActivity : ComponentActivity() {
                             }
                         }
                     }
+
+                    com.example.ui.components.SignInSyncDecisionDialogHost(
+                        state = signInSyncWorkflowState,
+                        onFirstYesSync = { viewModel.onSignInSyncFirstYes() },
+                        onFirstNoDontSync = { viewModel.onSignInSyncFirstNo() },
+                        onSecondRethink = { viewModel.onSignInSyncSecondRethink() },
+                        onSecondProceed = { viewModel.onSignInSyncSecondProceed() },
+                        onSecondCancel = { viewModel.onSignInSyncSecondCancel() },
+                        onThirdYesCancelSync = { viewModel.onSignInSyncThirdYesCancel() },
+                        onThirdNoGoBack = { viewModel.onSignInSyncThirdNoGoBack() },
+                        onFourthRethink = { viewModel.onSignInSyncFourthRethink() },
+                        onFourthNo = { viewModel.onSignInSyncFourthNo() },
+                        onFourthYesReplaceBackup = { viewModel.onSignInSyncFourthYesReplace() },
+                        onRetryFailed = { viewModel.onSignInSyncRetry() },
+                        onReturnToFirstFromFailure = { viewModel.onSignInSyncReturnToFirst() },
+                        onDismissFailureKeepLocal = { viewModel.onSignInSyncDismissFailure() }
+                    )
                     }
                 }
             }

@@ -68,13 +68,16 @@ class MusicViewModel(application: Application) : AndroidViewModel(application) {
         smartPlaylistDao = db.smartPlaylistDao(),
         userPreferences = preferences,
         folderDao = db.folderDao(),
-        recentSearchDao = db.recentSearchDao()
+        recentSearchDao = db.recentSearchDao(),
+        appDatabase = db
     )
 
     val syncStatus: StateFlow<com.example.data.sync.SyncStatus> = cloudSyncRepository.syncStatus
     val backupStatus: StateFlow<com.example.data.sync.BackupStatus> = cloudSyncRepository.backupStatus
     val lastSyncedTimestamp: StateFlow<Long> = cloudSyncRepository.lastSyncedTimestamp
     val lastBackupTimestamp: StateFlow<Long> = cloudSyncRepository.lastBackupTimestamp
+    val signInSyncWorkflowState: StateFlow<com.example.data.sync.SignInSyncWorkflowState> =
+        cloudSyncRepository.signInSyncState
 
     val automaticBackupEnabled: StateFlow<Boolean> = preferences.automaticBackupEnabled
         .stateIn(viewModelScope, SharingStarted.Eagerly, preferences.getAutomaticBackupEnabledSync())
@@ -89,6 +92,21 @@ class MusicViewModel(application: Application) : AndroidViewModel(application) {
     fun triggerBackupNow() {
         cloudSyncRepository.triggerBackupNow()
     }
+
+    fun onSignInSyncFirstYes() = cloudSyncRepository.signInSyncCoordinator.onFirstDialogYesSync()
+    fun onSignInSyncFirstNo() = cloudSyncRepository.signInSyncCoordinator.onFirstDialogNoDontSync()
+    fun onSignInSyncSecondRethink() = cloudSyncRepository.signInSyncCoordinator.onSecondDialogRethink()
+    fun onSignInSyncSecondProceed() = cloudSyncRepository.signInSyncCoordinator.onSecondDialogProceed()
+    fun onSignInSyncSecondCancel() = cloudSyncRepository.signInSyncCoordinator.onSecondDialogCancel()
+    fun onSignInSyncThirdYesCancel() = cloudSyncRepository.signInSyncCoordinator.onThirdDialogYesCancelSync()
+    fun onSignInSyncThirdNoGoBack() = cloudSyncRepository.signInSyncCoordinator.onThirdDialogNoGoBack()
+    fun onSignInSyncFourthRethink() = cloudSyncRepository.signInSyncCoordinator.onFourthDialogRethink()
+    fun onSignInSyncFourthNo() = cloudSyncRepository.signInSyncCoordinator.onFourthDialogNo()
+    fun onSignInSyncFourthYesReplace() = cloudSyncRepository.signInSyncCoordinator.onFourthDialogYesReplaceBackup()
+    fun onSignInSyncRetry() = cloudSyncRepository.signInSyncCoordinator.onRetryFailedOperation()
+    fun onSignInSyncReturnToFirst() = cloudSyncRepository.signInSyncCoordinator.onReturnToFirstDialogFromFailure()
+    fun onSignInSyncDismissFailure() = cloudSyncRepository.signInSyncCoordinator.onDismissFailureKeepLocal()
+    fun onSignInSyncDismissCompleted() = cloudSyncRepository.signInSyncCoordinator.dismissCompletedBanner()
 
     fun setAutomaticBackupEnabled(enabled: Boolean) {
         viewModelScope.launch {
@@ -264,6 +282,7 @@ class MusicViewModel(application: Application) : AndroidViewModel(application) {
         authUiState.value = AuthUiState.Idle
         viewModelScope.launch {
             authUiState.value = AuthUiState.Loading
+            cloudSyncRepository.beginInteractiveSignIn()
             val result = authManager.signInWithGoogle(activity)
             result.fold(
                 onSuccess = { account ->
@@ -276,9 +295,10 @@ class MusicViewModel(application: Application) : AndroidViewModel(application) {
                     preferences.setSkipAuthPrompt(true)
                     authUiState.value = AuthUiState.Success("Signed in successfully with Google")
                     showAuthScreen.value = false
-                    cloudSyncRepository.onSuccessfulSignIn(account.uid)
+                    cloudSyncRepository.onSuccessfulSignIn(account.uid, isNewAccount = account.isNewUser)
                 },
                 onFailure = { error ->
+                    cloudSyncRepository.endInteractiveSignIn()
                     if (error is GoogleSignInCancelledException ||
                         error.message?.contains("cancelled", ignoreCase = true) == true ||
                         error.message?.contains("canceled", ignoreCase = true) == true) {
@@ -298,6 +318,7 @@ class MusicViewModel(application: Application) : AndroidViewModel(application) {
         }
         viewModelScope.launch {
             authUiState.value = AuthUiState.Loading
+            cloudSyncRepository.beginInteractiveSignIn()
             val result = authManager.signInWithEmail(email, pass)
             result.fold(
                 onSuccess = { account ->
@@ -310,9 +331,10 @@ class MusicViewModel(application: Application) : AndroidViewModel(application) {
                     preferences.setSkipAuthPrompt(true)
                     authUiState.value = AuthUiState.Success("Signed in successfully")
                     showAuthScreen.value = false
-                    cloudSyncRepository.onSuccessfulSignIn(account.uid)
+                    cloudSyncRepository.onSuccessfulSignIn(account.uid, isNewAccount = account.isNewUser)
                 },
                 onFailure = { error ->
+                    cloudSyncRepository.endInteractiveSignIn()
                     authUiState.value = AuthUiState.Error(error.message ?: "Sign in failed")
                 }
             )
@@ -330,6 +352,7 @@ class MusicViewModel(application: Application) : AndroidViewModel(application) {
         }
         viewModelScope.launch {
             authUiState.value = AuthUiState.Loading
+            cloudSyncRepository.beginInteractiveSignIn()
             val result = authManager.signUpWithEmail(email, pass, displayName)
             result.fold(
                 onSuccess = { account ->
@@ -339,9 +362,10 @@ class MusicViewModel(application: Application) : AndroidViewModel(application) {
                     preferences.setSkipAuthPrompt(true)
                     authUiState.value = AuthUiState.Success("Account created successfully")
                     showAuthScreen.value = false
-                    cloudSyncRepository.onSuccessfulSignIn(account.uid)
+                    cloudSyncRepository.onSuccessfulSignIn(account.uid, isNewAccount = true)
                 },
                 onFailure = { error ->
+                    cloudSyncRepository.endInteractiveSignIn()
                     authUiState.value = AuthUiState.Error(error.message ?: "Sign up failed")
                 }
             )
@@ -1008,6 +1032,18 @@ class MusicViewModel(application: Application) : AndroidViewModel(application) {
             }
         }
         viewModelScope.launch(Dispatchers.IO) {
+            cloudSyncRepository.uiRefreshTick.collect { tick ->
+                if (tick > 0L) {
+                    val activeSong = playbackState.value.currentSong ?: return@collect
+                    _currentLyricsOffsetMs.value = preferences.getLyricsSyncOffsetMs(activeSong.id)
+                    val latestDbLyrics = db.lyricsDao().getLyricsForSong(activeSong.id)?.toDomainModel()
+                    if (latestDbLyrics != _currentLyrics.value) {
+                        _currentLyrics.value = latestDbLyrics
+                    }
+                }
+            }
+        }
+        viewModelScope.launch(Dispatchers.IO) {
             preferences.isOnboardingCompleted.collect { completed ->
                 _isOnboardingCompleted.value = completed
                 if (completed) {
@@ -1169,9 +1205,6 @@ class MusicViewModel(application: Application) : AndroidViewModel(application) {
                     com.example.widget.WidgetUpdateManager.updateAllWidgets(getApplication(), playbackState.value)
                 }
             }
-        }
-        audioRouteManager.onDeviceSelected = { resolvedDev ->
-            playbackManager.setPreferredAudioDevice(resolvedDev)
         }
         viewModelScope.launch {
             autoPlayOnHeadphoneConnection.collect { enabled ->

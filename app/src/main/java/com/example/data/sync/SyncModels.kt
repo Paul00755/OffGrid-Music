@@ -651,5 +651,6 @@ sealed class SyncStatus {
     object Idle : SyncStatus()
     object Syncing : SyncStatus()
     data class Synced(val timestamp: Long) : SyncStatus()
+    data class Skipped(val reason: String = "Cloud sync skipped. Local data and existing cloud backup were preserved.") : SyncStatus()
     data class Error(val message: String) : SyncStatus()
 }

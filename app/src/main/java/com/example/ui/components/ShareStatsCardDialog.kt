@@ -1503,7 +1503,7 @@ fun ShareStatsCardDialog(
                                 val uri = StatsCardImageGenerator.saveBitmapToCache(context, bmp)
                                 if (uri != null) {
                                     val caption = buildString {
-                                        appendLine("OffGrid Listening Recap (${currentRange.displayLabel})")
+                                        appendLine("OffGrid Music Listening Recap (${currentRange.displayLabel})")
                                         appendLine("Total Time: ${data.totalMinutes} mins")
                                         if (data.longestStreakDays > 0 || data.currentStreakDays > 0) {
                                             appendLine("Streak: ${data.currentStreakDays}d Current • ${data.longestStreakDays}d Best")

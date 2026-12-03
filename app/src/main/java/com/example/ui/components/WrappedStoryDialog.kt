@@ -7,7 +7,8 @@ import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
-import androidx.compose.foundation.gestures.detectTapGestures
+import androidx.compose.foundation.gestures.awaitEachGesture
+import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
@@ -98,6 +99,42 @@ private fun rememberWrappedStoryPalette(): WrappedStoryPalette {
     }
 }
 
+internal const val STORY_SLIDE_DURATION_MS = 6500
+internal const val STORY_HOLD_PAUSE_THRESHOLD_MS = 200L
+internal const val STORY_PREVIOUS_ZONE_FRACTION = 0.30f
+
+internal enum class StoryPointerReleaseAction {
+    RESUME_ONLY,
+    PREVIOUS_SLIDE,
+    NEXT_OR_DISMISS
+}
+
+internal fun classifyStoryPointerRelease(
+    pressDurationMs: Long,
+    movedBeyondTouchSlop: Boolean,
+    wasConsumedByChild: Boolean,
+    releaseX: Float,
+    containerWidthPx: Float
+): StoryPointerReleaseAction {
+    if (wasConsumedByChild || movedBeyondTouchSlop || pressDurationMs >= STORY_HOLD_PAUSE_THRESHOLD_MS) {
+        return StoryPointerReleaseAction.RESUME_ONLY
+    }
+    val safeWidth = containerWidthPx.coerceAtLeast(1f)
+    return if (releaseX < safeWidth * STORY_PREVIOUS_ZONE_FRACTION) {
+        StoryPointerReleaseAction.PREVIOUS_SLIDE
+    } else {
+        StoryPointerReleaseAction.NEXT_OR_DISMISS
+    }
+}
+
+internal fun computeRemainingStoryDurationMs(
+    currentProgress: Float,
+    totalDurationMs: Int = STORY_SLIDE_DURATION_MS
+): Int {
+    val clamped = currentProgress.coerceIn(0f, 1f)
+    return ((1f - clamped) * totalDurationMs).toInt().coerceAtLeast(1)
+}
+
 @Composable
 fun WrappedStoryDialog(
     wrappedData: WrappedData,
@@ -109,6 +146,9 @@ fun WrappedStoryDialog(
     initialRange: StoryTimeRange? = null
 ) {
     var currentSlide by remember { mutableIntStateOf(0) }
+    var restartSlideNonce by remember { mutableIntStateOf(0) }
+    var progressSlideOwner by remember { mutableIntStateOf(-1) }
+    var progressRestartOwner by remember { mutableIntStateOf(-1) }
     val totalSlides = 6
     var isPaused by remember { mutableStateOf(false) }
     val slideProgress = remember { Animatable(0f) }
@@ -183,13 +223,34 @@ fun WrappedStoryDialog(
         )
     }
 
-    // Auto progress timer for stories (paused until real period data is loaded)
-    LaunchedEffect(currentSlide, isPaused, isLoadingPeriodData, showShareCardDialog, showSharePeriodDialog) {
-        if (!isPaused && !isLoadingPeriodData && !showShareCardDialog && !showSharePeriodDialog) {
+    // Reset slide progress ONLY when navigating to a different slide or explicitly restarting slide 0
+    LaunchedEffect(currentSlide, restartSlideNonce) {
+        if (progressSlideOwner != currentSlide || progressRestartOwner != restartSlideNonce) {
+            progressSlideOwner = currentSlide
+            progressRestartOwner = restartSlideNonce
             slideProgress.snapTo(0f)
+        }
+    }
+
+    // Auto progress timer for stories: pauses in-place and resumes smoothly from remaining progress
+    LaunchedEffect(
+        currentSlide,
+        restartSlideNonce,
+        isPaused,
+        isLoadingPeriodData,
+        showShareCardDialog,
+        showSharePeriodDialog
+    ) {
+        if (!isPaused && !isLoadingPeriodData && !showShareCardDialog && !showSharePeriodDialog) {
+            if (progressSlideOwner != currentSlide || progressRestartOwner != restartSlideNonce) {
+                progressSlideOwner = currentSlide
+                progressRestartOwner = restartSlideNonce
+                slideProgress.snapTo(0f)
+            }
+            val remainingMs = computeRemainingStoryDurationMs(slideProgress.value)
             slideProgress.animateTo(
                 targetValue = 1f,
-                animationSpec = tween(durationMillis = 6500, easing = LinearEasing)
+                animationSpec = tween(durationMillis = remainingMs, easing = LinearEasing)
             )
             if (currentSlide < totalSlides - 1) {
                 currentSlide++
@@ -234,26 +295,71 @@ fun WrappedStoryDialog(
                         radius = 1100f
                     )
                 )
-                .pointerInput(Unit) {
-                    detectTapGestures(
-                        onPress = {
-                            isPaused = true
-                            tryAwaitRelease()
+                .pointerInput(totalSlides) {
+                    val touchSlop = viewConfiguration.touchSlop
+                    awaitEachGesture {
+                        val down = awaitFirstDown(requireUnconsumed = true)
+                        val downTimeMs = down.uptimeMillis
+                        val downPos = down.position
+                        var lastPos = downPos
+                        var releaseTimeMs = downTimeMs
+                        var movedBeyondSlop = false
+                        var consumedByChild = false
+                        var releasedCleanly = false
+
+                        isPaused = true
+                        try {
+                            while (true) {
+                                val event = awaitPointerEvent()
+                                val change = event.changes.firstOrNull { it.id == down.id }
+                                    ?: event.changes.firstOrNull()
+                                if (change == null) {
+                                    break
+                                }
+                                lastPos = change.position
+                                releaseTimeMs = change.uptimeMillis
+                                if (change.isConsumed) {
+                                    consumedByChild = true
+                                }
+                                if ((lastPos - downPos).getDistance() > touchSlop) {
+                                    movedBeyondSlop = true
+                                }
+                                if (!change.pressed) {
+                                    releasedCleanly = true
+                                    break
+                                }
+                            }
+                        } finally {
                             isPaused = false
-                        },
-                        onTap = { offset ->
-                            val width = size.width
-                            if (offset.x < width * 0.35f) {
-                                if (currentSlide > 0) currentSlide--
-                            } else {
-                                if (currentSlide < totalSlides - 1) {
-                                    currentSlide++
-                                } else {
-                                    onDismiss()
+                        }
+
+                        if (releasedCleanly) {
+                            val action = classifyStoryPointerRelease(
+                                pressDurationMs = (releaseTimeMs - downTimeMs).coerceAtLeast(0L),
+                                movedBeyondTouchSlop = movedBeyondSlop,
+                                wasConsumedByChild = consumedByChild,
+                                releaseX = lastPos.x,
+                                containerWidthPx = size.width.toFloat()
+                            )
+                            when (action) {
+                                StoryPointerReleaseAction.RESUME_ONLY -> Unit
+                                StoryPointerReleaseAction.PREVIOUS_SLIDE -> {
+                                    if (currentSlide > 0) {
+                                        currentSlide--
+                                    } else {
+                                        restartSlideNonce++
+                                    }
+                                }
+                                StoryPointerReleaseAction.NEXT_OR_DISMISS -> {
+                                    if (currentSlide < totalSlides - 1) {
+                                        currentSlide++
+                                    } else {
+                                        onDismiss()
+                                    }
                                 }
                             }
                         }
-                    )
+                    }
                 }
                 .systemBarsPadding()
                 .testTag("wrapped_story_dialog"),
@@ -300,14 +406,23 @@ fun WrappedStoryDialog(
                     ) {
                         Row(
                             verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                            horizontalArrangement = Arrangement.spacedBy(7.dp),
+                            modifier = Modifier.weight(1f)
                         ) {
+                            Image(
+                                painter = painterResource(id = R.drawable.app_logo),
+                                contentDescription = "OffGrid Music logo",
+                                modifier = Modifier
+                                    .size(20.dp)
+                                    .clip(RoundedCornerShape(5.dp))
+                            )
                             Text(
-                                text = "OFFGRID",
-                                fontSize = 11.5.sp,
+                                text = "OffGrid Music",
+                                fontSize = 12.5.sp,
                                 fontWeight = FontWeight.ExtraBold,
-                                letterSpacing = 1.6.sp,
-                                color = palette.ink
+                                letterSpacing = 0.3.sp,
+                                color = palette.ink,
+                                maxLines = 1
                             )
                             Text(
                                 text = "•",
@@ -316,7 +431,7 @@ fun WrappedStoryDialog(
                             )
                             Text(
                                 text = timePeriodTitle,
-                                fontSize = 12.sp,
+                                fontSize = 11.5.sp,
                                 color = palette.subInk,
                                 fontWeight = FontWeight.Medium,
                                 maxLines = 1,
@@ -700,7 +815,7 @@ private fun SlideTopTrack(
                     }
                 }
 
-                // Crisp Square Album Sleeve
+                // Crisp Full-Resolution Square Album Sleeve
                 Box(
                     modifier = Modifier
                         .size(192.dp)
@@ -711,7 +826,8 @@ private fun SlideTopTrack(
                     AlbumArtView(
                         song = song,
                         modifier = Modifier.fillMaxSize(),
-                        cornerRadius = 18
+                        cornerRadius = 18,
+                        forceHighResOnline = true
                     )
                 }
             }
@@ -1333,16 +1449,16 @@ private fun SlideSummaryCard(
                     ) {
                         Image(
                             painter = painterResource(id = R.drawable.app_logo),
-                            contentDescription = "OffGrid logo",
+                            contentDescription = "OffGrid Music logo",
                             modifier = Modifier
                                 .size(22.dp)
                                 .clip(RoundedCornerShape(6.dp))
                         )
                         Text(
-                            text = "OFFGRID RECAP",
-                            fontSize = 11.5.sp,
+                            text = "OffGrid Music",
+                            fontSize = 12.5.sp,
                             fontWeight = FontWeight.ExtraBold,
-                            letterSpacing = 1.4.sp,
+                            letterSpacing = 0.4.sp,
                             color = palette.ink
                         )
                     }

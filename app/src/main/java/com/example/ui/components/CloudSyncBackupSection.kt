@@ -223,7 +223,7 @@ fun CloudSyncBackupSection(
                         modifier = Modifier.fillMaxWidth(),
                         horizontalArrangement = Arrangement.spacedBy(8.dp)
                     ) {
-                        BackupFrequency.values().forEach { freq ->
+                        BackupFrequency.entries.forEach { freq ->
                             val isSelected = freq == backupFrequency
                             Surface(
                                 shape = CircleShape,
@@ -273,12 +273,14 @@ fun CloudSyncBackupSection(
                     statusText = when (syncStatus) {
                         is SyncStatus.Syncing -> "Syncing..."
                         is SyncStatus.Synced -> "Synced"
+                        is SyncStatus.Skipped -> "Sync Skipped"
                         is SyncStatus.Error -> "Sync Error"
                         else -> "Ready"
                     },
                     statusColor = when (syncStatus) {
                         is SyncStatus.Syncing -> BentoPrimary
                         is SyncStatus.Synced -> Color(0xFF00C853)
+                        is SyncStatus.Skipped -> Color(0xFFFFB74D)
                         is SyncStatus.Error -> Color(0xFFFFB74D)
                         else -> BentoTextSubtle
                     },
@@ -383,6 +385,7 @@ fun CloudSyncBackupSection(
             val operationFeedback = when {
                 syncStatus is SyncStatus.Error -> syncStatus.message
                 backupStatus is BackupStatus.Error -> backupStatus.message
+                syncStatus is SyncStatus.Skipped -> syncStatus.reason
                 syncStatus is SyncStatus.Synced -> "Cloud state synced successfully."
                 backupStatus is BackupStatus.Success -> "Cloud snapshot saved successfully."
                 else -> null
@@ -392,10 +395,10 @@ fun CloudSyncBackupSection(
                 Text(
                     text = message,
                     fontSize = 11.5.sp,
-                    color = if (syncStatus is SyncStatus.Error || backupStatus is BackupStatus.Error) {
-                        Color(0xFFFF5252)
-                    } else {
-                        Color(0xFF00C853)
+                    color = when {
+                        syncStatus is SyncStatus.Error || backupStatus is BackupStatus.Error -> Color(0xFFFF5252)
+                        syncStatus is SyncStatus.Skipped -> Color(0xFFFFB74D)
+                        else -> Color(0xFF00C853)
                     },
                     lineHeight = 15.sp
                 )

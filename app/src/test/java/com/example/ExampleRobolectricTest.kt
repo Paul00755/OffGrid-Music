@@ -46,7 +46,7 @@ class ExampleRobolectricTest {
     assertEquals(2, standard.prevCount)
     assertEquals(2, standard.nextCount)
 
-    // Expanded 3-row height (190dp): 5 previous + current + 5 upcoming
+    // Expanded 3-row height (190dp): symmetric centered lines fitted to true stage height
     val tall = WidgetUpdateManager.computeAdaptiveLyricsLayout(
       widthDp = 340,
       heightDp = 190,
@@ -54,10 +54,11 @@ class ExampleRobolectricTest {
       availableNextLines = 6,
       density = 2.75f
     )
-    assertEquals(5, tall.prevCount)
-    assertEquals(5, tall.nextCount)
+    assertTrue(tall.keepSymmetricCenter)
+    assertEquals(tall.prevCount, tall.nextCount)
+    assertTrue("Expanded 190dp should fit cleanly without overflow (prev=${tall.prevCount})", tall.prevCount in 1..4)
 
-    // Extra-expanded 4+ row vertical height (360dp): 6 previous + current + 6 upcoming
+    // Extra-expanded 4+ row vertical height (360dp): more symmetric lines + larger current line
     val extraExpanded = WidgetUpdateManager.computeAdaptiveLyricsLayout(
       widthDp = 360,
       heightDp = 360,
@@ -65,14 +66,16 @@ class ExampleRobolectricTest {
       availableNextLines = 6,
       density = 2.75f
     )
-    assertEquals(6, extraExpanded.prevCount)
-    assertEquals(6, extraExpanded.nextCount)
+    assertTrue(extraExpanded.keepSymmetricCenter)
+    assertEquals(extraExpanded.prevCount, extraExpanded.nextCount)
+    assertTrue("360dp widget must show more lines than 190dp (${extraExpanded.prevCount} vs ${tall.prevCount})", extraExpanded.prevCount > tall.prevCount)
     assertTrue(extraExpanded.currTextSizeSp > standard.currTextSizeSp)
   }
 
   @Test
-  fun `adaptive lyrics layout rebalances unused previous slots to upcoming lines at start of song`() {
-    // At the very first lyric line (0 previous lines available, 6 upcoming available) in a 230dp widget (target 3+3)
+  fun `adaptive lyrics layout keeps current line vertically centered at start of song when expanded`() {
+    // At the very first lyric line (0 previous lines available, 6 upcoming available) in a 230dp widget,
+    // symmetricSlotCount reserves equal top spacers so the active line stays centered instead of jumping to the top.
     val startOfSong = WidgetUpdateManager.computeAdaptiveLyricsLayout(
       widthDp = 320,
       heightDp = 230,
@@ -80,8 +83,10 @@ class ExampleRobolectricTest {
       availableNextLines = 6,
       density = 2.75f
     )
+    assertTrue(startOfSong.keepSymmetricCenter)
     assertEquals(0, startOfSong.prevCount)
-    assertEquals(6, startOfSong.nextCount)
+    assertEquals(startOfSong.symmetricSlotCount, startOfSong.nextCount)
+    assertTrue(startOfSong.nextCount in 2..4)
   }
 }
 

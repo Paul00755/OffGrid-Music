@@ -278,14 +278,15 @@ class AudioRouteManager(private val context: Context) {
                     icon = sel.icon,
                     deviceId = sel.rawDeviceInfo?.id?.toString()
                 )
-            } else if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M && sel.rawDeviceInfo != null) {
-                val isStillConnected = devices.any { it.id == sel.rawDeviceInfo.id }
+            } else if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
+                val resolved = resolveDeviceInfo(sel)
+                val isStillConnected = resolved != null && devices.any { it.id == resolved.id }
                 if (isStillConnected) {
                     return AudioRouteInfo(
                         name = sel.name,
                         type = sel.type,
                         icon = sel.icon,
-                        deviceId = sel.rawDeviceInfo.id.toString()
+                        deviceId = resolved!!.id.toString()
                     )
                 } else {
                     userSelectedRoute = null
@@ -413,33 +414,25 @@ class AudioRouteManager(private val context: Context) {
                 }
             }
 
-            // Consolidate if multiple entries resolved to the same device name
-            val consolidatedBtMap = mutableMapOf<String, Pair<AudioDeviceInfo, String>>()
-            for ((_, pair) in btDeviceMap) {
-                val (dev, name) = pair
-                val existing = consolidatedBtMap[name]
-                if (existing == null) {
-                    consolidatedBtMap[name] = pair
-                } else {
-                    if (getDeviceMediaScore(dev.type) > getDeviceMediaScore(existing.first.type)) {
-                        consolidatedBtMap[name] = pair
-                    }
-                }
-            }
-
-            // Add deduplicated Bluetooth devices
-            for ((name, pair) in consolidatedBtMap) {
-                val (dev, _) = pair
+            // Consolidate only duplicate profiles belonging to the SAME physical Bluetooth device
+            // (preserving separate simultaneously connected devices such as BT Headphones + BT Speaker)
+            val nameCounts = mutableMapOf<String, Int>()
+            for ((dedupeKey, pair) in btDeviceMap) {
+                val (dev, baseName) = pair
+                val seenCount = (nameCounts[baseName] ?: 0) + 1
+                nameCounts[baseName] = seenCount
+                val displayName = if (seenCount > 1) "$baseName ($seenCount)" else baseName
+                val stableId = "bt_${dedupeKey.hashCode()}"
                 val isSel = if (userSelectedRoute != null) {
-                    userSelectedRoute?.id == "bt_${name.hashCode()}" || userSelectedRoute?.rawDeviceInfo?.id == dev.id
+                    userSelectedRoute?.id == stableId || userSelectedRoute?.rawDeviceInfo?.id == dev.id
                 } else {
                     current.type == AudioDeviceType.BLUETOOTH &&
-                            (current.deviceId == dev.id.toString() || current.name.equals(name, ignoreCase = true))
+                        (current.deviceId == dev.id.toString() || current.name.equals(displayName, ignoreCase = true))
                 }
                 list.add(
                     AudioRouteDevice(
-                        id = "bt_${name.hashCode()}",
-                        name = name,
+                        id = stableId,
+                        name = displayName,
                         type = AudioDeviceType.BLUETOOTH,
                         isSelected = isSel,
                         description = "Bluetooth Audio Device",
@@ -639,10 +632,14 @@ class AudioRouteManager(private val context: Context) {
         }
         userSelectedRoute = updatedSelection
 
-        // Release any lingering voice-call communication/speakerphone overrides that conflict with USAGE_MEDIA routing.
+        // Only clear an active voice communication device if one is actually set; calling
+        // clearCommunicationDevice() unconditionally triggers an asynchronous AudioPolicyManager
+        // re-route that can race with ExoPlayer's setPreferredAudioDevice().
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
             try {
-                audioManager.clearCommunicationDevice()
+                if (audioManager.communicationDevice != null) {
+                    audioManager.clearCommunicationDevice()
+                }
             } catch (_: Exception) {}
         }
         @Suppress("DEPRECATION")

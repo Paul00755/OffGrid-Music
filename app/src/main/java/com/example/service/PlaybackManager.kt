@@ -1333,6 +1333,9 @@ class PlaybackManager(
     private var repeatOneRemainingPlays: Int = 0
     private var preSongRepeatMode: Int? = null
     private var mainPlayerListener: Player.Listener? = null
+    @Volatile
+    private var isRebindingAudioRoute: Boolean = false
+    private var audioRouteRebindResetRunnable: Runnable? = null
 
     internal fun dispatchMediaItemTransitionForTest(mediaItem: MediaItem?, reason: Int) {
         mainPlayerListener?.onMediaItemTransition(mediaItem, reason)
@@ -1512,6 +1515,8 @@ class PlaybackManager(
     fun reorderQueue(fromIndex: Int, toIndex: Int) {
         val currentQueue = _playbackState.value.queue.toMutableList()
         if (fromIndex !in currentQueue.indices || toIndex !in currentQueue.indices || fromIndex == toIndex) return
+        val castingNow = isCastPlaybackActive
+        val prevIndex = _playbackState.value.queueIndex
         val movedItem = currentQueue.removeAt(fromIndex)
         currentQueue.add(toIndex, movedItem)
         originalQueue = currentQueue
@@ -1520,14 +1525,30 @@ class PlaybackManager(
             if (fromIndex < player.mediaItemCount && toIndex < player.mediaItemCount) {
                 player.moveMediaItem(fromIndex, toIndex)
             }
+            if (castingNow) {
+                player.playWhenReady = false
+                player.pause()
+            }
         } catch (_: Exception) {}
 
-        val newQueueIndex = player.currentMediaItemIndex
+        val newQueueIndex = if (castingNow) {
+            when {
+                prevIndex == fromIndex -> toIndex
+                fromIndex < prevIndex && toIndex >= prevIndex -> (prevIndex - 1).coerceIn(currentQueue.indices)
+                fromIndex > prevIndex && toIndex <= prevIndex -> (prevIndex + 1).coerceIn(currentQueue.indices)
+                else -> prevIndex.coerceIn(currentQueue.indices)
+            }
+        } else {
+            player.currentMediaItemIndex
+        }
         _playbackState.value = _playbackState.value.copy(
             queue = currentQueue,
             queueIndex = newQueueIndex,
             currentSong = currentQueue.getOrNull(newQueueIndex) ?: _playbackState.value.currentSong
         )
+        if (castingNow) {
+            com.example.cast.CastManager.activeInstance?.syncUpcomingQueue()
+        }
         updateNotificationLayout()
         com.example.widget.WidgetUpdateManager.updateAllWidgets(context, _playbackState.value)
         persistPlaybackStateNow()
@@ -1581,13 +1602,22 @@ class PlaybackManager(
 
     fun updateQueueOrder(newQueue: List<Song>) {
         if (newQueue.isEmpty()) return
+        val castingNow = isCastPlaybackActive
         originalQueue = newQueue
 
         val currentSong = _playbackState.value.currentSong
         val currentQueue = _playbackState.value.queue
-        val isCurrentlyPlaying = player.isPlaying || _playbackState.value.isPlaying
+        val isCurrentlyPlaying = if (castingNow) {
+            _playbackState.value.isPlaying
+        } else {
+            player.isPlaying || _playbackState.value.isPlaying
+        }
 
-        val playerMediaIndex = player.currentMediaItemIndex
+        val playerMediaIndex = if (castingNow) {
+            _playbackState.value.queueIndex
+        } else {
+            player.currentMediaItemIndex
+        }
 
         fun tagQueue(q: List<Song>): List<Pair<Long, Int>> {
             val map = mutableMapOf<Long, Int>()
@@ -1658,13 +1688,26 @@ class PlaybackManager(
                         }
                     }
                 }
+                if (castingNow) {
+                    player.playWhenReady = false
+                    player.pause()
+                }
             } else {
-                val currentPos = if (player.currentPosition > 0L && player.currentPosition != androidx.media3.common.C.TIME_UNSET) player.currentPosition else _playbackState.value.positionMs
+                val currentPos = if (castingNow) {
+                    currentPositionMs
+                } else if (player.currentPosition > 0L && player.currentPosition != androidx.media3.common.C.TIME_UNSET) {
+                    player.currentPosition
+                } else {
+                    _playbackState.value.positionMs
+                }
                 val mediaItems = newQueue.map { buildMediaItem(it) }
                 val safeIndex = newIndex.coerceIn(mediaItems.indices)
                 player.setMediaItems(mediaItems, safeIndex, currentPos)
                 player.prepare()
-                if (isCurrentlyPlaying) {
+                if (castingNow) {
+                    player.playWhenReady = false
+                    player.pause()
+                } else if (isCurrentlyPlaying) {
                     player.playWhenReady = true
                     player.play()
                 }
@@ -1673,14 +1716,18 @@ class PlaybackManager(
             Log.e(TAG, "Error updating player media items during queue reorder", e)
         }
 
-        val finalQueueIndex = player.currentMediaItemIndex
+        val finalQueueIndex = if (castingNow) newIndex else player.currentMediaItemIndex
         if (finalQueueIndex in newQueue.indices) {
             _playbackState.value = _playbackState.value.copy(
                 queueIndex = finalQueueIndex,
-                currentSong = newQueue[finalQueueIndex]
+                currentSong = newQueue[finalQueueIndex],
+                isPlaying = isCurrentlyPlaying
             )
         }
 
+        if (castingNow) {
+            com.example.cast.CastManager.activeInstance?.syncUpcomingQueue()
+        }
         updateNotificationLayout()
         com.example.widget.WidgetUpdateManager.updateAllWidgets(context, _playbackState.value)
         persistPlaybackStateNow()
@@ -1689,9 +1736,66 @@ class PlaybackManager(
     fun removeFromQueue(index: Int) {
         val currentQueue = _playbackState.value.queue.toMutableList()
         if (index !in currentQueue.indices) return
+        val castingNow = isCastPlaybackActive
+        val wasPlaying = _playbackState.value.isPlaying
+        val oldIndex = _playbackState.value.queueIndex
 
         currentQueue.removeAt(index)
-        player.removeMediaItem(index)
+        try {
+            if (index in 0 until player.mediaItemCount) {
+                player.removeMediaItem(index)
+            }
+            if (castingNow) {
+                player.playWhenReady = false
+                player.pause()
+            }
+        } catch (_: Exception) {}
+
+        if (castingNow) {
+            if (currentQueue.isEmpty()) {
+                _playbackState.value = _playbackState.value.copy(
+                    queue = emptyList(),
+                    queueIndex = -1,
+                    currentSong = null,
+                    isPlaying = false
+                )
+                com.example.cast.CastManager.activeInstance?.setRemotePlayState(false)
+                com.example.cast.CastManager.activeInstance?.syncUpcomingQueue()
+            } else if (index == oldIndex) {
+                val targetIdx = index.coerceAtMost(currentQueue.lastIndex)
+                _playbackState.value = _playbackState.value.copy(
+                    queue = currentQueue,
+                    queueIndex = targetIdx,
+                    currentSong = currentQueue.getOrNull(targetIdx),
+                    isPlaying = wasPlaying
+                )
+                if (wasPlaying) {
+                    val nextSong = selectQueueIndexForRemoteCast(targetIdx)
+                    if (nextSong != null) {
+                        com.example.cast.CastManager.activeInstance?.castSong(nextSong, 0L, queueIndex = targetIdx)
+                    }
+                } else {
+                    com.example.cast.CastManager.activeInstance?.syncUpcomingQueue()
+                }
+            } else {
+                val newIdx = if (index < oldIndex) {
+                    (oldIndex - 1).coerceIn(currentQueue.indices)
+                } else {
+                    oldIndex.coerceIn(currentQueue.indices)
+                }
+                _playbackState.value = _playbackState.value.copy(
+                    queue = currentQueue,
+                    queueIndex = newIdx,
+                    currentSong = currentQueue.getOrNull(newIdx),
+                    isPlaying = wasPlaying
+                )
+                com.example.cast.CastManager.activeInstance?.syncUpcomingQueue()
+            }
+            updateNotificationLayout()
+            com.example.widget.WidgetUpdateManager.updateAllWidgets(context, _playbackState.value)
+            persistPlaybackStateNow()
+            return
+        }
 
         val newQueueIndex = player.currentMediaItemIndex
         val newCurrentSong = if (currentQueue.isNotEmpty()) currentQueue.getOrNull(newQueueIndex) else null
@@ -1734,6 +1838,10 @@ class PlaybackManager(
             positionMs = 0L,
             durationMs = 0L
         )
+        if (isCastPlaybackActive) {
+            com.example.cast.CastManager.activeInstance?.setRemotePlayState(false)
+            com.example.cast.CastManager.activeInstance?.syncUpcomingQueue()
+        }
         com.example.widget.WidgetUpdateManager.setPlayStateImmediate(context, false)
         updateNotificationLayout()
         com.example.widget.WidgetUpdateManager.updateAllWidgets(context, _playbackState.value)
@@ -1794,14 +1902,23 @@ class PlaybackManager(
         }
 
         if (removedCount > 0) {
-            val currentPosition = player.currentPosition
-            val isCurrentlyPlaying = player.isPlaying || _playbackState.value.isPlaying
+            val castingNow = isCastPlaybackActive
+            val currentPosition = if (castingNow) currentPositionMs else player.currentPosition
+            val isCurrentlyPlaying = if (castingNow) {
+                _playbackState.value.isPlaying
+            } else {
+                player.isPlaying || _playbackState.value.isPlaying
+            }
 
             val mediaItems = newQueue.map { buildMediaItem(it) }
             try {
                 player.setMediaItems(mediaItems, newCurrentIndex, currentPosition)
                 player.prepare()
-                if (isCurrentlyPlaying) {
+                if (castingNow) {
+                    // Never start local phone audio when cleaning queue duplicates during active casting
+                    player.playWhenReady = false
+                    player.pause()
+                } else if (isCurrentlyPlaying) {
                     player.play()
                 }
             } catch (_: Exception) {}
@@ -1813,6 +1930,9 @@ class PlaybackManager(
                 currentSong = newQueue.getOrNull(newCurrentIndex),
                 isPlaying = isCurrentlyPlaying
             )
+            if (castingNow) {
+                com.example.cast.CastManager.activeInstance?.syncUpcomingQueue()
+            }
             updateNotificationLayout()
             com.example.widget.WidgetUpdateManager.updateAllWidgets(context, _playbackState.value)
             persistPlaybackStateNow()
@@ -1828,8 +1948,11 @@ class PlaybackManager(
     fun playNext(songs: List<Song>) {
         if (jamPlaybackActive) return
         if (songs.isEmpty()) return
+        val castingNow = isCastPlaybackActive
         val currentQueue = _playbackState.value.queue.toMutableList()
-        val currentIndex = if (player.currentMediaItemIndex in currentQueue.indices) {
+        val currentIndex = if (castingNow && _playbackState.value.queueIndex in currentQueue.indices) {
+            _playbackState.value.queueIndex
+        } else if (player.currentMediaItemIndex in currentQueue.indices) {
             player.currentMediaItemIndex
         } else if (_playbackState.value.queueIndex in currentQueue.indices) {
             _playbackState.value.queueIndex
@@ -1846,7 +1969,11 @@ class PlaybackManager(
 
         currentQueue.addAll(insertIndex, songs)
         val mediaItems = songs.map { buildMediaItem(it) }
-        player.addMediaItems(insertIndex, mediaItems)
+        if (insertIndex in 0..player.mediaItemCount) {
+            player.addMediaItems(insertIndex, mediaItems)
+        } else {
+            player.addMediaItems(mediaItems)
+        }
 
         if (originalQueue.isNotEmpty()) {
             val newOriginal = originalQueue.toMutableList()
@@ -1865,19 +1992,30 @@ class PlaybackManager(
             originalQueue = currentQueue
         }
 
-        val activeIndex = player.currentMediaItemIndex.takeIf { it in currentQueue.indices } ?: currentIndex.coerceAtLeast(0)
+        val activeIndex = if (castingNow) {
+            currentIndex.coerceAtLeast(0).coerceIn(currentQueue.indices)
+        } else {
+            player.currentMediaItemIndex.takeIf { it in currentQueue.indices } ?: currentIndex.coerceAtLeast(0)
+        }
         _playbackState.value = _playbackState.value.copy(
             queue = currentQueue,
             queueIndex = activeIndex,
             currentSong = currentQueue.getOrNull(activeIndex) ?: _playbackState.value.currentSong
         )
+        if (castingNow) {
+            player.playWhenReady = false
+            player.pause()
+            com.example.cast.CastManager.activeInstance?.syncUpcomingQueue()
+        }
         persistPlaybackStateNow()
         triggerQueueLoudnessAnalysis(currentQueue, activeIndex)
-        if (currentQueue.size == songs.size && player.isPlaying) {
-            player.prepare()
-            player.play()
-        } else if (currentQueue.size == songs.size) {
-            player.prepare()
+        if (!castingNow) {
+            if (currentQueue.size == songs.size && player.isPlaying) {
+                player.prepare()
+                player.play()
+            } else if (currentQueue.size == songs.size) {
+                player.prepare()
+            }
         }
     }
 
@@ -1887,9 +2025,12 @@ class PlaybackManager(
 
     fun addToQueue(songs: List<Song>) {
         if (songs.isEmpty()) return
+        val castingNow = isCastPlaybackActive
         val currentQueue = _playbackState.value.queue.toMutableList()
         val insertAtTop = addToQueuePosition.equals("TOP_NEXT", ignoreCase = true)
-        val currentIndex = if (player.currentMediaItemIndex in currentQueue.indices) {
+        val currentIndex = if (castingNow && _playbackState.value.queueIndex in currentQueue.indices) {
+            _playbackState.value.queueIndex
+        } else if (player.currentMediaItemIndex in currentQueue.indices) {
             player.currentMediaItemIndex
         } else if (_playbackState.value.queueIndex in currentQueue.indices) {
             _playbackState.value.queueIndex
@@ -1936,19 +2077,30 @@ class PlaybackManager(
             originalQueue = currentQueue
         }
 
-        val activeIndex = player.currentMediaItemIndex.takeIf { it in currentQueue.indices } ?: currentIndex.coerceAtLeast(0)
+        val activeIndex = if (castingNow) {
+            currentIndex.coerceAtLeast(0).coerceIn(currentQueue.indices)
+        } else {
+            player.currentMediaItemIndex.takeIf { it in currentQueue.indices } ?: currentIndex.coerceAtLeast(0)
+        }
         _playbackState.value = _playbackState.value.copy(
             queue = currentQueue,
             queueIndex = activeIndex,
             currentSong = currentQueue.getOrNull(activeIndex) ?: _playbackState.value.currentSong
         )
+        if (castingNow) {
+            player.playWhenReady = false
+            player.pause()
+            com.example.cast.CastManager.activeInstance?.syncUpcomingQueue()
+        }
         persistPlaybackStateNow()
         triggerQueueLoudnessAnalysis(currentQueue, activeIndex)
-        if (currentQueue.size == songs.size && player.isPlaying) {
-            player.prepare()
-            player.play()
-        } else if (currentQueue.size == songs.size) {
-            player.prepare()
+        if (!castingNow) {
+            if (currentQueue.size == songs.size && player.isPlaying) {
+                player.prepare()
+                player.play()
+            } else if (currentQueue.size == songs.size) {
+                player.prepare()
+            }
         }
     }
 
@@ -2043,6 +2195,9 @@ class PlaybackManager(
                 userPreferences.setRepeatMode(persistedRepeatMode)
             } catch (_: Exception) {}
         }
+        if (isCastPlaybackActive) {
+            com.example.cast.CastManager.activeInstance?.syncUpcomingQueue()
+        }
         updateNotificationLayout()
         com.example.widget.WidgetUpdateManager.updateAllWidgets(context, _playbackState.value)
     }
@@ -2088,6 +2243,9 @@ class PlaybackManager(
                     queuedSongRepeatCounts = updatedQueued
                 )
             }
+            if (isCastPlaybackActive) {
+                com.example.cast.CastManager.activeInstance?.syncUpcomingQueue()
+            }
             updateNotificationLayout()
             com.example.widget.WidgetUpdateManager.updateAllWidgets(context, _playbackState.value)
         } else {
@@ -2097,6 +2255,9 @@ class PlaybackManager(
                 currentState.queuedSongRepeatCounts + (song.id to clampedCount)
             }
             _playbackState.value = currentState.copy(queuedSongRepeatCounts = updatedQueued)
+            if (isCastPlaybackActive) {
+                com.example.cast.CastManager.activeInstance?.syncUpcomingQueue()
+            }
         }
     }
 
@@ -2126,6 +2287,9 @@ class PlaybackManager(
                 songRepeatTargetSongId = null,
                 songRepeatRemainingCount = 0
             )
+            if (isCastPlaybackActive) {
+                com.example.cast.CastManager.activeInstance?.syncUpcomingQueue()
+            }
             updateNotificationLayout()
             com.example.widget.WidgetUpdateManager.updateAllWidgets(context, _playbackState.value)
         }
@@ -2319,7 +2483,7 @@ class PlaybackManager(
             if (isCastPlaybackActive) {
                 val targetSong = selectQueueIndexForRemoteCast(index)
                 if (targetSong != null) {
-                    com.example.cast.CastManager.activeInstance?.castSong(targetSong, 0L)
+                    com.example.cast.CastManager.activeInstance?.castSong(targetSong, 0L, queueIndex = index)
                 }
                 persistPlaybackStateNow()
                 return
@@ -2433,7 +2597,9 @@ class PlaybackManager(
                 player.pause()
                 stopProgressTracker()
                 if (startPlayback) {
-                    com.example.cast.CastManager.activeInstance?.castSong(selectedSongFromQueue, safeInitialPos)
+                    com.example.cast.CastManager.activeInstance?.castSong(selectedSongFromQueue, safeInitialPos, queueIndex = actualIndex)
+                } else {
+                    com.example.cast.CastManager.activeInstance?.syncUpcomingQueue()
                 }
             } else if (startPlayback && effectiveFadeInMs > 0) {
                 playWithFade(effectiveFadeInMs)
@@ -3441,6 +3607,14 @@ class PlaybackManager(
             }
 
             override fun onIsPlayingChanged(isPlaying: Boolean) {
+                // Prevent transient UI/notification/widget pause flicker during instant audio output re-bind
+                if (isRebindingAudioRoute && !isPlaying) {
+                    return
+                }
+                // While casting remotely, remote playback state is owned by syncRemoteCastPlaybackState
+                if (isCastPlaybackActive && !isPlaying) {
+                    return
+                }
                 // Issue #8 Fix: During an overlapping crossfade, seeking `player` to the incoming track
                 // briefly puts `player` into STATE_BUFFERING (so `isPlaying` is transiently false while
                 // `playWhenReady` is still true and `crossfadePlayer` is actively playing).
@@ -3499,6 +3673,14 @@ class PlaybackManager(
             override fun onMediaItemTransition(mediaItem: MediaItem?, reason: Int) {
                 if (mediaItem == null) return
                 if (isSleepTimerFinalStopping) return
+                if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.M &&
+                    currentPreferredDevice != null &&
+                    !isCastPlaybackActive
+                ) {
+                    try {
+                        player.setPreferredAudioDevice(currentPreferredDevice)
+                    } catch (_: Exception) {}
+                }
                 val targetMediaId = mediaItem.mediaId?.toLongOrNull()
                 val currentSongId = _playbackState.value.currentSong?.id
 
@@ -4915,7 +5097,7 @@ class PlaybackManager(
             if (targetIdx >= 0) {
                 val nextSong = selectQueueIndexForRemoteCast(targetIdx)
                 if (nextSong != null) {
-                    com.example.cast.CastManager.activeInstance?.castSong(nextSong, 0L)
+                    com.example.cast.CastManager.activeInstance?.castSong(nextSong, 0L, queueIndex = targetIdx)
                 }
             }
             return
@@ -4992,7 +5174,7 @@ class PlaybackManager(
             if (targetIdx >= 0) {
                 val prevSong = selectQueueIndexForRemoteCast(targetIdx)
                 if (prevSong != null) {
-                    com.example.cast.CastManager.activeInstance?.castSong(prevSong, 0L)
+                    com.example.cast.CastManager.activeInstance?.castSong(prevSong, 0L, queueIndex = targetIdx)
                 }
             }
             return
@@ -5151,9 +5333,14 @@ class PlaybackManager(
         fadeJob = null
         player.volume = 1.0f
 
-        val wasPlaying = player.isPlaying || player.playWhenReady || _playbackState.value.isPlaying
+        val castingNow = isCastPlaybackActive
+        val wasPlaying = if (castingNow) {
+            _playbackState.value.isPlaying
+        } else {
+            player.isPlaying || player.playWhenReady || _playbackState.value.isPlaying
+        }
         val currentSong = _playbackState.value.currentSong
-        val currentPos = player.currentPosition
+        val currentPos = if (castingNow) currentPositionMs else player.currentPosition
         val safePos = if (currentPos > 0L && currentPos != C.TIME_UNSET) currentPos else _playbackState.value.positionMs.coerceAtLeast(0L)
 
         val newQueue = if (newShuffle) {
@@ -5174,6 +5361,7 @@ class PlaybackManager(
             queueIndex = newIndex,
             currentSong = targetSong,
             positionMs = safePos,
+            isPlaying = wasPlaying,
             playbackError = null
         )
 
@@ -5182,7 +5370,11 @@ class PlaybackManager(
             val safeIndex = newIndex.coerceIn(mediaItems.indices)
             player.setMediaItems(mediaItems, safeIndex, safePos)
             player.prepare()
-            if (wasPlaying) {
+            if (castingNow) {
+                player.playWhenReady = false
+                player.pause()
+                com.example.cast.CastManager.activeInstance?.syncUpcomingQueue()
+            } else if (wasPlaying) {
                 play()
             } else {
                 player.pause()
@@ -5870,20 +6062,50 @@ class PlaybackManager(
 
     fun setPreferredAudioDevice(deviceInfo: android.media.AudioDeviceInfo?) {
         if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.M) {
+            val looper = player.applicationLooper
+            val handler = android.os.Handler(looper)
             val applyRoute = {
                 try {
                     currentPreferredDevice = deviceInfo
-                    player.setPreferredAudioDevice(deviceInfo)
-                    _crossfadePlayer?.setPreferredAudioDevice(deviceInfo)
+                    val shouldRebindActiveAudioTrack = !isCastPlaybackActive &&
+                        player.playbackState != Player.STATE_IDLE &&
+                        (player.isPlaying || player.playWhenReady)
+
+                    if (shouldRebindActiveAudioTrack) {
+                        // Force AudioFlinger / OEM HAL to flush buffered AudioTrack frames and bind
+                        // immediately to the newly selected output on the very first tap.
+                        isRebindingAudioRoute = true
+                        audioRouteRebindResetRunnable?.let { handler.removeCallbacks(it) }
+                        val resumePos = if (player.currentPosition >= 0L && player.currentPosition != C.TIME_UNSET) {
+                            player.currentPosition
+                        } else {
+                            currentPositionMs.coerceAtLeast(0L)
+                        }
+                        player.pause()
+                        player.setPreferredAudioDevice(null)
+                        player.setPreferredAudioDevice(deviceInfo)
+                        _crossfadePlayer?.setPreferredAudioDevice(null)
+                        _crossfadePlayer?.setPreferredAudioDevice(deviceInfo)
+                        player.seekTo(resumePos)
+                        player.play()
+                        val resetTask = Runnable { isRebindingAudioRoute = false }
+                        audioRouteRebindResetRunnable = resetTask
+                        handler.postDelayed(resetTask, 180L)
+                    } else {
+                        player.setPreferredAudioDevice(null)
+                        player.setPreferredAudioDevice(deviceInfo)
+                        _crossfadePlayer?.setPreferredAudioDevice(null)
+                        _crossfadePlayer?.setPreferredAudioDevice(deviceInfo)
+                    }
                 } catch (e: Exception) {
+                    isRebindingAudioRoute = false
                     e.printStackTrace()
                 }
             }
-            val looper = player.applicationLooper
             if (android.os.Looper.myLooper() == looper) {
                 applyRoute()
             } else {
-                android.os.Handler(looper).post { applyRoute() }
+                handler.post { applyRoute() }
             }
         }
     }
@@ -5914,19 +6136,93 @@ class PlaybackManager(
     }
 
     /**
-     * Computes the upcoming song in the active queue for seamless Google Cast pre-queuing.
+     * Authoritatively computes the next track to play while casting, honoring active repeat-one
+     * remaining counts, sequential queue order, and Repeat All wrapping.
      */
-    fun peekUpcomingSongForCast(): Song? {
+    fun peekUpcomingTrackForCast(): com.example.cast.CastUpcomingTrack? {
         val state = _playbackState.value
         val queue = state.queue
         if (queue.isEmpty()) return null
+        val curIdx = state.queueIndex.coerceIn(queue.indices)
+        if (state.repeatMode == Player.REPEAT_MODE_ONE && repeatOneRemainingPlays > 0) {
+            return com.example.cast.CastUpcomingTrack(
+                song = queue[curIdx],
+                queueIndex = curIdx,
+                isRepeatOfCurrent = true
+            )
+        }
         val nextIdx = when {
-            state.repeatMode == Player.REPEAT_MODE_ONE -> state.queueIndex.coerceIn(queue.indices)
-            state.queueIndex + 1 < queue.size -> state.queueIndex + 1
+            curIdx + 1 < queue.size -> curIdx + 1
             state.repeatMode == Player.REPEAT_MODE_ALL -> 0
             else -> -1
         }
-        return if (nextIdx in queue.indices) queue[nextIdx] else null
+        return if (nextIdx in queue.indices) {
+            com.example.cast.CastUpcomingTrack(
+                song = queue[nextIdx],
+                queueIndex = nextIdx,
+                isRepeatOfCurrent = false
+            )
+        } else {
+            null
+        }
+    }
+
+    /**
+     * Computes the upcoming song in the active queue for seamless Google Cast pre-queuing.
+     */
+    fun peekUpcomingSongForCast(): Song? = peekUpcomingTrackForCast()?.song
+
+    /**
+     * Consumes per-song repeat state (decrementing repeatOneRemainingPlays or activating any
+     * queuedSongRepeatCounts for the entered song) and advances remote Cast playback state cleanly.
+     */
+    private fun consumeCastRepeatAndAdvance(expected: com.example.cast.CastUpcomingTrack): Song? {
+        val state = _playbackState.value
+        if (expected.isRepeatOfCurrent) {
+            val remainingAfterThisPlay = (repeatOneRemainingPlays - 1).coerceAtLeast(0)
+            if (remainingAfterThisPlay > 0) {
+                repeatOneRemainingPlays = remainingAfterThisPlay
+                _playbackState.value = _playbackState.value.copy(
+                    repeatMode = Player.REPEAT_MODE_ONE,
+                    songRepeatTargetSongId = expected.song.id,
+                    songRepeatRemainingCount = remainingAfterThisPlay
+                )
+            } else {
+                val restoreMode = (preSongRepeatMode ?: Player.REPEAT_MODE_OFF).let {
+                    if (it == Player.REPEAT_MODE_ONE) Player.REPEAT_MODE_OFF else it
+                }
+                preSongRepeatMode = null
+                repeatOneTargetSongId = null
+                repeatOneRemainingPlays = 0
+                try { player.repeatMode = restoreMode } catch (_: Exception) {}
+                _playbackState.value = _playbackState.value.copy(
+                    repeatMode = restoreMode,
+                    songRepeatTargetSongId = null,
+                    songRepeatRemainingCount = 0
+                )
+            }
+            return selectQueueIndexForRemoteCast(expected.queueIndex)
+        }
+
+        // Advancing to a subsequent queue item: activate any queued per-song repeat count if configured
+        val queuedRepeat = state.queuedSongRepeatCounts[expected.song.id] ?: 0
+        if (queuedRepeat > 0) {
+            if (state.repeatMode != Player.REPEAT_MODE_ONE) {
+                preSongRepeatMode = state.repeatMode
+            }
+            repeatOneTargetSongId = expected.song.id
+            repeatOneRemainingPlays = queuedRepeat
+            try { player.repeatMode = Player.REPEAT_MODE_ONE } catch (_: Exception) {}
+            _playbackState.value = _playbackState.value.copy(
+                repeatMode = Player.REPEAT_MODE_ONE,
+                songRepeatTargetSongId = expected.song.id,
+                songRepeatRemainingCount = queuedRepeat,
+                queuedSongRepeatCounts = state.queuedSongRepeatCounts - expected.song.id
+            )
+        } else if (state.repeatMode == Player.REPEAT_MODE_ONE || repeatOneRemainingPlays > 0) {
+            turnRepeatOneOff()
+        }
+        return selectQueueIndexForRemoteCast(expected.queueIndex)
     }
 
     /**
@@ -5940,6 +6236,9 @@ class PlaybackManager(
         }
         castManager.nextSongProvider = {
             peekUpcomingSongForCast()
+        }
+        castManager.upcomingTrackProvider = {
+            peekUpcomingTrackForCast()
         }
         castManager.onRemotePlaybackTick = { posMs, isPlaying ->
             syncRemoteCastPlaybackState(posMs, isPlaying)
@@ -5956,35 +6255,42 @@ class PlaybackManager(
             updateNotificationLayout()
             MusicPlaybackService.instance?.triggerNotificationUpdate()
         }
-        castManager.onRemoteAutoAdvancedToSong = { newSongId ->
-            val state = _playbackState.value
-            val nextIdx = state.queue.indexOfFirst { it.id == newSongId }
-            if (nextIdx in state.queue.indices) {
-                val activeSong = selectQueueIndexForRemoteCast(nextIdx)
+        val handleRemoteAutoAdvance: (Long, Int?) -> Unit = { newSongId, targetQueueIndex ->
+            val expected = peekUpcomingTrackForCast()
+            if (expected == null) {
+                // Queue ended (e.g., user removed trailing items while casting)
+                castManager.setRemotePlayState(false)
+                syncRemoteCastPlaybackState(0L, false)
+            } else if (!expected.isRepeatOfCurrent &&
+                expected.song.id == newSongId &&
+                (targetQueueIndex == null || targetQueueIndex == expected.queueIndex)
+            ) {
+                val activeSong = consumeCastRepeatAndAdvance(expected)
                 if (activeSong != null) {
                     castManager.onSyncedAutoAdvance(activeSong, peekUpcomingSongForCast())
                 }
+            } else {
+                // Remote receiver moved to a stale pre-queued item; immediately enforce the user's queue!
+                val activeSong = consumeCastRepeatAndAdvance(expected)
+                if (activeSong != null) {
+                    castManager.castSong(activeSong, 0L, queueIndex = expected.queueIndex)
+                }
             }
+        }
+        castManager.onRemoteAutoAdvancedToTrack = handleRemoteAutoAdvance
+        castManager.onRemoteAutoAdvancedToSong = { newSongId ->
+            handleRemoteAutoAdvance(newSongId, null)
         }
         castManager.onRemoteTrackFinished = {
             if (castManager.isCastingRemote) {
-                val state = _playbackState.value
-                val queue = state.queue
-                if (queue.isNotEmpty()) {
-                    val nextIdx = when {
-                        state.repeatMode == Player.REPEAT_MODE_ONE -> state.queueIndex.coerceIn(queue.indices)
-                        state.queueIndex + 1 < queue.size -> state.queueIndex + 1
-                        state.repeatMode == Player.REPEAT_MODE_ALL -> 0
-                        else -> -1
+                val expected = peekUpcomingTrackForCast()
+                if (expected != null) {
+                    val nextSong = consumeCastRepeatAndAdvance(expected)
+                    if (nextSong != null) {
+                        castManager.castSong(nextSong, 0L, queueIndex = expected.queueIndex)
                     }
-                    if (nextIdx >= 0) {
-                        val nextSong = selectQueueIndexForRemoteCast(nextIdx)
-                        if (nextSong != null) {
-                            castManager.castSong(nextSong, 0L)
-                        }
-                    } else {
-                        syncRemoteCastPlaybackState(0L, false)
-                    }
+                } else {
+                    syncRemoteCastPlaybackState(0L, false)
                 }
             }
         }

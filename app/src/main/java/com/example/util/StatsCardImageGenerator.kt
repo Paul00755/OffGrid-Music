@@ -9,12 +9,16 @@ import android.net.Uri
 import android.os.Build
 import android.os.Environment
 import android.provider.MediaStore
+import android.text.Layout
+import android.text.StaticLayout
 import android.text.TextPaint
 import android.text.TextUtils
 import android.widget.Toast
 import androidx.core.content.FileProvider
+import com.example.R
 import com.example.data.model.Song
 import com.example.data.model.WrappedData
+import com.example.ui.components.ArtworkResolutionCache
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import java.io.File
@@ -35,7 +39,8 @@ object StatsCardImageGenerator {
         val canvas = Canvas(bitmap)
 
         val topSong = wrappedData.topSong
-        val heroArtBitmap = if (topSong != null) loadAlbumArtBitmap(context, topSong, 240) else null
+        val heroArtBitmap = if (topSong != null) loadAlbumArtBitmap(context, topSong, 512) else null
+        val appLogoBitmap = loadAppLogoBitmap(context)
         val dominantArtColor = extractDominantVibrantColor(heroArtBitmap) ?: Color.parseColor("#E2C9A8")
 
         // Subtle high-legibility editorial accent derived from album art (blended with warm alabaster)
@@ -90,32 +95,58 @@ object StatsCardImageGenerator {
         // --- TOP EDITORIAL MASTHEAD ---
         var currentY = 92f
 
+        val logoBorderPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            style = Paint.Style.STROKE
+            strokeWidth = 1.2f
+            color = Color.parseColor("#2AFFFFFF")
+        }
+        val mastLogoSize = 38f
+        val brandTextStartX = if (appLogoBitmap != null) {
+            val mastLogoRect = RectF(
+                60f,
+                currentY - 30f,
+                60f + mastLogoSize,
+                currentY - 30f + mastLogoSize
+            )
+            val scaledLogo = Bitmap.createScaledBitmap(appLogoBitmap, mastLogoSize.toInt(), mastLogoSize.toInt(), true)
+            drawRoundedBitmap(canvas, scaledLogo, mastLogoRect, 10f)
+            canvas.drawRoundRect(mastLogoRect, 10f, 10f, logoBorderPaint)
+            60f + mastLogoSize + 14f
+        } else {
+            60f
+        }
+
         val mastheadPaint = TextPaint(Paint.ANTI_ALIAS_FLAG).apply {
             color = Color.WHITE
-            textSize = 24f
+            textSize = 25f
             typeface = Typeface.create(Typeface.DEFAULT, Typeface.BOLD)
-            letterSpacing = 0.14f
+            letterSpacing = 0.04f
         }
-        canvas.drawText("OFFGRID", 60f, currentY, mastheadPaint)
+        val brandTitle = "OffGrid Music"
+        canvas.drawText(brandTitle, brandTextStartX, currentY - 2f, mastheadPaint)
 
+        val brandWidth = mastheadPaint.measureText(brandTitle)
         val mastSubPaint = TextPaint(Paint.ANTI_ALIAS_FLAG).apply {
             color = mutedTextColor
-            textSize = 18f
+            textSize = 16.5f
             typeface = Typeface.create(Typeface.DEFAULT, Typeface.NORMAL)
-            letterSpacing = 0.12f
+            letterSpacing = 0.10f
         }
-        canvas.drawText("LISTENING RECAP", 214f, currentY - 1f, mastSubPaint)
+        val mastRecapX = brandTextStartX + brandWidth + 16f
+        val mastRecapLabel = "•  LISTENING RECAP"
+        canvas.drawText(mastRecapLabel, mastRecapX, currentY - 3f, mastSubPaint)
+        val mastRightEdge = mastRecapX + mastSubPaint.measureText(mastRecapLabel)
 
         // Right Timeframe Badge Pill
         val periodText = timePeriodTitle.uppercase()
         val periodTextPaint = TextPaint(Paint.ANTI_ALIAS_FLAG).apply {
             color = accentColor
-            textSize = 19f
+            textSize = 18.5f
             typeface = Typeface.create(Typeface.DEFAULT, Typeface.BOLD)
             letterSpacing = 0.08f
         }
-        val maxPeriodWidth = (CARD_WIDTH - 60f) - 480f
-        var currentTextSize = 19f
+        val maxPeriodWidth = ((CARD_WIDTH - 60f) - (mastRightEdge + 22f)).coerceAtLeast(160f)
+        var currentTextSize = 18.5f
         while (periodTextPaint.measureText(periodText) > maxPeriodWidth - 36f && currentTextSize > 12f) {
             currentTextSize -= 1f
             periodTextPaint.textSize = currentTextSize
@@ -123,9 +154,9 @@ object StatsCardImageGenerator {
         val measuredPeriodW = periodTextPaint.measureText(periodText)
         val periodPillRect = RectF(
             (CARD_WIDTH - 60f) - measuredPeriodW - 36f,
-            currentY - 30f,
+            currentY - 31f,
             CARD_WIDTH - 60f,
-            currentY + 14f
+            currentY + 13f
         )
         val periodPillBg = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = elevatedSurfaceColor }
         val periodPillStroke = Paint(Paint.ANTI_ALIAS_FLAG).apply {
@@ -135,7 +166,7 @@ object StatsCardImageGenerator {
         }
         canvas.drawRoundRect(periodPillRect, 22f, 22f, periodPillBg)
         canvas.drawRoundRect(periodPillRect, 22f, 22f, periodPillStroke)
-        canvas.drawText(periodText, periodPillRect.left + 18f, currentY - 1f, periodTextPaint)
+        canvas.drawText(periodText, periodPillRect.left + 18f, currentY - 2f, periodTextPaint)
 
         // Masthead rule
         val rulePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
@@ -143,10 +174,10 @@ object StatsCardImageGenerator {
             strokeWidth = 1.5f
         }
         canvas.drawLine(60f, currentY + 30f, CARD_WIDTH - 60f, currentY + 30f, rulePaint)
-        currentY += 62f
+        currentY += 60f
 
         // --- HERO METRICS ROW: TOTAL TIME (LEFT) + STREAK (RIGHT) ---
-        val heroRowHeight = 236f
+        val heroRowHeight = 230f
         val leftBentoRect = RectF(60f, currentY, 668f, currentY + heroRowHeight)
         val rightBentoRect = RectF(688f, currentY, CARD_WIDTH - 60f, currentY + heroRowHeight)
 
@@ -179,7 +210,7 @@ object StatsCardImageGenerator {
             durSize -= 2f
             bigValPaint.textSize = durSize
         }
-        canvas.drawText(durationFormatted, leftBentoRect.left + 30f, currentY + 136f, bigValPaint)
+        canvas.drawText(durationFormatted, leftBentoRect.left + 30f, currentY + 134f, bigValPaint)
 
         val subMetricsPaint = TextPaint(Paint.ANTI_ALIAS_FLAG).apply {
             color = mutedTextColor
@@ -193,7 +224,7 @@ object StatsCardImageGenerator {
             leftBentoRect.width() - 60f,
             TextUtils.TruncateAt.END
         ).toString()
-        canvas.drawText(ellipsizedStatsRow, leftBentoRect.left + 30f, currentY + 196f, subMetricsPaint)
+        canvas.drawText(ellipsizedStatsRow, leftBentoRect.left + 30f, currentY + 192f, subMetricsPaint)
 
         // Right Card: Streak Record
         canvas.drawRoundRect(rightBentoRect, 22f, 22f, cardFillPaint)
@@ -221,30 +252,31 @@ object StatsCardImageGenerator {
         }
 
         val currentStreakStr = "${wrappedData.currentStreakDays}d"
-        canvas.drawText(currentStreakStr, rightBentoRect.left + 26f, currentY + 98f, streakValPaint)
-        canvas.drawText("CURRENT", rightBentoRect.right - 26f, currentY + 92f, streakSubPaint)
+        canvas.drawText(currentStreakStr, rightBentoRect.left + 26f, currentY + 96f, streakValPaint)
+        canvas.drawText("CURRENT", rightBentoRect.right - 26f, currentY + 90f, streakSubPaint)
 
         canvas.drawLine(
             rightBentoRect.left + 26f,
-            currentY + 124f,
+            currentY + 120f,
             rightBentoRect.right - 26f,
-            currentY + 124f,
+            currentY + 120f,
             rulePaint
         )
 
-        canvas.drawText("BEST RECORD", rightBentoRect.left + 26f, currentY + 158f, eyebrowPaint)
+        canvas.drawText("BEST RECORD", rightBentoRect.left + 26f, currentY + 154f, eyebrowPaint)
         val bestStreakStr = "${wrappedData.longestStreakDays}d"
-        canvas.drawText(bestStreakStr, rightBentoRect.left + 26f, currentY + 208f, streakValPaint)
-        canvas.drawText("ALL-TIME", rightBentoRect.right - 26f, currentY + 202f, streakSubPaint)
+        canvas.drawText(bestStreakStr, rightBentoRect.left + 26f, currentY + 204f, streakValPaint)
+        canvas.drawText("ALL-TIME", rightBentoRect.right - 26f, currentY + 198f, streakSubPaint)
 
         currentY += heroRowHeight + 22f
 
         // --- LISTENER PROFILE & PEAK WINDOW STRIP ---
-        val personaCardRect = RectF(60f, currentY, CARD_WIDTH - 60f, currentY + 108f)
+        val personaCardHeight = 104f
+        val personaCardRect = RectF(60f, currentY, CARD_WIDTH - 60f, currentY + personaCardHeight)
         canvas.drawRoundRect(personaCardRect, 20f, 20f, cardFillPaint)
         canvas.drawRoundRect(personaCardRect, 20f, 20f, cardStrokePaint)
 
-        canvas.drawText("LISTENER PROFILE", personaCardRect.left + 28f, currentY + 38f, eyebrowPaint)
+        canvas.drawText("LISTENER PROFILE", personaCardRect.left + 28f, currentY + 36f, eyebrowPaint)
 
         val personaValPaint = TextPaint(Paint.ANTI_ALIAS_FLAG).apply {
             color = Color.WHITE
@@ -259,7 +291,7 @@ object StatsCardImageGenerator {
             personaMaxW,
             TextUtils.TruncateAt.END
         ).toString()
-        canvas.drawText(personaTitleStr, personaCardRect.left + 28f, currentY + 82f, personaValPaint)
+        canvas.drawText(personaTitleStr, personaCardRect.left + 28f, currentY + 79f, personaValPaint)
 
         val vibeTextPaint = TextPaint(Paint.ANTI_ALIAS_FLAG).apply {
             color = accentColor
@@ -269,9 +301,9 @@ object StatsCardImageGenerator {
         val vibeTextW = vibeTextPaint.measureText(vibeBadgeText)
         val vibePillRect = RectF(
             personaCardRect.right - vibeTextW - 52f,
-            currentY + 30f,
+            currentY + 28f,
             personaCardRect.right - 24f,
-            currentY + 78f
+            currentY + 76f
         )
         val vibePillBg = Paint(Paint.ANTI_ALIAS_FLAG).apply {
             color = Color.argb(30, Color.red(accentColor), Color.green(accentColor), Color.blue(accentColor))
@@ -279,27 +311,27 @@ object StatsCardImageGenerator {
         canvas.drawRoundRect(vibePillRect, 24f, 24f, vibePillBg)
         canvas.drawText(vibeBadgeText, vibePillRect.left + 22f, vibePillRect.centerY() + 7f, vibeTextPaint)
 
-        currentY += 130f
+        currentY += personaCardHeight + 24f
 
-        // --- #1 MOST PLAYED TRACK SPOTLIGHT ---
-        val anthemCardHeight = 204f
+        // --- #1 MOST PLAYED TRACK SPOTLIGHT (PROMINENT HERO CARD) ---
+        val anthemCardHeight = 314f
         val anthemCardRect = RectF(60f, currentY, CARD_WIDTH - 60f, currentY + anthemCardHeight)
         val anthemFillPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = elevatedSurfaceColor }
-        canvas.drawRoundRect(anthemCardRect, 22f, 22f, anthemFillPaint)
-        canvas.drawRoundRect(anthemCardRect, 22f, 22f, cardStrokePaint)
+        canvas.drawRoundRect(anthemCardRect, 24f, 24f, anthemFillPaint)
+        canvas.drawRoundRect(anthemCardRect, 24f, 24f, cardStrokePaint)
 
-        val artSize = 156f
+        val artSize = 258f
         val artRect = RectF(
-            anthemCardRect.left + 24f,
-            anthemCardRect.top + 24f,
-            anthemCardRect.left + 24f + artSize,
-            anthemCardRect.top + 24f + artSize
+            anthemCardRect.left + 28f,
+            anthemCardRect.top + 28f,
+            anthemCardRect.left + 28f + artSize,
+            anthemCardRect.top + 28f + artSize
         )
 
-        // Subtle matte vinyl disc peeking right of album sleeve
-        val vinylCenterX = artRect.right - 14f
+        // Subtle matte vinyl disc peeking right of enlarged album sleeve
+        val vinylCenterX = artRect.right - 34f
         val vinylCenterY = artRect.centerY()
-        val vinylRadius = artSize * 0.46f
+        val vinylRadius = artSize * 0.42f
         val vinylDiscPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
             color = Color.parseColor("#0D0F12")
             style = Paint.Style.FILL
@@ -308,7 +340,7 @@ object StatsCardImageGenerator {
         val groovePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
             color = Color.parseColor("#1DFFFFFF")
             style = Paint.Style.STROKE
-            strokeWidth = 1.5f
+            strokeWidth = 1.6f
         }
         canvas.drawCircle(vinylCenterX, vinylCenterY, vinylRadius * 0.80f, groovePaint)
         canvas.drawCircle(vinylCenterX, vinylCenterY, vinylRadius * 0.58f, groovePaint)
@@ -319,86 +351,118 @@ object StatsCardImageGenerator {
         canvas.drawCircle(vinylCenterX, vinylCenterY, vinylRadius * 0.24f, vinylCenterLabelPaint)
         canvas.drawCircle(vinylCenterX, vinylCenterY, vinylRadius * 0.08f, vinylDiscPaint)
 
-        val textStartX = artRect.right + 76f
-        val textMaxW = anthemCardRect.right - textStartX - 28f
+        val textStartX = artRect.right + 98f
+        val textMaxW = (anthemCardRect.right - textStartX - 28f).coerceAtLeast(220f)
 
         if (topSong != null) {
             if (heroArtBitmap != null) {
                 val scaledHeroArt = Bitmap.createScaledBitmap(heroArtBitmap, artSize.toInt(), artSize.toInt(), true)
-                drawRoundedBitmap(canvas, scaledHeroArt, artRect, 18f)
+                drawRoundedBitmap(canvas, scaledHeroArt, artRect, 22f)
             } else {
-                drawStylizedArtworkPlaceholder(canvas, artRect, 18f)
+                drawStylizedArtworkPlaceholder(canvas, artRect, 22f)
             }
             val sleeveBorderPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
                 style = Paint.Style.STROKE
-                strokeWidth = 1.5f
-                color = Color.parseColor("#33FFFFFF")
+                strokeWidth = 1.8f
+                color = Color.parseColor("#38FFFFFF")
             }
-            canvas.drawRoundRect(artRect, 18f, 18f, sleeveBorderPaint)
+            canvas.drawRoundRect(artRect, 22f, 22f, sleeveBorderPaint)
 
             val topLabelPaint = TextPaint(Paint.ANTI_ALIAS_FLAG).apply {
                 color = accentColor
-                textSize = 18f
+                textSize = 18.5f
                 typeface = Typeface.create(Typeface.DEFAULT, Typeface.BOLD)
                 letterSpacing = 0.14f
             }
-            canvas.drawText("NO. 01  •  MOST PLAYED", textStartX, anthemCardRect.top + 48f, topLabelPaint)
+            canvas.drawText("NO. 01  •  MOST PLAYED", textStartX, anthemCardRect.top + 54f, topLabelPaint)
 
             if (wrappedData.topSongPlayCount > 0) {
                 val playsBadgeStr = "${wrappedData.topSongPlayCount} PLAYS"
                 val playsBadgePaint = TextPaint(Paint.ANTI_ALIAS_FLAG).apply {
-                    color = mutedTextColor
-                    textSize = 17f
+                    color = accentColor
+                    textSize = 17.5f
                     typeface = Typeface.create(Typeface.DEFAULT, Typeface.BOLD)
-                    textAlign = Paint.Align.RIGHT
+                    letterSpacing = 0.06f
                 }
-                canvas.drawText(playsBadgeStr, anthemCardRect.right - 26f, anthemCardRect.top + 48f, playsBadgePaint)
+                val playsW = playsBadgePaint.measureText(playsBadgeStr)
+                val playsPillRect = RectF(
+                    anthemCardRect.right - 26f - playsW - 24f,
+                    anthemCardRect.top + 29f,
+                    anthemCardRect.right - 26f,
+                    anthemCardRect.top + 63f
+                )
+                val playsPillBg = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+                    color = Color.argb(26, Color.red(accentColor), Color.green(accentColor), Color.blue(accentColor))
+                }
+                canvas.drawRoundRect(playsPillRect, 17f, 17f, playsPillBg)
+                canvas.drawText(playsBadgeStr, playsPillRect.left + 12f, playsPillRect.centerY() + 6f, playsBadgePaint)
             }
 
+            // Enlarged #1 Song Title (supports up to 2 crisp wrapped lines)
             val songTitlePaint = TextPaint(Paint.ANTI_ALIAS_FLAG).apply {
                 color = Color.WHITE
-                textSize = 36f
+                textSize = 48f
                 typeface = Typeface.create(Typeface.DEFAULT, Typeface.BOLD)
+                letterSpacing = -0.02f
             }
-            val titleEllipsized = TextUtils.ellipsize(topSong.displayTitle, songTitlePaint, textMaxW, TextUtils.TruncateAt.END).toString()
-            canvas.drawText(titleEllipsized, textStartX, anthemCardRect.top + 108f, songTitlePaint)
+            val titleLayout = StaticLayout.Builder.obtain(
+                topSong.displayTitle,
+                0,
+                topSong.displayTitle.length,
+                songTitlePaint,
+                textMaxW.toInt()
+            )
+                .setAlignment(Layout.Alignment.ALIGN_NORMAL)
+                .setMaxLines(2)
+                .setEllipsize(TextUtils.TruncateAt.END)
+                .setIncludePad(false)
+                .setLineSpacing(2f, 1.05f)
+                .build()
+
+            val titleTopY = anthemCardRect.top + if (titleLayout.lineCount == 1) 104f else 82f
+            canvas.save()
+            canvas.translate(textStartX, titleTopY)
+            titleLayout.draw(canvas)
+            canvas.restore()
 
             val artistPaint = TextPaint(Paint.ANTI_ALIAS_FLAG).apply {
-                color = Color.parseColor("#D5DAE4")
-                textSize = 24f
+                color = Color.parseColor("#DCE1EB")
+                textSize = 27f
                 typeface = Typeface.create(Typeface.DEFAULT, Typeface.NORMAL)
             }
+            val artistBaselineY = (titleTopY + titleLayout.height + 40f).coerceAtMost(anthemCardRect.bottom - 58f)
             val artistEllipsized = TextUtils.ellipsize(topSong.displayArtist, artistPaint, textMaxW, TextUtils.TruncateAt.END).toString()
-            canvas.drawText(artistEllipsized, textStartX, anthemCardRect.top + 146f, artistPaint)
+            canvas.drawText(artistEllipsized, textStartX, artistBaselineY, artistPaint)
 
             val albumSubPaint = TextPaint(Paint.ANTI_ALIAS_FLAG).apply {
-                color = subtleTextColor
-                textSize = 19f
+                color = mutedTextColor
+                textSize = 21f
             }
             val albumStr = if (topSong.album.isNotBlank() && !topSong.album.equals("<unknown>", ignoreCase = true)) {
                 topSong.album
             } else {
                 "Most repeated track"
             }
+            val albumBaselineY = (artistBaselineY + 34f).coerceAtMost(anthemCardRect.bottom - 26f)
             val albumEllipsized = TextUtils.ellipsize(albumStr, albumSubPaint, textMaxW, TextUtils.TruncateAt.END).toString()
-            canvas.drawText(albumEllipsized, textStartX, anthemCardRect.top + 178f, albumSubPaint)
+            canvas.drawText(albumEllipsized, textStartX, albumBaselineY, albumSubPaint)
         } else {
-            drawStylizedArtworkPlaceholder(canvas, artRect, 18f)
-            canvas.drawText("NO. 01  •  MOST PLAYED", textStartX, anthemCardRect.top + 54f, eyebrowPaint)
+            drawStylizedArtworkPlaceholder(canvas, artRect, 22f)
+            canvas.drawText("NO. 01  •  MOST PLAYED", textStartX, anthemCardRect.top + 60f, eyebrowPaint)
             val songTitlePaint = TextPaint(Paint.ANTI_ALIAS_FLAG).apply {
                 color = Color.WHITE
-                textSize = 32f
+                textSize = 40f
                 typeface = Typeface.create(Typeface.DEFAULT, Typeface.BOLD)
             }
-            canvas.drawText("Start playing your library", textStartX, anthemCardRect.top + 108f, songTitlePaint)
+            canvas.drawText("Start playing your library", textStartX, anthemCardRect.top + 136f, songTitlePaint)
             val artistPaint = TextPaint(Paint.ANTI_ALIAS_FLAG).apply {
                 color = mutedTextColor
-                textSize = 22f
+                textSize = 24f
             }
-            canvas.drawText("Your top track will appear here", textStartX, anthemCardRect.top + 146f, artistPaint)
+            canvas.drawText("Your top track will appear here", textStartX, anthemCardRect.top + 180f, artistPaint)
         }
 
-        currentY += anthemCardHeight + 32f
+        currentY += anthemCardHeight + 30f
 
         // --- TOP TRACKS LEADERBOARD (SINGLE UNIFIED EDITORIAL TABLE) ---
         canvas.drawText("TOP ROTATION", 64f, currentY + 18f, eyebrowPaint)
@@ -423,13 +487,13 @@ object StatsCardImageGenerator {
 
         val topSongsList = wrappedData.topSongs.take(5)
         val maxPlaysInList = (topSongsList.firstOrNull()?.playCount ?: 1).coerceAtLeast(1)
-        val rowHeight = 90f
-        val listCardHeight = (topSongsList.size.coerceAtLeast(1) * rowHeight) + 12f
+        val rowHeight = 96f
+        val listCardHeight = (topSongsList.size.coerceAtLeast(1) * rowHeight) + 16f
         val listCardRect = RectF(60f, currentY, CARD_WIDTH - 60f, currentY + listCardHeight)
         canvas.drawRoundRect(listCardRect, 22f, 22f, cardFillPaint)
         canvas.drawRoundRect(listCardRect, 22f, 22f, cardStrokePaint)
 
-        var rowY = currentY + 6f
+        var rowY = currentY + 8f
         topSongsList.forEachIndexed { index, song ->
             val rowTop = rowY
             val rowCenterY = rowTop + rowHeight / 2f
@@ -447,19 +511,20 @@ object StatsCardImageGenerator {
             }
             canvas.drawText(String.format("%02d", index + 1), listCardRect.left + 40f, rowCenterY + 8f, rankPaint)
 
-            // Mini Album Art Thumbnail (54x54)
-            val thumbSize = 54f
+            // Mini Album Art Thumbnail (58x58)
+            val thumbSize = 58f
             val thumbRect = RectF(
                 listCardRect.left + 74f,
                 rowCenterY - thumbSize / 2f,
                 listCardRect.left + 74f + thumbSize,
                 rowCenterY + thumbSize / 2f
             )
-            val thumbBmp = loadAlbumArtBitmap(context, song, thumbSize.toInt())
+            val thumbBmp = loadAlbumArtBitmap(context, song, 144)
             if (thumbBmp != null) {
-                drawRoundedBitmap(canvas, thumbBmp, thumbRect, 11f)
+                val scaledThumb = Bitmap.createScaledBitmap(thumbBmp, thumbSize.toInt(), thumbSize.toInt(), true)
+                drawRoundedBitmap(canvas, scaledThumb, thumbRect, 12f)
             } else {
-                drawStylizedArtworkPlaceholder(canvas, thumbRect, 11f)
+                drawStylizedArtworkPlaceholder(canvas, thumbRect, 12f)
             }
 
             val rowTitlePaint = TextPaint(Paint.ANTI_ALIAS_FLAG).apply {
@@ -473,7 +538,7 @@ object StatsCardImageGenerator {
             }
 
             val textLeft = thumbRect.right + 18f
-            val maxTextW2 = listCardRect.width() - 328f
+            val maxTextW2 = listCardRect.width() - 332f
             val itemTitle = TextUtils.ellipsize(song.displayTitle, rowTitlePaint, maxTextW2, TextUtils.TruncateAt.END).toString()
             val itemArtist = TextUtils.ellipsize(song.displayArtist, rowArtistPaint, maxTextW2, TextUtils.TruncateAt.END).toString()
 
@@ -512,15 +577,31 @@ object StatsCardImageGenerator {
 
         // --- MINIMAL EDITORIAL FOOTER ---
         val footerY = CARD_HEIGHT - 64f
-        canvas.drawLine(60f, footerY - 28f, (CARD_WIDTH - 60).toFloat(), footerY - 28f, rulePaint)
+        canvas.drawLine(60f, footerY - 30f, (CARD_WIDTH - 60).toFloat(), footerY - 30f, rulePaint)
+
+        val footerLogoSize = 30f
+        val footerBrandStartX = if (appLogoBitmap != null) {
+            val footerLogoRect = RectF(
+                60f,
+                footerY - 15f,
+                60f + footerLogoSize,
+                footerY - 15f + footerLogoSize
+            )
+            val scaledFooterLogo = Bitmap.createScaledBitmap(appLogoBitmap, footerLogoSize.toInt(), footerLogoSize.toInt(), true)
+            drawRoundedBitmap(canvas, scaledFooterLogo, footerLogoRect, 8f)
+            canvas.drawRoundRect(footerLogoRect, 8f, 8f, logoBorderPaint)
+            60f + footerLogoSize + 12f
+        } else {
+            60f
+        }
 
         val footerLeftPaint = TextPaint(Paint.ANTI_ALIAS_FLAG).apply {
             color = Color.WHITE
-            textSize = 20f
+            textSize = 21f
             typeface = Typeface.create(Typeface.DEFAULT, Typeface.BOLD)
-            letterSpacing = 0.06f
+            letterSpacing = 0.03f
         }
-        canvas.drawText("OFFGRID", 60f, footerY + 8f, footerLeftPaint)
+        canvas.drawText("OffGrid Music", footerBrandStartX, footerY + 8f, footerLeftPaint)
 
         val footerRightPaint = TextPaint(Paint.ANTI_ALIAS_FLAG).apply {
             color = subtleTextColor
@@ -530,6 +611,14 @@ object StatsCardImageGenerator {
         canvas.drawText("Local Listening Archive", CARD_WIDTH - 60f, footerY + 8f, footerRightPaint)
 
         return@withContext bitmap
+    }
+
+    private fun loadAppLogoBitmap(context: Context): Bitmap? {
+        return try {
+            BitmapFactory.decodeResource(context.resources, R.drawable.app_logo)
+        } catch (_: Exception) {
+            null
+        }
     }
 
     private fun drawStylizedArtworkPlaceholder(canvas: Canvas, rect: RectF, cornerRadius: Float) {
@@ -586,33 +675,58 @@ object StatsCardImageGenerator {
         }
     }
 
-    private fun loadAlbumArtBitmap(context: Context, song: Song, targetSize: Int): Bitmap? {
+    private fun decodeFileHighRes(filePath: String, targetSize: Int): Bitmap? {
+        val file = File(filePath)
+        if (!file.exists() || file.length() <= 0L) return null
+        val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+        BitmapFactory.decodeFile(filePath, bounds)
+        var sample = 1
+        while (bounds.outWidth / (sample * 2) >= targetSize && bounds.outHeight / (sample * 2) >= targetSize) {
+            sample *= 2
+        }
+        val decodeOpts = BitmapFactory.Options().apply {
+            inSampleSize = sample
+            inPreferredConfig = Bitmap.Config.ARGB_8888
+        }
+        val decoded = BitmapFactory.decodeFile(filePath, decodeOpts) ?: return null
+        return Bitmap.createScaledBitmap(decoded, targetSize, targetSize, true)
+    }
+
+    private suspend fun loadAlbumArtBitmap(context: Context, song: Song, targetSize: Int): Bitmap? {
         try {
-            // 1. Check if cached artwork file exists
-            val cacheDir = File(context.cacheDir, "artworks")
-            val cacheFile = File(cacheDir, "${song.id}.jpg")
-            if (cacheFile.exists() && cacheFile.length() > 0) {
-                val decoded = BitmapFactory.decodeFile(cacheFile.absolutePath)
-                if (decoded != null) {
-                    return Bitmap.createScaledBitmap(decoded, targetSize, targetSize, true)
+            // 1. Prefer authoritative/cached high-res artwork (manual, hashed disk cache, embedded)
+            val authoritativeUri = try {
+                ArtworkResolutionCache.getOrCheckDisk(context, song.id, song.path)
+                    ?: ArtworkResolutionCache.getAuthoritativeArtwork(context, song)
+            } catch (_: Exception) {
+                null
+            }
+            if (!authoritativeUri.isNullOrBlank()) {
+                if (authoritativeUri.startsWith("file://")) {
+                    val filePath = Uri.parse(authoritativeUri).path
+                    if (!filePath.isNullOrBlank()) {
+                        decodeFileHighRes(filePath, targetSize)?.let { return it }
+                    }
+                } else if (authoritativeUri.startsWith("content://")) {
+                    try {
+                        context.contentResolver.openInputStream(Uri.parse(authoritativeUri))?.use { stream ->
+                            val decoded = BitmapFactory.decodeStream(stream)
+                            if (decoded != null) {
+                                return Bitmap.createScaledBitmap(decoded, targetSize, targetSize, true)
+                            }
+                        }
+                    } catch (_: Exception) {}
                 }
             }
 
-            // 2. Try loading from artworkUri
-            val uriToTry = song.artworkUri
-            if (!uriToTry.isNullOrBlank()) {
-                try {
-                    val uri = Uri.parse(uriToTry)
-                    context.contentResolver.openInputStream(uri)?.use { stream ->
-                        val decoded = BitmapFactory.decodeStream(stream)
-                        if (decoded != null) {
-                            return Bitmap.createScaledBitmap(decoded, targetSize, targetSize, true)
-                        }
-                    }
-                } catch (_: Exception) {}
+            // 2. Check legacy cached artwork file
+            val cacheDir = File(context.cacheDir, "artworks")
+            val cacheFile = File(cacheDir, "${song.id}.jpg")
+            if (cacheFile.exists() && cacheFile.length() > 0) {
+                decodeFileHighRes(cacheFile.absolutePath, targetSize)?.let { return it }
             }
 
-            // 3. Try reading embedded artwork from song file path
+            // 3. Try reading full-res embedded artwork from song file path
             if (song.path.isNotBlank() && File(song.path).exists()) {
                 val mmr = MediaMetadataRetriever()
                 try {
@@ -627,7 +741,10 @@ object StatsCardImageGenerator {
                             sample *= 2
                         }
 
-                        val decodeOpts = BitmapFactory.Options().apply { inSampleSize = sample }
+                        val decodeOpts = BitmapFactory.Options().apply {
+                            inSampleSize = sample
+                            inPreferredConfig = Bitmap.Config.ARGB_8888
+                        }
                         val decoded = BitmapFactory.decodeByteArray(artBytes, 0, artBytes.size, decodeOpts)
                         if (decoded != null) {
                             return Bitmap.createScaledBitmap(decoded, targetSize, targetSize, true)
@@ -636,6 +753,20 @@ object StatsCardImageGenerator {
                 } finally {
                     try { mmr.release() } catch (_: Exception) {}
                 }
+            }
+
+            // 4. Fallback to artworkUri
+            val uriToTry = song.artworkUri
+            if (!uriToTry.isNullOrBlank()) {
+                try {
+                    val uri = Uri.parse(uriToTry)
+                    context.contentResolver.openInputStream(uri)?.use { stream ->
+                        val decoded = BitmapFactory.decodeStream(stream)
+                        if (decoded != null) {
+                            return Bitmap.createScaledBitmap(decoded, targetSize, targetSize, true)
+                        }
+                    }
+                } catch (_: Exception) {}
             }
         } catch (_: Exception) {}
         return null

@@ -349,8 +349,8 @@ enum class JamPage { LANDING, CREATE, JOIN, INVITE, ACTIVE, PERMISSIONS }
 sealed interface JamUiState {
     data object Idle : JamUiState
     data object Loading : JamUiState
-    data class Error(val message: String) : JamUiState
-    data class Notice(val message: String) : JamUiState
+    data class Error(val message: String, val eventId: Long = System.nanoTime()) : JamUiState
+    data class Notice(val message: String, val eventId: Long = System.nanoTime()) : JamUiState
     data class VersionMismatch(
         val message: String,
         val currentVersion: String,

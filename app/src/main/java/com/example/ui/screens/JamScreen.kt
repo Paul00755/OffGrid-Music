@@ -174,7 +174,16 @@ fun JamScreen(
 ) {
     val context = LocalContext.current
     val page = controller?.page?.collectAsStateWithLifecycle()?.value ?: JamPage.LANDING
-    val state = controller?.uiState?.collectAsStateWithLifecycle()?.value ?: JamUiState.Error("Jam couldn't connect to Firebase.")
+    val state = controller?.uiState?.collectAsStateWithLifecycle()?.value ?: JamUiState.Idle
+    LaunchedEffect(controller == null) {
+        if (controller == null) {
+            android.widget.Toast.makeText(
+                context,
+                "Jam couldn't connect to Firebase.",
+                android.widget.Toast.LENGTH_LONG
+            ).show()
+        }
+    }
     val session = controller?.session?.collectAsStateWithLifecycle()?.value
     val participants = controller?.participants?.collectAsStateWithLifecycle()?.value.orEmpty()
     val queue = controller?.queue?.collectAsStateWithLifecycle()?.value.orEmpty()
@@ -379,7 +388,14 @@ fun JamScreen(
                         onBackToJam = { controller?.startJam() },
                         onCloseRoom = { showRoomLeaveConfirmation = true },
                         onRemoveParticipant = { participantUidToRemove = it },
-                        onCopyCode = { code -> clipboard.setText(AnnotatedString(code)) },
+                        onCopyCode = { code ->
+                            clipboard.setText(AnnotatedString(code))
+                            android.widget.Toast.makeText(
+                                context,
+                                "Invitation code copied",
+                                android.widget.Toast.LENGTH_SHORT
+                            ).show()
+                        },
                         onShare = { url, code ->
                             val text = url ?: "Join my OffGrid Jam with invitation code $code"
                             runCatching {
@@ -2778,14 +2794,10 @@ private fun JamButton(text: String, icon: androidx.compose.ui.graphics.vector.Im
 private fun JamStatus(state: JamUiState) {
     val context = LocalContext.current
     when (state) {
-        JamUiState.Idle -> Unit
+        JamUiState.Idle,
+        is JamUiState.Error,
+        is JamUiState.Notice -> Unit
         JamUiState.Loading -> Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.Center) { CircularProgressIndicator(modifier = Modifier.size(24.dp), strokeWidth = 2.dp, color = BentoPrimary) }
-        is JamUiState.Error -> JamCard {
-            Text(state.message, color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodyMedium)
-        }
-        is JamUiState.Notice -> JamCard {
-            Text(state.message, color = BentoPrimary, style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.SemiBold)
-        }
         is JamUiState.VersionMismatch -> JamCard {
             Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
                 Text(

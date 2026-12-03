@@ -525,7 +525,7 @@ class WidgetAndReliabilityFixesTest {
         )
         assertEquals("At song start in standard size, nextCount must not rebalance to push curr off-center", 2, startOfSongStandard.nextCount)
 
-        // 6. Expanded 4x3 (~190dp): 5 prev + 1 curr + 5 next (11 lines, preserved untouched)
+        // 6. Expanded 4x3 (~190dp): strictly symmetric centered layout fitted to true stage height
         val tallExpanded = WidgetUpdateManager.computeAdaptiveLyricsLayout(
             widthDp = 320,
             heightDp = 190,
@@ -533,11 +533,12 @@ class WidgetAndReliabilityFixesTest {
             availableNextLines = 6,
             density = 3.0f
         )
-        assertEquals(5, tallExpanded.prevCount)
-        assertEquals(5, tallExpanded.nextCount)
-        assertFalse(tallExpanded.keepSymmetricCenter)
+        assertTrue("Expanded 4x3 must keep current line vertically centered", tallExpanded.keepSymmetricCenter)
+        assertEquals("Expanded 4x3 must balance previous and upcoming lines", tallExpanded.prevCount, tallExpanded.nextCount)
+        assertEquals(tallExpanded.prevCount, tallExpanded.symmetricSlotCount)
+        assertTrue("Expanded 4x3 must fit without vertical overflow (prev=${tallExpanded.prevCount})", tallExpanded.prevCount in 1..4)
 
-        // 7. Extra-Expanded 4x4 (~210dp on launcher grid): 6 prev + 1 curr + 6 next (13 lines, preserved untouched)
+        // 7. Extra-Expanded 4x4 (~210dp on launcher grid): symmetric centered layout without bottom clipping
         val extraExpanded4x4 = WidgetUpdateManager.computeAdaptiveLyricsLayout(
             widthDp = 320,
             heightDp = 210,
@@ -545,9 +546,25 @@ class WidgetAndReliabilityFixesTest {
             availableNextLines = 6,
             density = 3.0f
         )
-        assertEquals(6, extraExpanded4x4.prevCount)
-        assertEquals(6, extraExpanded4x4.nextCount)
-        assertFalse(extraExpanded4x4.keepSymmetricCenter)
+        assertTrue("Expanded 4x4 must keep current line vertically centered", extraExpanded4x4.keepSymmetricCenter)
+        assertEquals("Expanded 4x4 must balance previous and upcoming lines", extraExpanded4x4.prevCount, extraExpanded4x4.nextCount)
+        assertTrue("Expanded 4x4 must stay within stage height (prev=${extraExpanded4x4.prevCount})", extraExpanded4x4.prevCount in 2..5)
+        assertTrue("Taller widget must show at least as many lines as 190dp", extraExpanded4x4.prevCount >= tallExpanded.prevCount)
+
+        // 8. Expanded 250dp widget with 2-line Tamil lyrics stays centered with balanced symmetric slots
+        val expandedTamil = WidgetUpdateManager.computeAdaptiveLyricsLayout(
+            widthDp = 320,
+            heightDp = 250,
+            availablePrevLines = 6,
+            availableNextLines = 6,
+            density = 3.0f,
+            currLineText = "ஆனந்த யாழை மீட்டுகிறாய் அடி நெஞ்சில் வண்ணம் தீட்டுகிறாய்",
+            actualWidgetHeightDp = 250,
+            surroundingSampleText = "அதிசய மலர் இது"
+        )
+        assertTrue("Expanded Tamil widget must keep active line centered", expandedTamil.keepSymmetricCenter)
+        assertEquals("Expanded Tamil widget must use symmetric prev/next counts", expandedTamil.prevCount, expandedTamil.nextCount)
+        assertTrue("Expanded Tamil widget must cap side lines to avoid clipping above seekbar (prev=${expandedTamil.prevCount})", expandedTamil.prevCount in 1..3)
     }
 
     @Test

@@ -99,7 +99,7 @@ class AuthManager(
         }
     }
 
-    private fun FirebaseUser.toUserAccount(): UserAccount {
+    private fun FirebaseUser.toUserAccount(isNewUser: Boolean = false): UserAccount {
         val provider = providerData.firstOrNull { it.providerId != "firebase" }?.providerId ?: "password"
         return UserAccount(
             uid = uid,
@@ -108,7 +108,8 @@ class AuthManager(
             photoUrl = photoUrl?.toString(),
             isAnonymous = isAnonymous,
             providerId = provider,
-            isEmailVerified = isEmailVerified
+            isEmailVerified = isEmailVerified,
+            isNewUser = isNewUser
         )
     }
 
@@ -250,7 +251,8 @@ class AuthManager(
             val authResult = auth.signInWithCredential(authCredential).await()
             val user = authResult.user
             if (user != null) {
-                Result.success(user.toUserAccount())
+                val isNew = authResult.additionalUserInfo?.isNewUser == true
+                Result.success(user.toUserAccount(isNewUser = isNew))
             } else {
                 Result.failure(Exception("Failed to get user after Google sign-in"))
             }
@@ -277,7 +279,8 @@ class AuthManager(
             }
             val user = authResult?.user ?: auth.currentUser
             if (user != null) {
-                Result.success(user.toUserAccount())
+                val isNew = authResult?.additionalUserInfo?.isNewUser == true
+                Result.success(user.toUserAccount(isNewUser = isNew))
             } else {
                 Result.failure(Exception("Google sign-in did not return an authenticated user."))
             }
@@ -391,7 +394,8 @@ class AuthManager(
             val result = auth.signInWithEmailAndPassword(cleanEmail, pass).await()
             val user = result.user ?: auth.currentUser
             if (user != null) {
-                Result.success(user.toUserAccount())
+                val isNew = result.additionalUserInfo?.isNewUser == true
+                Result.success(user.toUserAccount(isNewUser = isNew))
             } else {
                 Result.failure(Exception("Failed to sign in"))
             }
@@ -426,7 +430,8 @@ class AuthManager(
                         Log.w(TAG, "Non-fatal: failed to set displayName after sign-up", e)
                     }
                 }
-                Result.success(user.toUserAccount())
+                val isNew = result.additionalUserInfo?.isNewUser ?: true
+                Result.success(user.toUserAccount(isNewUser = isNew))
             } else {
                 Result.failure(Exception("Failed to create account"))
             }

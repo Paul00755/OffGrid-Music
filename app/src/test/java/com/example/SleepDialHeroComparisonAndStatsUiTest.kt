@@ -4,6 +4,7 @@ import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.test.*
 import androidx.compose.ui.test.junit4.createComposeRule
+import androidx.test.core.app.ApplicationProvider
 import com.example.data.model.AlbumStat
 import com.example.data.model.ArtistStat
 import com.example.data.model.DailyListeningStat
@@ -12,18 +13,27 @@ import com.example.data.model.TimeOfDayDistribution
 import com.example.data.model.WrappedData
 import com.example.service.PlaybackState
 import com.example.service.SleepTimerState
+import com.example.ui.components.STORY_SLIDE_DURATION_MS
 import com.example.ui.components.SleepTimerDialog
+import com.example.ui.components.StoryPointerReleaseAction
 import com.example.ui.components.WrappedStoryDialog
+import com.example.ui.components.classifyStoryPointerRelease
 import com.example.ui.components.computeNextRadialDialStep
 import com.example.ui.components.computeRadialDialTouchDown
+import com.example.ui.components.computeRemainingStoryDurationMs
 import com.example.ui.screens.HomeFeedVisualStyle
 import com.example.ui.screens.HomeStatsPeriodCard
 import com.example.ui.screens.ListeningStatsDetailScreen
+import com.example.ui.screens.ListeningStreakShowcaseCard
 import com.example.ui.screens.StatsPeriod
+import com.example.ui.screens.buildStreakTimelineWithFutureWeek
 import com.example.ui.screens.computeHomeStatsComparison
 import com.example.ui.theme.MyApplicationTheme
+import com.example.util.StatsCardImageGenerator
 import kotlinx.coroutines.flow.flowOf
+import kotlinx.coroutines.runBlocking
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
@@ -32,6 +42,7 @@ import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.annotation.Config
+import java.util.Calendar
 import kotlin.math.cos
 import kotlin.math.sin
 
@@ -305,7 +316,170 @@ class SleepDialHeroComparisonAndStatsUiTest {
         composeTestRule.mainClock.advanceTimeBy(120L)
 
         composeTestRule.onNodeWithTag("wrapped_story_dialog").assertExists()
+        composeTestRule.onNodeWithText("OffGrid Music").assertExists()
         composeTestRule.onNodeWithText("01 / 06").assertExists()
         composeTestRule.onNodeWithText("LISTENING TIME", substring = true).assertExists()
+    }
+
+    @Test
+    fun storyPointerReleaseAndTimer_holdResumesWithoutSkippingAndQuickTapNavigates() {
+        // Holding >= 200ms pauses and resumes from remaining progress without skipping
+        assertEquals(
+            StoryPointerReleaseAction.RESUME_ONLY,
+            classifyStoryPointerRelease(
+                pressDurationMs = 450L,
+                movedBeyondTouchSlop = false,
+                wasConsumedByChild = false,
+                releaseX = 800f,
+                containerWidthPx = 1080f
+            )
+        )
+        // Exact boundary at 200ms also resumes only
+        assertEquals(
+            StoryPointerReleaseAction.RESUME_ONLY,
+            classifyStoryPointerRelease(
+                pressDurationMs = 200L,
+                movedBeyondTouchSlop = false,
+                wasConsumedByChild = false,
+                releaseX = 800f,
+                containerWidthPx = 1080f
+            )
+        )
+        // Dragging/scrolling beyond touch slop does not skip
+        assertEquals(
+            StoryPointerReleaseAction.RESUME_ONLY,
+            classifyStoryPointerRelease(
+                pressDurationMs = 90L,
+                movedBeyondTouchSlop = true,
+                wasConsumedByChild = false,
+                releaseX = 800f,
+                containerWidthPx = 1080f
+            )
+        )
+        // Tap consumed by child button does not skip
+        assertEquals(
+            StoryPointerReleaseAction.RESUME_ONLY,
+            classifyStoryPointerRelease(
+                pressDurationMs = 70L,
+                movedBeyondTouchSlop = false,
+                wasConsumedByChild = true,
+                releaseX = 800f,
+                containerWidthPx = 1080f
+            )
+        )
+        // Quick tap on left 30% goes to previous slide
+        assertEquals(
+            StoryPointerReleaseAction.PREVIOUS_SLIDE,
+            classifyStoryPointerRelease(
+                pressDurationMs = 85L,
+                movedBeyondTouchSlop = false,
+                wasConsumedByChild = false,
+                releaseX = 200f,
+                containerWidthPx = 1080f
+            )
+        )
+        // Quick tap on right 70% advances to next slide
+        assertEquals(
+            StoryPointerReleaseAction.NEXT_OR_DISMISS,
+            classifyStoryPointerRelease(
+                pressDurationMs = 85L,
+                movedBeyondTouchSlop = false,
+                wasConsumedByChild = false,
+                releaseX = 760f,
+                containerWidthPx = 1080f
+            )
+        )
+        // Remaining slide duration continues from where it left off
+        assertEquals(STORY_SLIDE_DURATION_MS / 2, computeRemainingStoryDurationMs(0.5f))
+        assertEquals(1, computeRemainingStoryDurationMs(1f))
+    }
+
+    @Test
+    fun streakTimeline_appendsFutureWeekDaysWithWaitingStatus() {
+        // Construct 7 historical days ending on a Wednesday (Nov 25, 2026 is Wednesday -> 4 future days Thu..Sun)
+        val wedCal = Calendar.getInstance().apply {
+            set(2026, Calendar.NOVEMBER, 25, 0, 0, 0)
+            set(Calendar.MILLISECOND, 0)
+        }
+        val dayMs = 86_400_000L
+        val historical = (0 until 7).map { idx ->
+            val ts = wedCal.timeInMillis - (6 - idx) * dayMs
+            DailyListeningStat(
+                dayLabel = "D$idx",
+                fullDate = "Nov ${19 + idx}",
+                dayStartMs = ts,
+                durationMs = 1_800_000L,
+                trackCount = 6,
+                isToday = idx == 6
+            )
+        }
+
+        val timeline = buildStreakTimelineWithFutureWeek(historical)
+        assertEquals(11, timeline.size)
+        assertEquals(7, timeline.count { !it.isFuture })
+        assertEquals(4, timeline.count { it.isFuture })
+        assertFalse(timeline[6].isFuture)
+        assertTrue(timeline[7].isFuture)
+
+        composeTestRule.setContent {
+            MyApplicationTheme(themeMode = "DARK") {
+                ListeningStreakShowcaseCard(
+                    currentStreakDays = 7,
+                    longestStreakDays = 10,
+                    recentDays = historical
+                )
+            }
+        }
+        composeTestRule.waitForIdle()
+
+        composeTestRule.onNodeWithText("Upcoming").assertExists()
+        // Scroll to the first future node (Tomorrow, index 7) and tap it
+        composeTestRule.onNodeWithTag("streak_scrollable_timeline")
+            .performScrollToNode(hasTestTag("streak_day_node_7"))
+        composeTestRule.onNodeWithTag("streak_day_node_7").performClick()
+        composeTestRule.waitForIdle()
+
+        composeTestRule.onNodeWithText("Tomorrow", substring = true).assertExists()
+        composeTestRule.onNodeWithText("Keep listening daily to keep your streak alive", substring = true)
+            .assertExists()
+    }
+
+    @Test
+    fun statsCardImageGenerator_rendersOffGridMusicCardWithLargeTopTrackCleanly() = runBlocking {
+        val context = ApplicationProvider.getApplicationContext<android.content.Context>()
+        val topSong = Song(
+            id = 505L,
+            title = "Mangala Vanname",
+            artist = "A.R.Rahman, Abhay Jodhpurkar, Saindhavi",
+            album = "Ramayana",
+            durationMs = 262_000L,
+            contentUriString = "content://media/external/audio/media/505",
+            playCount = 17
+        )
+        val wrapped = WrappedData(
+            totalMinutes = 614L,
+            totalTracks = 138,
+            uniqueTracks = 76,
+            activeDaysCount = 6,
+            currentStreakDays = 37,
+            longestStreakDays = 37,
+            topSong = topSong,
+            topSongPlayCount = 17,
+            topSongDurationMs = 4_454_000L,
+            topSongs = listOf(topSong),
+            topArtists = listOf(ArtistStat("A.R.Rahman", 42, 11_000_000L)),
+            topAlbums = listOf(AlbumStat("Ramayana", "A.R.Rahman", null, 17)),
+            timeOfDay = TimeOfDayDistribution(nightDurationMs = 15_000_000L),
+            listenerArchetype = "Night Owl Explorer",
+            archetypeDescription = "Late-night sessions lead your listening."
+        )
+
+        val bitmap = StatsCardImageGenerator.generateStatsCardBitmap(
+            context = context,
+            wrappedData = wrapped,
+            timePeriodTitle = "Last 7 Days"
+        )
+        assertEquals(1080, bitmap.width)
+        assertEquals(1600, bitmap.height)
     }
 }

@@ -7,6 +7,7 @@ import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -34,6 +35,8 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.PathEffect
+import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.luminance
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.ui.input.pointer.pointerInput
@@ -2311,6 +2314,61 @@ private fun PeriodComparisonBlock(
     }
 }
 
+internal data class StreakTimelineEntry(
+    val stat: DailyListeningStat,
+    val isFuture: Boolean
+)
+
+internal fun buildStreakTimelineWithFutureWeek(
+    displayDays: List<DailyListeningStat>
+): List<StreakTimelineEntry> {
+    if (displayDays.isEmpty()) return emptyList()
+    val historical = displayDays.map { StreakTimelineEntry(stat = it, isFuture = false) }
+    val lastDayMs = displayDays.last().dayStartMs
+    val cal = Calendar.getInstance().apply {
+        timeInMillis = lastDayMs
+        set(Calendar.HOUR_OF_DAY, 0)
+        set(Calendar.MINUTE, 0)
+        set(Calendar.SECOND, 0)
+        set(Calendar.MILLISECOND, 0)
+    }
+    // Append remaining days in the current Monday–Sunday week (Mon=6 .. Sat=1).
+    // If Today is Sunday (end of week), show the next 6 upcoming days so future dates remain visible.
+    val remainingInWeek = when (cal.get(Calendar.DAY_OF_WEEK)) {
+        Calendar.MONDAY -> 6
+        Calendar.TUESDAY -> 5
+        Calendar.WEDNESDAY -> 4
+        Calendar.THURSDAY -> 3
+        Calendar.FRIDAY -> 2
+        Calendar.SATURDAY -> 1
+        else -> 6
+    }
+    val weekdayFmt = SimpleDateFormat("EEE", Locale.getDefault())
+    val fullDateFmt = SimpleDateFormat("MMM d", Locale.getDefault())
+    val future = buildList {
+        for (offset in 1..remainingInWeek) {
+            val nextCal = (cal.clone() as Calendar).apply {
+                add(Calendar.DAY_OF_YEAR, offset)
+            }
+            val nextMs = nextCal.timeInMillis
+            add(
+                StreakTimelineEntry(
+                    stat = DailyListeningStat(
+                        dayLabel = weekdayFmt.format(Date(nextMs)),
+                        fullDate = fullDateFmt.format(Date(nextMs)),
+                        dayStartMs = nextMs,
+                        durationMs = 0L,
+                        trackCount = 0,
+                        isToday = false
+                    ),
+                    isFuture = true
+                )
+            )
+        }
+    }
+    return historical + future
+}
+
 @Composable
 fun ListeningStreakShowcaseCard(
     currentStreakDays: Int,
@@ -2323,6 +2381,7 @@ fun ListeningStreakShowcaseCard(
     val streakAccent = BentoPrimary
     val recordAmber = if (isDark) Color(0xFFE6B46C) else Color(0xFFB4690E)
     val missedMuted = BentoTextSecondary.copy(alpha = 0.48f)
+    val futureRingMuted = BentoTextSecondary.copy(alpha = if (isDark) 0.42f else 0.48f)
     val hairline = BentoCardBorder.copy(alpha = 0.65f)
 
     // Trim empty days prior to user's very first recorded listening day while preserving at least 14 days for scrolling
@@ -2337,7 +2396,13 @@ fun ListeningStreakShowcaseCard(
         }
     }
 
-    // Identify the index range of the longest streak run in displayDays for Best Run jump + highlight
+    val timelineEntries = remember(displayDays) {
+        buildStreakTimelineWithFutureWeek(displayDays)
+    }
+    val todayIndex = displayDays.lastIndex
+    val futureDaysCount = (timelineEntries.size - displayDays.size).coerceAtLeast(0)
+
+    // Identify the index range of the longest streak run in displayDays (historical only)
     val bestRunRange = remember(displayDays) {
         var bestStart = -1
         var bestEnd = -1
@@ -2366,21 +2431,30 @@ fun ListeningStreakShowcaseCard(
     val coroutineScope = rememberCoroutineScope()
     var selectedDayStartMs by remember { mutableStateOf<Long?>(null) }
 
-    // Default scroll position to Today (rightmost end) so user can scroll backward/forward naturally
-    LaunchedEffect(displayDays.size) {
-        if (displayDays.isNotEmpty()) {
-            listState.scrollToItem(displayDays.lastIndex)
-            if (selectedDayStartMs == null || displayDays.none { it.dayStartMs == selectedDayStartMs }) {
-                selectedDayStartMs = displayDays.last().dayStartMs
+    val todayAnchorScrollIdx = remember(todayIndex, futureDaysCount, timelineEntries.size) {
+        if (timelineEntries.isEmpty()) 0
+        else if (futureDaysCount <= 3) timelineEntries.lastIndex
+        else (todayIndex - 1).coerceAtLeast(0)
+    }
+
+    // Default scroll position shows Today alongside upcoming future dates of the week
+    LaunchedEffect(timelineEntries.size, todayIndex) {
+        if (displayDays.isNotEmpty() && timelineEntries.isNotEmpty()) {
+            listState.scrollToItem(todayAnchorScrollIdx)
+            if (selectedDayStartMs == null || timelineEntries.none { it.stat.dayStartMs == selectedDayStartMs }) {
+                selectedDayStartMs = displayDays[todayIndex].dayStartMs
             }
         }
     }
 
-    val selectedDay = remember(displayDays, selectedDayStartMs) {
-        displayDays.firstOrNull { it.dayStartMs == selectedDayStartMs } ?: displayDays.lastOrNull()
+    val selectedEntry = remember(timelineEntries, selectedDayStartMs, todayIndex) {
+        timelineEntries.firstOrNull { it.stat.dayStartMs == selectedDayStartMs }
+            ?: timelineEntries.getOrNull(todayIndex)
+            ?: timelineEntries.lastOrNull()
     }
-    val selectedDayIndex = remember(displayDays, selectedDay) {
-        if (selectedDay == null) -1 else displayDays.indexOfFirst { it.dayStartMs == selectedDay.dayStartMs }
+    val selectedDayIndex = remember(timelineEntries, selectedEntry) {
+        if (selectedEntry == null) -1
+        else timelineEntries.indexOfFirst { it.stat.dayStartMs == selectedEntry.stat.dayStartMs }
     }
 
     BentoCard(
@@ -2543,8 +2617,8 @@ fun ListeningStreakShowcaseCard(
                 }
             }
 
-            // Full Horizontally Scrollable Streak Timeline
-            if (displayDays.isNotEmpty()) {
+            // Full Horizontally Scrollable Streak Timeline (History + Upcoming Week)
+            if (timelineEntries.isNotEmpty()) {
                 val weekdayFmt = remember { SimpleDateFormat("EEE", Locale.getDefault()) }
                 val dayNumFmt = remember { SimpleDateFormat("d", Locale.getDefault()) }
                 val monthShortFmt = remember { SimpleDateFormat("MMM", Locale.getDefault()) }
@@ -2563,15 +2637,26 @@ fun ListeningStreakShowcaseCard(
                         verticalArrangement = Arrangement.spacedBy(10.dp)
                     ) {
                         // Selected Day Inspector + Quick Jump Actions
-                        if (selectedDay != null) {
-                            val isSelectedActive = selectedDay.durationMs > 0L
-                            val isSelectedToday = selectedDayIndex == displayDays.lastIndex
-                            val isSelectedYesterday = selectedDayIndex == displayDays.lastIndex - 1
-                            val formattedTitle = remember(selectedDay.dayStartMs, isSelectedToday, isSelectedYesterday) {
+                        if (selectedEntry != null) {
+                            val selectedDay = selectedEntry.stat
+                            val isSelectedFuture = selectedEntry.isFuture
+                            val isSelectedActive = !isSelectedFuture && selectedDay.durationMs > 0L
+                            val isSelectedToday = selectedDayIndex == todayIndex
+                            val isSelectedYesterday = selectedDayIndex == todayIndex - 1
+                            val isSelectedTomorrow = selectedDayIndex == todayIndex + 1
+                            val formattedTitle = remember(
+                                selectedDay.dayStartMs,
+                                isSelectedToday,
+                                isSelectedYesterday,
+                                isSelectedTomorrow,
+                                isSelectedFuture
+                            ) {
                                 val base = fullDateFmt.format(Date(selectedDay.dayStartMs))
                                 when {
                                     isSelectedToday -> "Today · $base"
                                     isSelectedYesterday -> "Yesterday · $base"
+                                    isSelectedTomorrow -> "Tomorrow · $base"
+                                    isSelectedFuture -> "Upcoming · $base"
                                     else -> base
                                 }
                             }
@@ -2595,18 +2680,28 @@ fun ListeningStreakShowcaseCard(
                                         overflow = TextOverflow.Ellipsis
                                     )
                                     Text(
-                                        text = if (isSelectedActive) {
-                                            "${formatListeningDuration(selectedDay.durationMs)} · ${selectedDay.trackCount} ${if (selectedDay.trackCount == 1) "play" else "plays"}"
-                                        } else {
-                                            "No listening recorded"
+                                        text = when {
+                                            isSelectedFuture -> if (currentStreakDays > 0) {
+                                                "Waiting · Keep listening daily to keep your streak alive"
+                                            } else {
+                                                "Waiting · Listen daily to build your streak"
+                                            }
+                                            isSelectedActive -> "${formatListeningDuration(selectedDay.durationMs)} · ${selectedDay.trackCount} ${if (selectedDay.trackCount == 1) "play" else "plays"}"
+                                            else -> "No listening recorded"
                                         },
                                         fontSize = 11.sp,
                                         style = tnumStyle,
-                                        color = if (isSelectedActive) streakAccent else BentoTextSecondary,
-                                        maxLines = 1,
+                                        color = when {
+                                            isSelectedFuture -> streakAccent.copy(alpha = 0.90f)
+                                            isSelectedActive -> streakAccent
+                                            else -> BentoTextSecondary
+                                        },
+                                        maxLines = if (isSelectedFuture) 2 else 1,
                                         overflow = TextOverflow.Ellipsis
                                     )
                                 }
+
+                                Spacer(modifier = Modifier.width(8.dp))
 
                                 Row(
                                     horizontalArrangement = Arrangement.spacedBy(6.dp),
@@ -2645,10 +2740,11 @@ fun ListeningStreakShowcaseCard(
                                             .testTag("streak_jump_today_button")
                                             .clip(RoundedCornerShape(50))
                                             .clickable {
-                                                val lastIdx = displayDays.lastIndex
-                                                selectedDayStartMs = displayDays[lastIdx].dayStartMs
-                                                coroutineScope.launch {
-                                                    listState.animateScrollToItem(lastIdx)
+                                                if (todayIndex >= 0) {
+                                                    selectedDayStartMs = displayDays[todayIndex].dayStartMs
+                                                    coroutineScope.launch {
+                                                        listState.animateScrollToItem(todayAnchorScrollIdx)
+                                                    }
                                                 }
                                             }
                                     ) {
@@ -2675,21 +2771,25 @@ fun ListeningStreakShowcaseCard(
                                 .testTag("streak_scrollable_timeline")
                         ) {
                             itemsIndexed(
-                                items = displayDays,
-                                key = { _, item -> item.dayStartMs }
-                            ) { idx, dayStat ->
-                                val isActive = dayStat.durationMs > 0L
-                                val isToday = idx == displayDays.lastIndex
-                                val isSelected = selectedDay?.dayStartMs == dayStat.dayStartMs
-                                val isInBestRun = bestRunRange != null && idx in bestRunRange
-                                val prevActive = idx > 0 && displayDays[idx - 1].durationMs > 0L
-                                val nextActive = idx < displayDays.lastIndex && displayDays[idx + 1].durationMs > 0L
+                                items = timelineEntries,
+                                key = { _, item -> item.stat.dayStartMs }
+                            ) { idx, entry ->
+                                val dayStat = entry.stat
+                                val isFuture = entry.isFuture
+                                val isActive = !isFuture && dayStat.durationMs > 0L
+                                val isToday = idx == todayIndex
+                                val isSelected = selectedEntry?.stat?.dayStartMs == dayStat.dayStartMs
+                                val isInBestRun = !isFuture && bestRunRange != null && idx in bestRunRange
+                                val prevEntry = timelineEntries.getOrNull(idx - 1)
+                                val nextEntry = timelineEntries.getOrNull(idx + 1)
+                                val prevActive = prevEntry != null && !prevEntry.isFuture && prevEntry.stat.durationMs > 0L
+                                val nextActive = nextEntry != null && !nextEntry.isFuture && nextEntry.stat.durationMs > 0L
 
                                 val showMonthTag = remember(dayStat.dayStartMs, idx) {
                                     if (idx == 0) true
                                     else {
                                         val currM = monthShortFmt.format(Date(dayStat.dayStartMs))
-                                        val prevM = monthShortFmt.format(Date(displayDays[idx - 1].dayStartMs))
+                                        val prevM = monthShortFmt.format(Date(timelineEntries[idx - 1].stat.dayStartMs))
                                         currM != prevM
                                     }
                                 }
@@ -2722,7 +2822,7 @@ fun ListeningStreakShowcaseCard(
                                         text = if (showMonthTag) monthLabel else "",
                                         fontSize = 8.5.sp,
                                         fontWeight = FontWeight.SemiBold,
-                                        color = BentoTextSecondary,
+                                        color = if (isFuture) BentoTextSecondary.copy(alpha = 0.7f) else BentoTextSecondary,
                                         letterSpacing = 0.6.sp,
                                         maxLines = 1
                                     )
@@ -2740,60 +2840,103 @@ fun ListeningStreakShowcaseCard(
                                                     .fillMaxWidth(0.5f)
                                                     .height(if (isActive && prevActive) 2.5.dp else 1.dp)
                                                     .background(
-                                                        if (isActive && prevActive) nodeColor.copy(alpha = 0.65f)
-                                                        else hairline.copy(alpha = 0.45f)
+                                                        when {
+                                                            isActive && prevActive -> nodeColor.copy(alpha = 0.65f)
+                                                            isFuture -> hairline.copy(alpha = 0.30f)
+                                                            else -> hairline.copy(alpha = 0.45f)
+                                                        }
                                                     )
                                             )
                                         }
-                                        if (idx < displayDays.lastIndex) {
+                                        if (idx < timelineEntries.lastIndex) {
+                                            val nextIsFuture = nextEntry?.isFuture == true
                                             Box(
                                                 modifier = Modifier
                                                     .align(Alignment.CenterEnd)
                                                     .fillMaxWidth(0.5f)
                                                     .height(if (isActive && nextActive) 2.5.dp else 1.dp)
                                                     .background(
-                                                        if (isActive && nextActive) nodeColor.copy(alpha = 0.65f)
-                                                        else hairline.copy(alpha = 0.45f)
+                                                        when {
+                                                            isActive && nextActive -> nodeColor.copy(alpha = 0.65f)
+                                                            isFuture || nextIsFuture -> hairline.copy(alpha = 0.30f)
+                                                            else -> hairline.copy(alpha = 0.45f)
+                                                        }
                                                     )
                                             )
                                         }
 
-                                        Box(
-                                            modifier = Modifier
-                                                .size(if (isSelected) 28.dp else 24.dp)
-                                                .clip(CircleShape)
-                                                .background(
-                                                    when {
-                                                        isActive -> nodeColor
-                                                        else -> BentoCardSurface
-                                                    }
-                                                )
-                                                .border(
-                                                    width = if (isSelected) 2.dp else 1.dp,
-                                                    color = when {
-                                                        isSelected -> BentoTextPrimary
-                                                        isActive -> nodeColor
-                                                        isToday -> BentoPrimary.copy(alpha = 0.55f)
-                                                        else -> hairline
-                                                    },
-                                                    shape = CircleShape
-                                                ),
-                                            contentAlignment = Alignment.Center
-                                        ) {
-                                            if (isActive) {
+                                        if (isFuture) {
+                                            val ringColor = if (isSelected) BentoPrimary else futureRingMuted
+                                            val nodeSize = if (isSelected) 28.dp else 24.dp
+                                            Box(
+                                                modifier = Modifier
+                                                    .size(nodeSize)
+                                                    .clip(CircleShape)
+                                                    .background(
+                                                        if (isSelected) BentoPrimary.copy(alpha = 0.12f)
+                                                        else BentoCardSurface.copy(alpha = 0.65f)
+                                                    ),
+                                                contentAlignment = Alignment.Center
+                                            ) {
+                                                Canvas(modifier = Modifier.fillMaxSize()) {
+                                                    val strokePx = (if (isSelected) 1.8.dp else 1.2.dp).toPx()
+                                                    drawCircle(
+                                                        color = ringColor,
+                                                        radius = (size.minDimension - strokePx) / 2f,
+                                                        style = Stroke(
+                                                            width = strokePx,
+                                                            pathEffect = PathEffect.dashPathEffect(
+                                                                floatArrayOf(6f, 5f),
+                                                                0f
+                                                            )
+                                                        )
+                                                    )
+                                                }
                                                 Icon(
-                                                    imageVector = Icons.Default.Check,
-                                                    contentDescription = "Active streak day",
-                                                    tint = if (nodeColor.luminance() > 0.45f) Color.Black else Color.White,
-                                                    modifier = Modifier.size(13.dp)
+                                                    imageVector = Icons.Default.Schedule,
+                                                    contentDescription = "Upcoming day waiting for daily listen",
+                                                    tint = if (isSelected) BentoPrimary else BentoTextSecondary.copy(alpha = 0.68f),
+                                                    modifier = Modifier.size(12.dp)
                                                 )
-                                            } else {
-                                                Box(
-                                                    modifier = Modifier
-                                                        .size(4.dp)
-                                                        .clip(CircleShape)
-                                                        .background(missedMuted)
-                                                )
+                                            }
+                                        } else {
+                                            Box(
+                                                modifier = Modifier
+                                                    .size(if (isSelected) 28.dp else 24.dp)
+                                                    .clip(CircleShape)
+                                                    .background(
+                                                        when {
+                                                            isActive -> nodeColor
+                                                            else -> BentoCardSurface
+                                                        }
+                                                    )
+                                                    .border(
+                                                        width = if (isSelected) 2.dp else 1.dp,
+                                                        color = when {
+                                                            isSelected -> BentoTextPrimary
+                                                            isActive -> nodeColor
+                                                            isToday -> BentoPrimary.copy(alpha = 0.55f)
+                                                            else -> hairline
+                                                        },
+                                                        shape = CircleShape
+                                                    ),
+                                                contentAlignment = Alignment.Center
+                                            ) {
+                                                if (isActive) {
+                                                    Icon(
+                                                        imageVector = Icons.Default.Check,
+                                                        contentDescription = "Active streak day",
+                                                        tint = if (nodeColor.luminance() > 0.45f) Color.Black else Color.White,
+                                                        modifier = Modifier.size(13.dp)
+                                                    )
+                                                } else {
+                                                    Box(
+                                                        modifier = Modifier
+                                                            .size(4.dp)
+                                                            .clip(CircleShape)
+                                                            .background(missedMuted)
+                                                    )
+                                                }
                                             }
                                         }
                                     }
@@ -2804,6 +2947,7 @@ fun ListeningStreakShowcaseCard(
                                         fontWeight = if (isToday || isSelected) FontWeight.SemiBold else FontWeight.Medium,
                                         color = when {
                                             isSelected -> BentoPrimary
+                                            isFuture -> BentoTextSecondary.copy(alpha = 0.72f)
                                             isActive -> BentoTextPrimary
                                             else -> BentoTextSecondary
                                         },
@@ -2814,14 +2958,14 @@ fun ListeningStreakShowcaseCard(
                                         text = dayNum,
                                         fontSize = 9.sp,
                                         style = tnumStyle,
-                                        color = BentoTextSecondary,
+                                        color = if (isFuture) BentoTextSecondary.copy(alpha = 0.68f) else BentoTextSecondary,
                                         maxLines = 1
                                     )
                                 }
                             }
                         }
 
-                        // Quiet Legend
+                        // Quiet Legend (Active · Rest · Upcoming · Best)
                         Row(
                             modifier = Modifier
                                 .fillMaxWidth()
@@ -2830,7 +2974,7 @@ fun ListeningStreakShowcaseCard(
                             verticalAlignment = Alignment.CenterVertically
                         ) {
                             Row(
-                                horizontalArrangement = Arrangement.spacedBy(12.dp),
+                                horizontalArrangement = Arrangement.spacedBy(10.dp),
                                 verticalAlignment = Alignment.CenterVertically
                             ) {
                                 Row(
@@ -2855,7 +2999,19 @@ fun ListeningStreakShowcaseCard(
                                             .clip(CircleShape)
                                             .border(1.dp, hairline, CircleShape)
                                     )
-                                    Text(text = "Rest day", fontSize = 10.sp, color = BentoTextSecondary)
+                                    Text(text = "Rest", fontSize = 10.sp, color = BentoTextSecondary)
+                                }
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(3.dp)
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Default.Schedule,
+                                        contentDescription = null,
+                                        tint = BentoTextSecondary.copy(alpha = 0.78f),
+                                        modifier = Modifier.size(10.dp)
+                                    )
+                                    Text(text = "Upcoming", fontSize = 10.sp, color = BentoTextSecondary)
                                 }
                                 if (bestRunRange != null && longestStreakDays > 1) {
                                     Row(
@@ -2868,12 +3024,12 @@ fun ListeningStreakShowcaseCard(
                                                 .clip(CircleShape)
                                                 .background(recordAmber)
                                         )
-                                        Text(text = "Best run", fontSize = 10.sp, color = BentoTextSecondary)
+                                        Text(text = "Best", fontSize = 10.sp, color = BentoTextSecondary)
                                     }
                                 }
                             }
                             Text(
-                                text = "Scroll history",
+                                text = "Scroll",
                                 fontSize = 10.sp,
                                 color = BentoTextSecondary
                             )

@@ -6,10 +6,13 @@ import android.graphics.BitmapFactory
 import android.net.Uri
 import android.util.Base64
 import android.util.Log
+import androidx.room.withTransaction
 import com.example.data.local.*
 import com.example.data.model.Song
 import com.google.firebase.auth.FirebaseAuth
+import com.google.firebase.auth.FirebaseAuthInvalidUserException
 import com.google.firebase.firestore.FirebaseFirestore
+import com.google.firebase.firestore.FirebaseFirestoreException
 import com.google.firebase.firestore.Source
 import com.google.firebase.firestore.SetOptions
 import kotlinx.coroutines.*
@@ -24,6 +27,9 @@ import java.io.ByteArrayOutputStream
 import java.io.File
 import java.net.HttpURLConnection
 import java.net.URL
+import java.text.SimpleDateFormat
+import java.util.Date
+import java.util.Locale
 import java.util.concurrent.ConcurrentHashMap
 
 class CloudSyncRepository(
@@ -36,7 +42,9 @@ class CloudSyncRepository(
     private val folderDao: FolderDao? = null,
     private val recentSearchDao: RecentSearchDao? = null,
     private val injectedFirestore: FirebaseFirestore? = null,
-    private val injectedAuth: FirebaseAuth? = null
+    private val injectedAuth: FirebaseAuth? = null,
+    private val appDatabase: AppDatabase? = null,
+    private val injectedSyncJournal: SignInSyncWorkflowJournal? = null
 ) {
     companion object {
         private const val TAG = "CloudSyncRepository"
@@ -64,7 +72,8 @@ class CloudSyncRepository(
             smartPlaylistDao: SmartPlaylistDao,
             userPreferences: UserPreferencesRepository,
             folderDao: FolderDao? = null,
-            recentSearchDao: RecentSearchDao? = null
+            recentSearchDao: RecentSearchDao? = null,
+            appDatabase: AppDatabase? = null
         ): CloudSyncRepository {
             return instance ?: synchronized(this) {
                 instance ?: CloudSyncRepository(
@@ -75,7 +84,8 @@ class CloudSyncRepository(
                     smartPlaylistDao = smartPlaylistDao,
                     userPreferences = userPreferences,
                     folderDao = folderDao,
-                    recentSearchDao = recentSearchDao
+                    recentSearchDao = recentSearchDao,
+                    appDatabase = appDatabase
                 ).also { instance = it }
             }
         }
@@ -83,7 +93,82 @@ class CloudSyncRepository(
 
     private val scope = CoroutineScope(Dispatchers.IO + SupervisorJob())
     private val authStateMutex = Mutex()
+    private val operationMutex = Mutex()
     private var activeSyncJob: Job? = null
+
+    @Volatile
+    private var autoOperationsPaused: Boolean = false
+
+    @Volatile
+    private var interactiveSignInInProgress: Boolean = false
+
+    @Volatile
+    private var syncSkippedUid: String? = null
+
+    private val _uiRefreshTick = MutableStateFlow(0L)
+    val uiRefreshTick: StateFlow<Long> = _uiRefreshTick.asStateFlow()
+
+    private val syncJournal: SignInSyncWorkflowJournal by lazy {
+        injectedSyncJournal ?: SharedPreferencesSignInSyncJournal(context)
+    }
+
+    val signInSyncCoordinator: SignInSyncDecisionCoordinator by lazy {
+        SignInSyncDecisionCoordinator(
+            backend = object : SignInSyncBackend {
+                override fun getCurrentUid(): String? = this@CloudSyncRepository.getCurrentUid()
+
+                override suspend fun inspectCloudBackup(uid: String): CloudBackupInspectionResult =
+                    this@CloudSyncRepository.inspectCloudBackup(uid)
+
+                override suspend fun restoreCloudToLocal(
+                    uid: String,
+                    cachedInspection: CloudBackupInspectionResult.ValidBackupFound?,
+                    onProgress: (Float, String) -> Unit
+                ): Result<Unit> = this@CloudSyncRepository.restoreCloudBackupForSignIn(
+                    uid = uid,
+                    cachedInspection = cachedInspection,
+                    onProgress = onProgress
+                )
+
+                override suspend fun backupLocalToCloud(
+                    uid: String,
+                    isReplacingExistingBackup: Boolean,
+                    onProgress: (Float, String) -> Unit
+                ): Result<Unit> = this@CloudSyncRepository.backupLocalToCloudForSignIn(
+                    uid = uid,
+                    onProgress = onProgress
+                )
+
+                override fun setAutoOperationsPaused(paused: Boolean) {
+                    autoOperationsPaused = paused
+                }
+
+                override fun markSyncSkipped(uid: String, reason: String) {
+                    syncSkippedUid = uid
+                    _syncStatus.value = SyncStatus.Skipped(reason)
+                    _backupStatus.value = BackupStatus.Idle
+                }
+
+                override fun clearSyncSkipped(uid: String?) {
+                    if (uid == null || syncSkippedUid == uid) {
+                        syncSkippedUid = null
+                        if (_syncStatus.value is SyncStatus.Skipped) {
+                            _syncStatus.value = SyncStatus.Idle
+                        }
+                    }
+                }
+
+                override fun refreshLocalUiAfterRestore() {
+                    _uiRefreshTick.value = System.currentTimeMillis()
+                }
+            },
+            journal = syncJournal,
+            scope = scope
+        )
+    }
+
+    val signInSyncState: StateFlow<SignInSyncWorkflowState>
+        get() = signInSyncCoordinator.state
 
     private val _syncStatus = MutableStateFlow<SyncStatus>(SyncStatus.Idle)
     val syncStatus: StateFlow<SyncStatus> = _syncStatus.asStateFlow()
@@ -115,7 +200,7 @@ class CloudSyncRepository(
     private val playlistMetaPrefs by lazy {
         context.getSharedPreferences("playlist_sync_meta", Context.MODE_PRIVATE)
     }
-    private val lyricsDao by lazy { AppDatabase.getInstance(context).lyricsDao() }
+    private val lyricsDao by lazy { appDatabase?.lyricsDao() ?: AppDatabase.getInstance(context).lyricsDao() }
     private val smartPlaylistMetadataStore by lazy { SmartPlaylistMetadataStore.getInstance(context) }
 
     private fun getLocalPlaylistUpdatedAt(playlistId: Long): Long {
@@ -251,11 +336,43 @@ class CloudSyncRepository(
             true
     }
 
+    /** Marks the start of an interactive Google or Email/Password sign-in so auto-backup cannot race ahead. */
+    fun beginInteractiveSignIn() {
+        interactiveSignInInProgress = true
+        autoOperationsPaused = true
+    }
+
+    /** Clears interactive sign-in guard when sign-in fails or is cancelled before completing. */
+    fun endInteractiveSignIn() {
+        interactiveSignInInProgress = false
+        if (!signInSyncCoordinator.isBlockingAutoOperations()) {
+            autoOperationsPaused = false
+        }
+    }
+
+    /** Returns true while automatic cloud backup/writes must remain paused (active decision dialog, in-flight op, or sync skipped). */
+    fun isAutoOperationsPausedOrSkipped(uid: String? = getCurrentUid()): Boolean {
+        if (interactiveSignInInProgress || autoOperationsPaused) return true
+        if (signInSyncCoordinator.isBlockingAutoOperations()) return true
+        if (!uid.isNullOrBlank() && (syncSkippedUid == uid || signInSyncCoordinator.isSyncSkippedFor(uid))) return true
+        return false
+    }
+
     /** Observe account changes for isolation and cleanup only; app startup never downloads cloud state. */
     fun onAuthStateChanged(newUid: String?) {
+        signInSyncCoordinator.onAccountChangedOrSignedOut(newUid)
         scope.launch {
             if (prepareAuthState(newUid)) {
-                checkAndTriggerScheduledAutoBackupIfDue()
+                if (!interactiveSignInInProgress) {
+                    signInSyncCoordinator.recoverInterruptedWorkflowIfNeeded(newUid)
+                    if (!isAutoOperationsPausedOrSkipped(newUid)) {
+                        checkAndTriggerScheduledAutoBackupIfDue()
+                    }
+                }
+            } else {
+                interactiveSignInInProgress = false
+                autoOperationsPaused = false
+                syncSkippedUid = null
             }
         }
     }
@@ -264,6 +381,10 @@ class CloudSyncRepository(
         scope.launch(Dispatchers.IO) {
             try {
                 val uid = getCurrentUid() ?: return@launch
+                if (isAutoOperationsPausedOrSkipped(uid)) {
+                    Log.d(TAG, "Scheduled auto-backup paused during sign-in decision or skipped sync state.")
+                    return@launch
+                }
                 if (!userPreferences.getAutomaticBackupEnabledSync()) return@launch
                 val freq = userPreferences.getBackupFrequencySync()
                 val intervalMs = when (freq) {
@@ -283,13 +404,333 @@ class CloudSyncRepository(
         }
     }
 
-    /** The single automatic sync path: a successful Google or email/password sign-in. */
-    fun onSuccessfulSignIn(uid: String) {
-        if (uid.isBlank()) return
+    /**
+     * Entry point immediately after a successful Google or Email/Password sign-in.
+     * Routes through SignInSyncDecisionCoordinator so no automatic restore or destructive overwrite
+     * ever occurs without explicit user confirmation when an existing valid cloud backup is present.
+     */
+    fun onSuccessfulSignIn(uid: String, isNewAccount: Boolean = false) {
+        if (uid.isBlank()) {
+            endInteractiveSignIn()
+            return
+        }
+        interactiveSignInInProgress = true
+        autoOperationsPaused = true
         scope.launch {
-            if (prepareAuthState(uid) && getCurrentUid() == uid) {
-                triggerFullSync(isInitialLogin = true)
+            try {
+                val ready = prepareAuthState(uid)
+                interactiveSignInInProgress = false
+                if (ready && getCurrentUid() == uid) {
+                    signInSyncCoordinator.onSuccessfulSignIn(uid = uid, isNewAccount = isNewAccount)
+                } else {
+                    autoOperationsPaused = false
+                }
+            } catch (e: Exception) {
+                interactiveSignInInProgress = false
+                Log.e(TAG, "Failed to initiate post-sign-in sync decision workflow", e)
             }
+        }
+    }
+
+    /**
+     * Inspects Firestore for a valid, complete, schema-compatible backup belonging to [uid].
+     * Strictly distinguishes an actual completed backup from an account profile document,
+     * an unfinalized staging document, or an invalid/incompatible backup.
+     * Performs ZERO local or cloud mutations.
+     */
+    internal suspend fun inspectCloudBackup(uid: String): CloudBackupInspectionResult = withContext(Dispatchers.IO) {
+        if (getCurrentUid() != uid) {
+            return@withContext CloudBackupInspectionResult.InspectionFailed(
+                message = "Signed-in account changed before backup check could complete.",
+                isAuthExpired = true
+            )
+        }
+        val fs = firestore ?: return@withContext CloudBackupInspectionResult.InspectionFailed(
+            message = "Cloud backup service is currently unavailable. Your local data was left unchanged."
+        )
+
+        try {
+            val backupCollection = fs.collection(USERS_COLLECTION).document(uid).collection("backup")
+            val latestBackupDoc = backupCollection.document("latest").get(Source.SERVER).await()
+
+            if (latestBackupDoc.exists()) {
+                val data = latestBackupDoc.data
+                    ?: return@withContext CloudBackupInspectionResult.InvalidOrIncompatibleBackup(
+                        reason = "Cloud backup metadata is unreadable. Local and cloud data were left unchanged."
+                    )
+
+                val version = (data["version"] as? Number)?.toInt() ?: 0
+                if (version !in 1..3) {
+                    return@withContext CloudBackupInspectionResult.InvalidOrIncompatibleBackup(
+                        reason = "The cloud backup on this account uses an incompatible backup schema (v$version). Update OffGrid Music before restoring. Both local and cloud data were left unchanged.",
+                        isIncompatibleSchema = true
+                    )
+                }
+
+                if (version >= 2 && (data["snapshotComplete"] as? Boolean) != true) {
+                    return@withContext CloudBackupInspectionResult.InvalidOrIncompatibleBackup(
+                        reason = "An incomplete cloud backup was detected on this account and cannot be safely restored. Your local data was left unchanged."
+                    )
+                }
+
+                if (!UserBackupPayload.isCompleteSnapshot(data, uid)) {
+                    return@withContext CloudBackupInspectionResult.InvalidOrIncompatibleBackup(
+                        reason = "Cloud backup failed integrity or account ownership verification. Your local data was left unchanged."
+                    )
+                }
+
+                val payload = UserBackupPayload.fromMap(data)
+                if (getCurrentUid() != uid) {
+                    return@withContext CloudBackupInspectionResult.InspectionFailed(
+                        message = "Signed-in account changed during cloud backup inspection.",
+                        isAuthExpired = true
+                    )
+                }
+
+                val (cloudHistory, cloudPlaylistHistory, cloudLyrics) = coroutineScope {
+                    val historyDeferred = async { fetchCloudHistoryEvents(uid, fs) }
+                    val plHistoryDeferred = async { fetchCloudPlaylistPlayEvents(uid, fs) }
+                    val lyricsDeferred = async {
+                        if (payload.version >= 3) fetchCloudLyrics(uid, payload, fs) else emptyList()
+                    }
+                    Triple(historyDeferred.await(), plHistoryDeferred.await(), lyricsDeferred.await())
+                }
+
+                val uniqueHistoryCount = (cloudHistory + payload.historySample)
+                    .map { it.sessionId }
+                    .filter { it.isNotBlank() }
+                    .distinct()
+                    .size
+                if (payload.version >= 2 && uniqueHistoryCount < payload.historyCount) {
+                    return@withContext CloudBackupInspectionResult.InvalidOrIncompatibleBackup(
+                        reason = "Cloud listening history is incomplete ($uniqueHistoryCount of ${payload.historyCount} records). Local data was left unchanged."
+                    )
+                }
+                if (payload.version >= 2 && cloudPlaylistHistory.size < payload.playlistPlayEventCount) {
+                    return@withContext CloudBackupInspectionResult.InvalidOrIncompatibleBackup(
+                        reason = "Cloud playlist history is incomplete. Local data was left unchanged."
+                    )
+                }
+
+                val formattedDate = payload.backupDateFormatted.ifBlank {
+                    if (payload.backupTimestamp > 0L) {
+                        SimpleDateFormat("dd MMM yyyy, hh:mm a", Locale.getDefault()).format(Date(payload.backupTimestamp))
+                    } else ""
+                }
+
+                val summary = CloudBackupSummary(
+                    uid = uid,
+                    backupTimestamp = payload.backupTimestamp,
+                    backupDateFormatted = formattedDate,
+                    favoritesCount = payload.favoritesCount,
+                    playlistsCount = payload.playlistsCount,
+                    historyCount = payload.historyCount,
+                    smartPlaylistsCount = payload.smartPlaylistsCount,
+                    version = payload.version,
+                    isLegacyCollectionsBackup = false
+                )
+                return@withContext CloudBackupInspectionResult.ValidBackupFound(
+                    summary = summary,
+                    snapshotData = data,
+                    cloudHistory = cloudHistory,
+                    cloudPlaylistHistory = cloudPlaylistHistory,
+                    cloudLyrics = cloudLyrics,
+                    isLegacyCollections = false
+                )
+            }
+
+            // No backup/latest snapshot exists. Check whether legacy collections have a valid backup
+            // (root account profile doc and backup/staging are deliberately ignored here).
+            if (checkIsCloudAccountEmpty(uid, fs)) {
+                return@withContext CloudBackupInspectionResult.NoValidBackup
+            }
+
+            preflightLegacyCloudState(uid, fs)
+            val userRef = fs.collection(USERS_COLLECTION).document(uid)
+            val (favCount, plCount, histCount, spCount) = coroutineScope {
+                val f = async { userRef.collection(FAVORITES_COLLECTION).get(Source.SERVER).await().size() }
+                val p = async { userRef.collection(PLAYLISTS_COLLECTION).get(Source.SERVER).await().size() }
+                val h = async { userRef.collection(HISTORY_COLLECTION).get(Source.SERVER).await().size() }
+                val sp = async { userRef.collection(SMART_PLAYLISTS_COLLECTION).get(Source.SERVER).await().size() }
+                listOf(f.await(), p.await(), h.await(), sp.await())
+            }
+            val summary = CloudBackupSummary(
+                uid = uid,
+                backupTimestamp = 0L,
+                backupDateFormatted = "Previous cloud backup",
+                favoritesCount = favCount,
+                playlistsCount = plCount,
+                historyCount = histCount,
+                smartPlaylistsCount = spCount,
+                version = 1,
+                isLegacyCollectionsBackup = true
+            )
+            CloudBackupInspectionResult.ValidBackupFound(
+                summary = summary,
+                snapshotData = null,
+                isLegacyCollections = true
+            )
+        } catch (ce: CancellationException) {
+            throw ce
+        } catch (ise: IllegalStateException) {
+            CloudBackupInspectionResult.InvalidOrIncompatibleBackup(
+                reason = ise.message ?: "Cloud backup failed completeness validation. Local data was left unchanged."
+            )
+        } catch (ffe: FirebaseFirestoreException) {
+            val isAuthExpired = ffe.code == FirebaseFirestoreException.Code.UNAUTHENTICATED ||
+                ffe.code == FirebaseFirestoreException.Code.PERMISSION_DENIED
+            CloudBackupInspectionResult.InspectionFailed(
+                message = if (isAuthExpired) {
+                    "Your sign-in session expired before cloud backup could be checked. Please sign in again."
+                } else {
+                    "Could not reach cloud backup (${ffe.localizedMessage ?: "network error"}). Your local data was left unchanged."
+                },
+                isAuthExpired = isAuthExpired
+            )
+        } catch (authEx: FirebaseAuthInvalidUserException) {
+            CloudBackupInspectionResult.InspectionFailed(
+                message = "Your sign-in session is no longer valid. Please sign in again.",
+                isAuthExpired = true
+            )
+        } catch (e: Exception) {
+            CloudBackupInspectionResult.InspectionFailed(
+                message = "Could not verify cloud backup (${e.localizedMessage ?: "network error"}). Your local data was left unchanged.",
+                isAuthExpired = false
+            )
+        }
+    }
+
+    /**
+     * Executes an explicitly confirmed Cloud -> Local restoration during sign-in.
+     * Re-verifies account ownership and backup integrity before touching local Room/DataStore,
+     * applies changes atomically with rollback on failure, and refreshes local derived stats.
+     */
+    internal suspend fun restoreCloudBackupForSignIn(
+        uid: String,
+        cachedInspection: CloudBackupInspectionResult.ValidBackupFound?,
+        onProgress: (Float, String) -> Unit
+    ): Result<Unit> = operationMutex.withLock {
+        withContext(Dispatchers.IO) {
+            try {
+                if (getCurrentUid() != uid) {
+                    throw CancellationException("Signed-in account changed before cloud restore")
+                }
+                val fs = firestore ?: throw IllegalStateException("Cloud storage is unavailable")
+                _syncStatus.value = SyncStatus.Syncing
+                _backupStatus.value = BackupStatus.Idle
+                SongIdentityHelper.clearCache()
+
+                onProgress(0.15f, "Verifying cloud backup integrity and completeness...")
+                val validBackup = if (cachedInspection != null && cachedInspection.summary.uid == uid) {
+                    cachedInspection
+                } else {
+                    when (val fresh = inspectCloudBackup(uid)) {
+                        is CloudBackupInspectionResult.ValidBackupFound -> fresh
+                        is CloudBackupInspectionResult.InvalidOrIncompatibleBackup ->
+                            throw IllegalStateException(fresh.reason)
+                        is CloudBackupInspectionResult.InspectionFailed ->
+                            throw IllegalStateException(fresh.message)
+                        is CloudBackupInspectionResult.NoValidBackup ->
+                            throw IllegalStateException("No valid cloud backup found to restore.")
+                    }
+                }
+
+                if (getCurrentUid() != uid) {
+                    throw CancellationException("Signed-in account changed before applying restore")
+                }
+
+                onProgress(0.42f, "Applying cloud backup to this device...")
+                var preSyncedLyricSongIds: Set<Long> = emptySet()
+                if (!validBackup.isLegacyCollections && validBackup.snapshotData != null) {
+                    preSyncedLyricSongIds = restoreFromBackupSnapshot(
+                        uid = uid,
+                        data = validBackup.snapshotData,
+                        cloudHistory = validBackup.cloudHistory,
+                        cloudPlaylistHistory = validBackup.cloudPlaylistHistory,
+                        cloudLyrics = validBackup.cloudLyrics
+                    )
+                } else {
+                    val rollbackSnapshot = captureLocalRollbackSnapshot()
+                    try {
+                        preflightLegacyCloudState(uid, fs)
+                        coroutineScope {
+                            val sJob = launch {
+                                syncSettings(uid, fs, forceRestoreIfInitial = true, pushLocalIfNewer = false)
+                                syncProfilePicture(uid, fs)
+                            }
+                            val fJob = launch { syncFavorites(uid, fs, pushLocalMissing = false, replaceLocal = true) }
+                            val pJob = launch { syncPlaylists(uid, fs, pushLocalMissing = false, forceCloudRestore = true) }
+                            val spJob = launch { syncSmartPlaylists(uid, fs, pushLocalMissing = false, replaceLocal = true) }
+                            val hJob = launch { syncHistory(uid, fs, pushLocalMissing = false) }
+                            val rsJob = launch { syncRecentSearches(uid, fs, pushLocalMissing = false, replaceLocal = true) }
+                            val loJob = launch { syncLyricsOffsets(uid, fs, pushLocalMissing = false, replaceLocal = true) }
+                            val clJob = launch {
+                                try {
+                                    syncLiveCloudLyrics(uid, fs, pushLocalMissing = false, replaceLocal = true)
+                                } catch (e: Exception) {
+                                    Log.w(TAG, "Live cloud lyrics restore skipped: ${e.message}")
+                                }
+                            }
+                            joinAll(sJob, fJob, pJob, spJob, hJob, rsJob, loJob, clJob)
+                        }
+                        syncCloudPlaylistPlayEvents(uid, fs)
+                    } catch (t: Throwable) {
+                        Log.e(TAG, "Legacy cloud restore interrupted/failed; rolling back local state", t)
+                        withContext(NonCancellable) {
+                            restoreLocalRollbackSnapshot(rollbackSnapshot)
+                        }
+                        throw t
+                    }
+                }
+
+                if (getCurrentUid() != uid) {
+                    throw CancellationException("Signed-in account changed during restore finalization")
+                }
+
+                onProgress(0.82f, "Refreshing listening stats, playlists, and lyrics...")
+                coroutineScope {
+                    val relinkJob = async { relinkHistoryAndRecomputePlayStats() }
+                    val lrcJob = async { ensureLocalCompanionLrcFilesAndCleanupTxt(skipSongIds = preSyncedLyricSongIds) }
+                    val rootJob = async { syncUserRootDocument(uid, fs) }
+                    awaitAll(relinkJob, lrcJob, rootJob)
+                }
+
+                val now = System.currentTimeMillis()
+                userPreferences.setLastSyncedTimestamp(now)
+                _lastSyncedTimestamp.value = now
+                _syncStatus.value = SyncStatus.Synced(now)
+                onProgress(1.0f, "Cloud restore completed")
+                Result.success(Unit)
+            } catch (ce: CancellationException) {
+                _syncStatus.value = SyncStatus.Idle
+                throw ce
+            } catch (e: Exception) {
+                Log.e(TAG, "Sign-in Cloud -> Local restore failed", e)
+                _syncStatus.value = SyncStatus.Error(e.localizedMessage ?: "Cloud restore failed")
+                Result.failure(e)
+            }
+        }
+    }
+
+    /**
+     * Executes Local -> Cloud backup for sign-in workflow (new account, no existing backup,
+     * or user-confirmed replacement of existing cloud backup).
+     */
+    internal suspend fun backupLocalToCloudForSignIn(
+        uid: String,
+        onProgress: (Float, String) -> Unit
+    ): Result<Unit> {
+        var failureError: Throwable? = null
+        val success = performBackupInternal(
+            isAutoBackup = false,
+            expectedUid = uid,
+            onProgress = onProgress,
+            onFailureCapture = { failureError = it }
+        )
+        return if (success) {
+            Result.success(Unit)
+        } else {
+            Result.failure(failureError ?: IllegalStateException("Cloud backup failed before completion. Your local data and any existing cloud backup remain intact."))
         }
     }
 
@@ -312,13 +753,14 @@ class CloudSyncRepository(
         activeUid = uid
         activeSyncJob?.cancel()
         activeSyncJob = scope.launch {
+            operationMutex.withLock {
             try {
                 _syncStatus.value = SyncStatus.Syncing
                 _backupStatus.value = BackupStatus.Idle
                 val fs = firestore
                 if (fs == null) {
                     _syncStatus.value = SyncStatus.Error("Firestore unavailable")
-                    return@launch
+                    return@withLock
                 }
 
                 try {
@@ -412,6 +854,10 @@ class CloudSyncRepository(
                 userPreferences.setLastSyncedTimestamp(now)
                 _lastSyncedTimestamp.value = now
                 _syncStatus.value = SyncStatus.Synced(now)
+                if (manualSync) {
+                    signInSyncCoordinator.onManualOperationSucceeded(uid)
+                    _uiRefreshTick.value = now
+                }
                 Log.d(TAG, "Cloud synchronization finished successfully at $now")
             } catch (e: CancellationException) {
                 Log.d(TAG, "Cloud synchronization cancelled")
@@ -419,6 +865,7 @@ class CloudSyncRepository(
             } catch (e: Exception) {
                 Log.e(TAG, "Cloud synchronization failed", e)
                 _syncStatus.value = SyncStatus.Error(e.localizedMessage ?: "Sync error")
+            }
             }
         }
     }
@@ -2080,8 +2527,129 @@ class CloudSyncRepository(
         }
     }
 
+    private data class LocalStateRollbackSnapshot(
+        val settings: CloudUserSettings,
+        val customDisplayName: String?,
+        val customAvatarUri: String?,
+        val lyricsOffsets: Map<Long, Long>,
+        val lyricsOffsetTimestamps: Map<Long, Long>,
+        val favoriteSongIds: List<Long>,
+        val playlists: List<PlaylistEntity>,
+        val playlistSongs: List<PlaylistSongCrossRef>,
+        val playlistPlayEvents: List<PlaylistPlayEventEntity>,
+        val history: List<PlaybackHistoryEntity>,
+        val smartPlaylists: List<CloudSmartPlaylist>,
+        val recentSearches: List<RecentSearchEntity>,
+        val lyrics: List<LyricsEntity>,
+        val cachedFavorites: Map<String, CloudFavoriteSong>,
+        val cachedHistory: Map<String, CloudPlaybackEvent>,
+        val cachedLyrics: Map<String, CloudLyricsEntry>,
+        val cachedOffsets: Map<String, CloudLyricsOffset>,
+        val playlistLocalToCloud: Map<Long, String>,
+        val playlistCloudToLocal: Map<String, Long>
+    )
+
+    private suspend fun captureLocalRollbackSnapshot(): LocalStateRollbackSnapshot = withContext(Dispatchers.IO) {
+        val exportedSettings = userPreferences.exportUserSettings()
+        val allSongs = songDao.getAllSongsOnce()
+        val smartEntities = smartPlaylistDao.getAllSmartPlaylistsOnce()
+        LocalStateRollbackSnapshot(
+            settings = exportedSettings,
+            customDisplayName = userPreferences.customDisplayName.firstOrNull(),
+            customAvatarUri = userPreferences.customAvatarUri.firstOrNull(),
+            lyricsOffsets = userPreferences.getAllLyricsSyncOffsets(),
+            lyricsOffsetTimestamps = userPreferences.getAllLyricsSyncOffsetUpdatedAt(),
+            favoriteSongIds = allSongs.filter { it.isFavorite }.map { it.id },
+            playlists = playlistDao.getAllPlaylistsOnce(),
+            playlistSongs = playlistDao.getAllPlaylistSongsOnce(),
+            playlistPlayEvents = playlistDao.getAllPlaylistPlayEventsOnce(),
+            history = historyDao.getAllHistoryOnce(),
+            smartPlaylists = smartEntities.map { smartPlaylistMetadataStore.toCloudSmartPlaylist(it) },
+            recentSearches = recentSearchDao?.getAllRecentSearchesOnce().orEmpty(),
+            lyrics = lyricsDao.getAllLyricsOnce(),
+            cachedFavorites = cachedCloudFavorites.toMap(),
+            cachedHistory = cachedCloudHistoryEvents.toMap(),
+            cachedLyrics = cachedCloudLyrics.toMap(),
+            cachedOffsets = cachedCloudLyricsOffsets.toMap(),
+            playlistLocalToCloud = playlistLocalToCloudMap.toMap(),
+            playlistCloudToLocal = playlistCloudToLocalMap.toMap()
+        )
+    }
+
+    private suspend fun restoreLocalRollbackSnapshot(snapshot: LocalStateRollbackSnapshot) = withContext(Dispatchers.IO) {
+        try {
+            val applyRoomRollback: suspend () -> Unit = {
+                songDao.clearAllFavorites()
+                if (snapshot.favoriteSongIds.isNotEmpty()) {
+                    snapshot.favoriteSongIds.chunked(400).forEach { songDao.setFavoritesBatch(it, true) }
+                }
+                playlistDao.clearAllPlaylistSongs()
+                playlistDao.clearAllPlaylists()
+                if (snapshot.playlists.isNotEmpty()) {
+                    playlistDao.insertPlaylists(snapshot.playlists)
+                }
+                if (snapshot.playlistSongs.isNotEmpty()) {
+                    snapshot.playlistSongs.chunked(400).forEach { playlistDao.insertPlaylistSongs(it) }
+                }
+                playlistDao.clearAllPlaylistPlayEvents()
+                if (snapshot.playlistPlayEvents.isNotEmpty()) {
+                    snapshot.playlistPlayEvents.chunked(400).forEach { playlistDao.insertPlaylistPlayEvents(it) }
+                }
+                historyDao.clearHistory()
+                if (snapshot.history.isNotEmpty()) {
+                    snapshot.history.chunked(400).forEach { historyDao.insertPlaybackHistoryBatch(it) }
+                }
+                smartPlaylistDao.clearAllSmartPlaylists()
+                val restoredSmart = smartPlaylistMetadataStore.restoreFromCloud(snapshot.smartPlaylists, replaceAll = true)
+                if (restoredSmart.isNotEmpty()) {
+                    smartPlaylistDao.insertSmartPlaylists(restoredSmart)
+                }
+                recentSearchDao?.let { dao ->
+                    dao.clearAll()
+                    if (snapshot.recentSearches.isNotEmpty()) {
+                        dao.insertSearchesBatch(snapshot.recentSearches)
+                    }
+                }
+                lyricsDao.clearLyricsCache()
+                snapshot.lyrics.forEach { lyricsDao.insertLyrics(it) }
+            }
+
+            if (appDatabase != null) {
+                appDatabase.withTransaction { applyRoomRollback() }
+            } else {
+                applyRoomRollback()
+            }
+
+            userPreferences.importUserSettings(snapshot.settings, checkTimestamp = false)
+            userPreferences.setCustomDisplayName(snapshot.customDisplayName)
+            userPreferences.setCustomAvatarUri(snapshot.customAvatarUri)
+            userPreferences.applyLyricsSyncOffsets(
+                offsetsBySongId = snapshot.lyricsOffsets,
+                replace = true,
+                timestampsBySongId = snapshot.lyricsOffsetTimestamps
+            )
+
+            cachedCloudFavorites.clear()
+            cachedCloudFavorites.putAll(snapshot.cachedFavorites)
+            cachedCloudHistoryEvents.clear()
+            cachedCloudHistoryEvents.putAll(snapshot.cachedHistory)
+            cachedCloudLyrics.clear()
+            cachedCloudLyrics.putAll(snapshot.cachedLyrics)
+            cachedCloudLyricsOffsets.clear()
+            cachedCloudLyricsOffsets.putAll(snapshot.cachedOffsets)
+            playlistLocalToCloudMap.clear()
+            playlistLocalToCloudMap.putAll(snapshot.playlistLocalToCloud)
+            playlistCloudToLocalMap.clear()
+            playlistCloudToLocalMap.putAll(snapshot.playlistCloudToLocal)
+            Log.i(TAG, "Successfully rolled back local state after interrupted/failed cloud restore.")
+        } catch (rollbackError: Exception) {
+            Log.e(TAG, "Error during local rollback recovery", rollbackError)
+        }
+    }
+
     /**
-     * Restores complete account state from latest backup snapshot without clobbering newer local custom playlist ordering.
+     * Restores complete account state from latest backup snapshot atomically with full rollback protection
+     * if validation fails, the account changes, or an error/cancellation interrupts the restore.
      */
     internal suspend fun restoreFromBackupSnapshot(
         uid: String,
@@ -2092,6 +2660,15 @@ class CloudSyncRepository(
     ): Set<Long> = withContext(Dispatchers.IO) {
         if (getCurrentUid() != uid) throw CancellationException("Account changed before snapshot restore")
         val payload = UserBackupPayload.fromMap(data)
+        if (payload.version !in 1..3) {
+            throw IllegalStateException("Cloud backup uses unsupported schema version (v${payload.version}); local data was left unchanged")
+        }
+        if (payload.ownerUid.isNotBlank() && payload.ownerUid != uid) {
+            throw IllegalStateException("Cloud backup belongs to another account; local data was left unchanged")
+        }
+        if (payload.version >= 2 && !payload.snapshotComplete) {
+            throw IllegalStateException("Cloud backup snapshot is incomplete; local data was left unchanged")
+        }
         val historyById = LinkedHashMap<String, CloudPlaybackEvent>()
         (cloudHistory + payload.historySample).forEach { event ->
             if (event.sessionId.isBlank()) throw IllegalStateException("Snapshot history contains an event without an identity")
@@ -2115,7 +2692,10 @@ class CloudSyncRepository(
             com.example.util.TagCleaner.cleanTitle(it.title, it.path.substringAfterLast('/')).lowercase()
         }.filterKeys { it.isNotBlank() }
 
-        val localSettings = userPreferences.exportUserSettings()
+        // Capture full rollback snapshot BEFORE mutating any local DataStore or Room records.
+        val rollbackSnapshot = captureLocalRollbackSnapshot()
+
+        val localSettings = rollbackSnapshot.settings
         val avatarBytes = (payload.profile.avatarBase64 ?: payload.settings.avatarBase64)
             ?.takeIf { it.isNotBlank() }
             ?.let { Base64.decode(it, Base64.DEFAULT) }
@@ -2127,184 +2707,202 @@ class CloudSyncRepository(
             portableAvatarUri = Uri.fromFile(avatarFile).toString()
         }
         if (getCurrentUid() != uid) throw CancellationException("Account changed before applying snapshot")
-        val settingsToApply = payload.settings.copy(
-            automaticBackupEnabled = localSettings.automaticBackupEnabled,
-            backupFrequency = localSettings.backupFrequency,
-            customAvatarUri = portableAvatarUri
-        )
-        userPreferences.importUserSettings(settingsToApply, checkTimestamp = false)
-        userPreferences.setCustomDisplayName(payload.profile.customDisplayName)
-        userPreferences.setCustomAvatarUri(portableAvatarUri)
-
-        // Apply authoritative snapshot favorites (clear local favorites first so unfavorited songs in backup are updated)
-        songDao.clearAllFavorites()
-        cachedCloudFavorites.clear()
-        payload.favorites.filter { it.isFavorite && it.songSignature.isNotBlank() }.forEach {
-            cachedCloudFavorites[it.songSignature] = it
-        }
-        matchAndApplyCloudFavoritesToRoom()
 
         try {
-            playlistDao.deleteOrphanSongIdsInPlaylists()
-        } catch (_: Exception) {}
-
-        val existingPlaylists = playlistDao.getAllPlaylistsOnce()
-        val priorCloudIds = playlistLocalToCloudMap.toMap()
-        val existingByIdentity = existingPlaylists.associateBy { playlist ->
-            priorCloudIds[playlist.id] ?: playlist.cloudId.takeIf { it.isNotBlank() }
-                ?: legacyPlaylistCloudId(playlist.name, playlist.createdAt)
-        }.toMutableMap()
-        val existingByName = existingPlaylists.associateBy { it.name.trim().lowercase() }.toMutableMap()
-        val retainedPlaylistIds = HashSet<Long>()
-        val retainedCloudIds = HashSet<String>()
-        for (cloudPl in payload.playlists) {
-            val canonicalCloudId = cloudPl.cloudId.ifBlank { legacyPlaylistCloudId(cloudPl.name, cloudPl.createdAt) }
-            val key = cloudPl.name.trim().lowercase()
-            val existing = existingByIdentity[canonicalCloudId] ?: existingByName[key]
-            // Preserve custom playlist cover image if playlist already exists locally
-            val preservedArtwork = existing?.artworkUri?.takeIf { it.isNotBlank() }
-                ?: cloudPl.artworkUri?.takeIf { it.isNotBlank() }
-            val playlist = PlaylistEntity(
-                id = existing?.id ?: 0L,
-                name = cloudPl.name,
-                createdAt = cloudPl.createdAt,
-                isPinned = cloudPl.isPinned,
-                artworkUri = preservedArtwork,
-                cloudId = canonicalCloudId
-            )
-            val playlistId = playlistDao.insertPlaylist(playlist)
-            retainedPlaylistIds += playlistId
-            retainedCloudIds += canonicalCloudId
-            playlistLocalToCloudMap[playlistId] = canonicalCloudId
-            playlistCloudToLocalMap[canonicalCloudId] = playlistId
-
-            val snapshotSongs = mutableListOf<SongEntity>()
-            val seenSnapshotIds = HashSet<Long>()
-            for (item in cloudPl.songs.sortedBy { it.position }) {
-                val matched = resolveSongFromCloudItem(
-                    signature = item.songSignature,
-                    title = item.title,
-                    artist = item.artist,
-                    filename = item.filename,
-                    durationMs = item.durationMs,
-                    songsBySig = songsBySig,
-                    songsByNormKey = songsByNormKey,
-                    songsByFilename = songsByFilename,
-                    songsByCleanTitle = songsByCleanTitle
-                )
-                if (matched != null && seenSnapshotIds.add(matched.id)) {
-                    snapshotSongs += matched
+            val applyRoomMutations: suspend () -> Set<Long> = {
+                // Apply authoritative snapshot favorites (clear local favorites first so unfavorited songs in backup are updated)
+                songDao.clearAllFavorites()
+                cachedCloudFavorites.clear()
+                payload.favorites.filter { it.isFavorite && it.songSignature.isNotBlank() }.forEach {
+                    cachedCloudFavorites[it.songSignature] = it
                 }
-            }
+                matchAndApplyCloudFavoritesToRoom()
 
-            val crossRefs = snapshotSongs.mapIndexed { idx, s ->
-                PlaylistSongCrossRef(playlistId, s.id, idx)
-            }
-            playlistDao.updatePlaylistOrder(playlistId, crossRefs)
-            setLocalPlaylistUpdatedAt(playlistId, cloudPl.updatedAt.takeIf { it > 0L } ?: System.currentTimeMillis())
-        }
+                try {
+                    playlistDao.deleteOrphanSongIdsInPlaylists()
+                } catch (_: Exception) {}
 
-        // Delete any local playlists that were not present in the latest cloud backup
-        for (localPl in existingPlaylists) {
-            if (localPl.id !in retainedPlaylistIds) {
-                playlistDao.clearPlaylistSongs(localPl.id)
-                playlistDao.deletePlaylist(localPl.id)
-                val staleCloudId = playlistLocalToCloudMap.remove(localPl.id) ?: localPl.cloudId
-                if (staleCloudId.isNotBlank() && staleCloudId !in retainedCloudIds) {
-                    playlistCloudToLocalMap.remove(staleCloudId)
+                val existingPlaylists = playlistDao.getAllPlaylistsOnce()
+                val priorCloudIds = playlistLocalToCloudMap.toMap()
+                val existingByIdentity = existingPlaylists.associateBy { playlist ->
+                    priorCloudIds[playlist.id] ?: playlist.cloudId.takeIf { it.isNotBlank() }
+                        ?: legacyPlaylistCloudId(playlist.name, playlist.createdAt)
+                }.toMutableMap()
+                val existingByName = existingPlaylists.associateBy { it.name.trim().lowercase() }.toMutableMap()
+                val retainedPlaylistIds = HashSet<Long>()
+                val retainedCloudIds = HashSet<String>()
+                for (cloudPl in payload.playlists) {
+                    val canonicalCloudId = cloudPl.cloudId.ifBlank { legacyPlaylistCloudId(cloudPl.name, cloudPl.createdAt) }
+                    val key = cloudPl.name.trim().lowercase()
+                    val existing = existingByIdentity[canonicalCloudId] ?: existingByName[key]
+                    val preservedArtwork = existing?.artworkUri?.takeIf { it.isNotBlank() }
+                        ?: cloudPl.artworkUri?.takeIf { it.isNotBlank() }
+                    val playlist = PlaylistEntity(
+                        id = existing?.id ?: 0L,
+                        name = cloudPl.name,
+                        createdAt = cloudPl.createdAt,
+                        isPinned = cloudPl.isPinned,
+                        artworkUri = preservedArtwork,
+                        cloudId = canonicalCloudId
+                    )
+                    val playlistId = playlistDao.insertPlaylist(playlist)
+                    retainedPlaylistIds += playlistId
+                    retainedCloudIds += canonicalCloudId
+                    playlistLocalToCloudMap[playlistId] = canonicalCloudId
+                    playlistCloudToLocalMap[canonicalCloudId] = playlistId
+
+                    val snapshotSongs = mutableListOf<SongEntity>()
+                    val seenSnapshotIds = HashSet<Long>()
+                    for (item in cloudPl.songs.sortedBy { it.position }) {
+                        val matched = resolveSongFromCloudItem(
+                            signature = item.songSignature,
+                            title = item.title,
+                            artist = item.artist,
+                            filename = item.filename,
+                            durationMs = item.durationMs,
+                            songsBySig = songsBySig,
+                            songsByNormKey = songsByNormKey,
+                            songsByFilename = songsByFilename,
+                            songsByCleanTitle = songsByCleanTitle
+                        )
+                        if (matched != null && seenSnapshotIds.add(matched.id)) {
+                            snapshotSongs += matched
+                        }
+                    }
+
+                    val crossRefs = snapshotSongs.mapIndexed { idx, s ->
+                        PlaylistSongCrossRef(playlistId, s.id, idx)
+                    }
+                    playlistDao.updatePlaylistOrder(playlistId, crossRefs)
+                    setLocalPlaylistUpdatedAt(playlistId, cloudPl.updatedAt.takeIf { it > 0L } ?: System.currentTimeMillis())
                 }
-            }
-        }
 
-        playlistDao.clearAllPlaylistPlayEvents()
-        applyCloudPlaylistPlayEvents(cloudPlaylistHistory)
+                // Delete any local playlists that were not present in the latest cloud backup
+                for (localPl in existingPlaylists) {
+                    if (localPl.id !in retainedPlaylistIds) {
+                        playlistDao.clearPlaylistSongs(localPl.id)
+                        playlistDao.deletePlaylist(localPl.id)
+                        val staleCloudId = playlistLocalToCloudMap.remove(localPl.id) ?: localPl.cloudId
+                        if (staleCloudId.isNotBlank() && staleCloudId !in retainedCloudIds) {
+                            playlistCloudToLocalMap.remove(staleCloudId)
+                        }
+                    }
+                }
 
-        // Apply authoritative playback history from the latest cloud backup
-        historyDao.clearHistory()
-        cachedCloudHistoryEvents.clear()
-        historyById.values.forEach { cachedCloudHistoryEvents[it.sessionId] = it }
-        val historyToInsert = mutableListOf<PlaybackHistoryEntity>()
-        for (event in historyById.values) {
-            if (event.songSignature == "unresolved" && event.title.isBlank()) continue
-            val matchedSong = resolveSongFromCloudItem(
-                signature = event.songSignature,
-                title = event.title,
-                artist = event.artist,
-                filename = "",
-                durationMs = event.durationMs,
-                songsBySig = songsBySig,
-                songsByNormKey = songsByNormKey,
-                songsByFilename = songsByFilename,
-                songsByCleanTitle = songsByCleanTitle
-            )
-            if (matchedSong == null && allSongs.isNotEmpty()) continue
-            historyToInsert += PlaybackHistoryEntity(
-                id = 0L,
-                trackId = matchedSong?.id ?: 0L,
-                startedAt = event.startedAt,
-                endedAt = event.endedAt,
-                listenedDurationMs = event.listenedDurationMs,
-                sourceContext = event.sourceContext,
-                completionPercentage = event.completionPercentage,
-                sessionId = event.sessionId,
-                isQualified = event.isQualified,
-                createdAt = event.createdAt
-            )
-        }
-        historyToInsert.chunked(400).forEach { historyDao.insertPlaybackHistoryBatch(it) }
+                playlistDao.clearAllPlaylistPlayEvents()
+                applyCloudPlaylistPlayEvents(cloudPlaylistHistory)
 
-        if (getCurrentUid() != uid) throw CancellationException("Account changed while applying snapshot")
-        smartPlaylistDao.clearAllSmartPlaylists()
-        val restoredSmartPlaylists = smartPlaylistMetadataStore.restoreFromCloud(
-            payload.smartPlaylists,
-            replaceAll = true
-        )
-        if (restoredSmartPlaylists.isNotEmpty()) smartPlaylistDao.insertSmartPlaylists(restoredSmartPlaylists)
-
-        recentSearchDao?.let { dao ->
-            dao.clearAll()
-            val searches = payload.recentSearches.map { RecentSearchEntity(it.query, it.timestamp) }
-            if (searches.isNotEmpty()) dao.insertSearchesBatch(searches)
-        }
-
-        cachedCloudLyricsOffsets.clear()
-        payload.lyricsOffsets.filter { it.songSignature.isNotBlank() }.forEach {
-            cachedCloudLyricsOffsets[it.songSignature] = it
-        }
-        cachedCloudLyrics.clear()
-        cloudLyrics.filter { it.songSignature.isNotBlank() }.forEach { entry ->
-            cachedCloudLyrics[entry.songSignature] = entry
-            if (entry.offsetMs != 0L || entry.offsetUpdatedAt > 0L) {
-                val existingOffset = cachedCloudLyricsOffsets[entry.songSignature]
-                if (existingOffset == null || entry.offsetUpdatedAt > existingOffset.updatedAt || (existingOffset.offsetMs == 0L && entry.offsetMs != 0L)) {
-                    cachedCloudLyricsOffsets[entry.songSignature] = CloudLyricsOffset(
-                        songSignature = entry.songSignature,
-                        offsetMs = entry.offsetMs,
-                        updatedAt = if (entry.offsetUpdatedAt > 0L) entry.offsetUpdatedAt else entry.updatedAt,
-                        title = entry.title,
-                        artist = entry.artist,
-                        album = entry.album,
-                        durationMs = entry.durationMs,
-                        filename = entry.filename
+                // Apply authoritative playback history from the latest cloud backup
+                historyDao.clearHistory()
+                cachedCloudHistoryEvents.clear()
+                historyById.values.forEach { cachedCloudHistoryEvents[it.sessionId] = it }
+                val historyToInsert = mutableListOf<PlaybackHistoryEntity>()
+                for (event in historyById.values) {
+                    if (event.songSignature == "unresolved" && event.title.isBlank()) continue
+                    val matchedSong = resolveSongFromCloudItem(
+                        signature = event.songSignature,
+                        title = event.title,
+                        artist = event.artist,
+                        filename = "",
+                        durationMs = event.durationMs,
+                        songsBySig = songsBySig,
+                        songsByNormKey = songsByNormKey,
+                        songsByFilename = songsByFilename,
+                        songsByCleanTitle = songsByCleanTitle
+                    )
+                    if (matchedSong == null && allSongs.isNotEmpty()) continue
+                    historyToInsert += PlaybackHistoryEntity(
+                        id = 0L,
+                        trackId = matchedSong?.id ?: 0L,
+                        startedAt = event.startedAt,
+                        endedAt = event.endedAt,
+                        listenedDurationMs = event.listenedDurationMs,
+                        sourceContext = event.sourceContext,
+                        completionPercentage = event.completionPercentage,
+                        sessionId = event.sessionId,
+                        isQualified = event.isQualified,
+                        createdAt = event.createdAt
                     )
                 }
+                historyToInsert.chunked(400).forEach { historyDao.insertPlaybackHistoryBatch(it) }
+
+                if (getCurrentUid() != uid) throw CancellationException("Account changed while applying snapshot")
+                smartPlaylistDao.clearAllSmartPlaylists()
+                val restoredSmartPlaylists = smartPlaylistMetadataStore.restoreFromCloud(
+                    payload.smartPlaylists,
+                    replaceAll = true
+                )
+                if (restoredSmartPlaylists.isNotEmpty()) smartPlaylistDao.insertSmartPlaylists(restoredSmartPlaylists)
+
+                recentSearchDao?.let { dao ->
+                    dao.clearAll()
+                    val searches = payload.recentSearches.map { RecentSearchEntity(it.query, it.timestamp) }
+                    if (searches.isNotEmpty()) dao.insertSearchesBatch(searches)
+                }
+
+                cachedCloudLyricsOffsets.clear()
+                payload.lyricsOffsets.filter { it.songSignature.isNotBlank() }.forEach {
+                    cachedCloudLyricsOffsets[it.songSignature] = it
+                }
+                cachedCloudLyrics.clear()
+                cloudLyrics.filter { it.songSignature.isNotBlank() }.forEach { entry ->
+                    cachedCloudLyrics[entry.songSignature] = entry
+                    if (entry.offsetMs != 0L || entry.offsetUpdatedAt > 0L) {
+                        val existingOffset = cachedCloudLyricsOffsets[entry.songSignature]
+                        if (existingOffset == null || entry.offsetUpdatedAt > existingOffset.updatedAt || (existingOffset.offsetMs == 0L && entry.offsetMs != 0L)) {
+                            cachedCloudLyricsOffsets[entry.songSignature] = CloudLyricsOffset(
+                                songSignature = entry.songSignature,
+                                offsetMs = entry.offsetMs,
+                                updatedAt = if (entry.offsetUpdatedAt > 0L) entry.offsetUpdatedAt else entry.updatedAt,
+                                title = entry.title,
+                                artist = entry.artist,
+                                album = entry.album,
+                                durationMs = entry.durationMs,
+                                filename = entry.filename
+                            )
+                        }
+                    }
+                }
+                matchAndApplyCloudLyricsAndOffsetsToRoom(clearMatchedOffsetsFirst = true)
             }
+
+            val syncedLyricSongIds = if (appDatabase != null) {
+                appDatabase.withTransaction { applyRoomMutations() }
+            } else {
+                applyRoomMutations()
+            }
+
+            val settingsToApply = payload.settings.copy(
+                automaticBackupEnabled = localSettings.automaticBackupEnabled,
+                backupFrequency = localSettings.backupFrequency,
+                customAvatarUri = portableAvatarUri
+            )
+            userPreferences.importUserSettings(settingsToApply, checkTimestamp = false)
+            userPreferences.setCustomDisplayName(payload.profile.customDisplayName)
+            userPreferences.setCustomAvatarUri(portableAvatarUri)
+
+            Log.i(TAG, "Restored authoritative snapshot successfully")
+            syncedLyricSongIds
+        } catch (t: Throwable) {
+            Log.e(TAG, "Snapshot restore failed or was interrupted; rolling back local data", t)
+            withContext(NonCancellable) {
+                restoreLocalRollbackSnapshot(rollbackSnapshot)
+            }
+            throw t
         }
-        val syncedLyricSongIds = matchAndApplyCloudLyricsAndOffsetsToRoom(clearMatchedOffsetsFirst = true)
-        Log.i(TAG, "Restored authoritative snapshot successfully")
-        syncedLyricSongIds
     }
 
     // ==================== REAL-TIME ASYNC EVENT HOOKS ====================
 
     fun onFavoriteChangedAsync(song: Song, isFavorite: Boolean) {
         val uid = getCurrentUid() ?: return
+        if (isAutoOperationsPausedOrSkipped(uid)) return
         val fs = firestore ?: return
 
         scope.launch {
             try {
                 val currentUid = getCurrentUid() ?: return@launch
-                if (currentUid != uid) return@launch
+                if (currentUid != uid || isAutoOperationsPausedOrSkipped(currentUid)) return@launch
                 val sig = SongIdentityHelper.computeSignature(song)
                 val filename = song.path.substringAfterLast('/')
                 val fav = CloudFavoriteSong(
@@ -2344,12 +2942,13 @@ class CloudSyncRepository(
         song: Song?
     ) {
         val uid = getCurrentUid() ?: return
+        if (isAutoOperationsPausedOrSkipped(uid)) return
         val fs = firestore ?: return
 
         scope.launch {
             try {
                 val currentUid = getCurrentUid() ?: return@launch
-                if (currentUid != uid) return@launch
+                if (currentUid != uid || isAutoOperationsPausedOrSkipped(currentUid)) return@launch
                 val sig = song?.let { SongIdentityHelper.computeSignature(it) } ?: "unresolved"
                 val event = CloudPlaybackEvent(
                     sessionId = sessionId,
@@ -2385,12 +2984,13 @@ class CloudSyncRepository(
         setLocalPlaylistUpdatedAt(playlistId, now)
 
         val uid = getCurrentUid() ?: return
+        if (isAutoOperationsPausedOrSkipped(uid)) return
         val fs = firestore ?: return
 
         scope.launch {
             try {
                 val currentUid = getCurrentUid() ?: return@launch
-                if (currentUid != uid) return@launch
+                if (currentUid != uid || isAutoOperationsPausedOrSkipped(currentUid)) return@launch
                 val localPl = playlistDao.getPlaylistById(playlistId)
                 val createdAt = localPl?.createdAt ?: now
                 val cloudId = localPl?.let { ensureCloudPlaylistId(it) }
@@ -2432,12 +3032,13 @@ class CloudSyncRepository(
 
     fun onSettingsChangedAsync() {
         val uid = getCurrentUid() ?: return
+        if (isAutoOperationsPausedOrSkipped(uid)) return
         val fs = firestore ?: return
 
         scope.launch {
             try {
                 val currentUid = getCurrentUid() ?: return@launch
-                if (currentUid != uid) return@launch
+                if (currentUid != uid || isAutoOperationsPausedOrSkipped(currentUid)) return@launch
                 userPreferences.touchSettingsUpdatedAt()
                 val current = userPreferences.exportUserSettings()
                 fs.collection(USERS_COLLECTION).document(currentUid)
@@ -2451,12 +3052,13 @@ class CloudSyncRepository(
 
     fun onLyricsOffsetChangedAsync(songId: Long, offsetMs: Long) {
         val uid = getCurrentUid() ?: return
+        if (isAutoOperationsPausedOrSkipped(uid)) return
         val fs = firestore ?: return
 
         scope.launch {
             try {
                 val currentUid = getCurrentUid() ?: return@launch
-                if (currentUid != uid) return@launch
+                if (currentUid != uid || isAutoOperationsPausedOrSkipped(currentUid)) return@launch
                 val song = songDao.getSongById(songId) ?: return@launch
                 val sig = SongIdentityHelper.computeSignature(song)
                 if (sig.isBlank()) return@launch
@@ -2496,11 +3098,12 @@ class CloudSyncRepository(
 
     fun onLyricsUpdatedAsync(songId: Long) {
         val uid = getCurrentUid() ?: return
+        if (isAutoOperationsPausedOrSkipped(uid)) return
         val fs = firestore
         scope.launch {
             try {
                 val currentUid = getCurrentUid() ?: return@launch
-                if (currentUid != uid) return@launch
+                if (currentUid != uid || isAutoOperationsPausedOrSkipped(currentUid)) return@launch
                 val song = songDao.getSongById(songId) ?: return@launch
                 val lyrics = lyricsDao.getLyricsForSong(songId)
                 val sig = SongIdentityHelper.computeSignature(song)
@@ -2540,31 +3143,62 @@ class CloudSyncRepository(
     }
 
     fun performSyncNow() {
+        val wf = signInSyncCoordinator.state.value
+        if (wf !is SignInSyncWorkflowState.Idle && wf !is SignInSyncWorkflowState.Completed && wf !is SignInSyncWorkflowState.Failed) {
+            Log.d(TAG, "Ignoring manual Sync Now while sign-in decision workflow is active ($wf)")
+            return
+        }
         triggerFullSync(isInitialLogin = false, manualSync = true)
     }
 
     fun triggerBackupNow() {
+        val wf = signInSyncCoordinator.state.value
+        if (wf !is SignInSyncWorkflowState.Idle && wf !is SignInSyncWorkflowState.Completed && wf !is SignInSyncWorkflowState.Failed) {
+            Log.d(TAG, "Ignoring manual Backup Now while sign-in decision workflow is active ($wf)")
+            return
+        }
         scope.launch {
-            performBackupInternal(isAutoBackup = false)
+            val uid = getCurrentUid()
+            val ok = performBackupInternal(isAutoBackup = false)
+            if (ok && !uid.isNullOrBlank()) {
+                signInSyncCoordinator.onManualOperationSucceeded(uid)
+            }
         }
     }
 
-    suspend fun performBackupInternal(isAutoBackup: Boolean = false): Boolean = withContext(Dispatchers.IO) {
+    suspend fun performBackupInternal(
+        isAutoBackup: Boolean = false,
+        expectedUid: String? = null,
+        onProgress: ((Float, String) -> Unit)? = null,
+        onFailureCapture: ((Throwable) -> Unit)? = null
+    ): Boolean = operationMutex.withLock {
+        withContext(Dispatchers.IO) {
         val uid = getCurrentUid()
         if (uid.isNullOrBlank()) {
             _backupStatus.value = BackupStatus.Error("Sign in to backup account data")
+            onFailureCapture?.invoke(IllegalStateException("Sign in to backup account data"))
             return@withContext false
+        }
+        if (expectedUid != null && expectedUid != uid) {
+            onFailureCapture?.invoke(CancellationException("Account changed before backup"))
+            return@withContext false
+        }
+        if (isAutoBackup && isAutoOperationsPausedOrSkipped(uid)) {
+            Log.d(TAG, "Auto-backup skipped because sync workflow is paused or sync was skipped by user")
+            return@withContext true
         }
         activeUid = uid
         val fs = firestore
         if (fs == null) {
             _backupStatus.value = BackupStatus.Error("Firestore is unavailable")
+            onFailureCapture?.invoke(IllegalStateException("Firestore is unavailable"))
             return@withContext false
         }
 
         try {
             _backupStatus.value = BackupStatus.BackingUp
             _syncStatus.value = SyncStatus.Idle
+            onProgress?.invoke(0.10f, "Collecting local playlists, favorites, history, and settings...")
             SongIdentityHelper.clearCache()
 
             val currentUser = auth?.currentUser
@@ -2921,11 +3555,15 @@ class CloudSyncRepository(
             )
 
             val payloadMap = payload.toMap()
+            if (!UserBackupPayload.isCompleteSnapshot(payloadMap, uid)) {
+                throw IllegalStateException("Prepared local backup failed integrity validation; existing cloud backup was kept")
+            }
             if (payloadMap.toString().toByteArray(Charsets.UTF_8).size > 850 * 1024) {
                 throw IllegalStateException("Snapshot is too large for Firestore; the previous cloud snapshot was kept")
             }
 
             if (getCurrentUid() != uid) throw CancellationException("Account changed during backup")
+            onProgress?.invoke(0.28f, "Uploading and verifying new backup records...")
 
             val userRootRef = fs.collection(USERS_COLLECTION).document(uid)
             val playlistsRef = userRootRef.collection(PLAYLISTS_COLLECTION)
@@ -2967,15 +3605,21 @@ class CloudSyncRepository(
 
             if (getCurrentUid() != uid) throw CancellationException("Account changed before subcollection backup")
 
-            // Execute all subcollection diffs, writes, pruning, and verifications in parallel
+            // PHASE 2 (ADDITIVE ONLY — ZERO DELETES OF EXISTING CLOUD BACKUP DATA):
+            // Upload new/updated history, playlist history, and content-addressed lyrics snapshot,
+            // and verify them on server BEFORE touching backup/latest or pruning any old documents.
+            val existingCloudHistoryById = existingCloudHistory.associateBy { it.sessionId }
+            val retainedHistoryIds = fullHistory.map { it.sessionId }.toHashSet()
+            val historyToDelete = existingCloudHistory.filter { it.sessionId !in retainedHistoryIds }
+
+            val existingPlaylistHistoryById = existingPlaylistHistory.associateBy { it.eventId }
+            val retainedPlHistoryIds = fullPlaylistHistory.map { it.eventId }.toHashSet()
+            val plHistoryToDelete = existingPlaylistHistory.filter { it.eventId !in retainedPlHistoryIds }
+
             coroutineScope {
-                val historyJob = async {
-                    val existingCloudHistoryById = existingCloudHistory.associateBy { it.sessionId }
-                    val retainedHistoryIds = fullHistory.map { it.sessionId }.toHashSet()
+                val historyAdditiveJob = async {
                     val historyRef = userRootRef.collection(HISTORY_COLLECTION)
                     val historyToWrite = fullHistory.filter { existingCloudHistoryById[it.sessionId]?.toMap() != it.toMap() }
-                    val historyToDelete = existingCloudHistory.filter { it.sessionId !in retainedHistoryIds }
-
                     val batches = mutableListOf<com.google.firebase.firestore.WriteBatch>()
                     var batch = fs.batch()
                     var size = 0
@@ -2986,21 +3630,11 @@ class CloudSyncRepository(
                             batches += batch; batch = fs.batch(); size = 0
                         }
                     }
-                    for (oldEvent in historyToDelete) {
-                        batch.delete(historyRef.document(oldEvent.sessionId))
-                        size++
-                        if (size >= 400) {
-                            batches += batch; batch = fs.batch(); size = 0
-                        }
-                    }
                     if (size > 0) batches += batch
                     if (batches.isNotEmpty()) {
                         batches.chunked(6).forEach { g -> coroutineScope { g.map { b -> async { b.commit().await() } }.awaitAll() } }
                     }
-                    cachedCloudHistoryEvents.clear()
-                    fullHistory.forEach { cachedCloudHistoryEvents[it.sessionId] = it }
-
-                    if (historyToWrite.isNotEmpty() || historyToDelete.isNotEmpty() || !existingCloudHistoryById.keys.containsAll(retainedHistoryIds)) {
+                    if (historyToWrite.isNotEmpty() || !existingCloudHistoryById.keys.containsAll(retainedHistoryIds)) {
                         val verifiedHistoryIds = fetchCloudHistoryEvents(uid, fs).map { it.sessionId }.toHashSet()
                         if (!verifiedHistoryIds.containsAll(retainedHistoryIds)) {
                             throw IllegalStateException("Listening history could not be fully verified; the previous snapshot was kept")
@@ -3008,13 +3642,9 @@ class CloudSyncRepository(
                     }
                 }
 
-                val playlistHistoryJob = async {
-                    val existingPlaylistHistoryById = existingPlaylistHistory.associateBy { it.eventId }
-                    val retainedPlHistoryIds = fullPlaylistHistory.map { it.eventId }.toHashSet()
+                val playlistHistoryAdditiveJob = async {
                     val playlistHistoryRef = userRootRef.collection(PLAYLIST_HISTORY_COLLECTION)
                     val toWrite = fullPlaylistHistory.filter { existingPlaylistHistoryById[it.eventId]?.toMap() != it.toMap() }
-                    val toDelete = existingPlaylistHistory.filter { it.eventId !in retainedPlHistoryIds }
-
                     val batches = mutableListOf<com.google.firebase.firestore.WriteBatch>()
                     var batch = fs.batch()
                     var size = 0
@@ -3025,18 +3655,11 @@ class CloudSyncRepository(
                             batches += batch; batch = fs.batch(); size = 0
                         }
                     }
-                    for (oldPlEvent in toDelete) {
-                        batch.delete(playlistHistoryRef.document(oldPlEvent.eventId))
-                        size++
-                        if (size >= 400) {
-                            batches += batch; batch = fs.batch(); size = 0
-                        }
-                    }
                     if (size > 0) batches += batch
                     if (batches.isNotEmpty()) {
                         batches.chunked(6).forEach { g -> coroutineScope { g.map { b -> async { b.commit().await() } }.awaitAll() } }
                     }
-                    if (toWrite.isNotEmpty() || toDelete.isNotEmpty() || !existingPlaylistHistoryById.keys.containsAll(retainedPlHistoryIds)) {
+                    if (toWrite.isNotEmpty() || !existingPlaylistHistoryById.keys.containsAll(retainedPlHistoryIds)) {
                         val verifiedIds = fetchCloudPlaylistPlayEvents(uid, fs).map { it.eventId }.toHashSet()
                         if (!verifiedIds.containsAll(retainedPlHistoryIds)) {
                             throw IllegalStateException("Playlist history could not be fully verified; the previous snapshot was kept")
@@ -3057,6 +3680,74 @@ class CloudSyncRepository(
                         existingLatestComplete = existingSnapComplete,
                         existingLatestCount = existingSnapCount
                     )
+                }
+
+                awaitAll(historyAdditiveJob, playlistHistoryAdditiveJob, lyricsSnapshotJob)
+            }
+
+            // PHASE 3: Stage complete backup snapshot & verify from SERVER before modifying backup/latest.
+            if (getCurrentUid() != uid) throw CancellationException("Account changed before snapshot publication")
+            onProgress?.invoke(0.62f, "Validating staged backup in cloud...")
+            try {
+                stagingDoc.set(payloadMap).await()
+                val stagingSnap = stagingDoc.get(Source.SERVER).await()
+                if (!stagingSnap.exists() || stagingSnap.data?.let { UserBackupPayload.isCompleteSnapshot(it, uid) } != true ||
+                    stagingSnap.getString("dataHash") != dataHash) {
+                    throw IllegalStateException("Failed to verify newly written backup snapshot; previous cloud backup was kept")
+                }
+            } catch (stagingFailure: Throwable) {
+                withContext(NonCancellable) {
+                    try { stagingDoc.delete().await() } catch (_: Exception) {}
+                }
+                throw stagingFailure
+            }
+
+            // PHASE 4: Atomically promote validated snapshot to backup/latest & verify from SERVER.
+            if (getCurrentUid() != uid) throw CancellationException("Account changed before latest snapshot update")
+            onProgress?.invoke(0.78f, "Finalizing cloud backup...")
+            latestDoc.set(payloadMap).await()
+
+            val latestSnap = latestDoc.get(Source.SERVER).await()
+            if (!latestSnap.exists() || latestSnap.data?.let { UserBackupPayload.isCompleteSnapshot(it, uid) } != true ||
+                latestSnap.getString("dataHash") != dataHash) {
+                throw IllegalStateException("Failed to verify latest backup document")
+            }
+
+            // PHASE 5 (POST-COMMIT CLEANUP & MIRRORING):
+            // Only now that backup/latest is verified on server do we prune stale subcollection docs,
+            // mirror convenience collections, and delete backup/staging.
+            onProgress?.invoke(0.90f, "Cleaning up staged backup files...")
+            coroutineScope {
+                val pruneHistoryJob = async {
+                    try {
+                        if (historyToDelete.isNotEmpty()) {
+                            val historyRef = userRootRef.collection(HISTORY_COLLECTION)
+                            historyToDelete.chunked(400).forEach { chunk ->
+                                val delBatch = fs.batch()
+                                chunk.forEach { delBatch.delete(historyRef.document(it.sessionId)) }
+                                delBatch.commit().await()
+                            }
+                        }
+                        cachedCloudHistoryEvents.clear()
+                        fullHistory.forEach { cachedCloudHistoryEvents[it.sessionId] = it }
+                    } catch (e: Exception) {
+                        Log.w(TAG, "Non-fatal error pruning stale history after commit: ${e.message}")
+                    }
+                }
+
+                val prunePlHistoryJob = async {
+                    try {
+                        if (plHistoryToDelete.isNotEmpty()) {
+                            val playlistHistoryRef = userRootRef.collection(PLAYLIST_HISTORY_COLLECTION)
+                            plHistoryToDelete.chunked(400).forEach { chunk ->
+                                val delBatch = fs.batch()
+                                chunk.forEach { delBatch.delete(playlistHistoryRef.document(it.eventId)) }
+                                delBatch.commit().await()
+                            }
+                        }
+                    } catch (e: Exception) {
+                        Log.w(TAG, "Non-fatal error pruning stale playlist history after commit: ${e.message}")
+                    }
                 }
 
                 val playlistsJob = async {
@@ -3245,38 +3936,6 @@ class CloudSyncRepository(
                     }
                 }
 
-                awaitAll(
-                    historyJob,
-                    playlistHistoryJob,
-                    lyricsSnapshotJob,
-                    playlistsJob,
-                    favoritesJob,
-                    smartAndSettingsJob,
-                    offsetsJob,
-                    liveLyricsJob
-                )
-            }
-
-            if (getCurrentUid() != uid) throw CancellationException("Account changed before snapshot publication")
-            stagingDoc.set(payloadMap).await()
-
-            val stagingSnap = stagingDoc.get(Source.SERVER).await()
-            if (!stagingSnap.exists() || stagingSnap.data?.let { UserBackupPayload.isCompleteSnapshot(it, uid) } != true ||
-                stagingSnap.getString("dataHash") != dataHash) {
-                throw IllegalStateException("Failed to verify newly written backup snapshot")
-            }
-
-            if (getCurrentUid() != uid) throw CancellationException("Account changed before latest snapshot update")
-            latestDoc.set(payloadMap).await()
-
-            val latestSnap = latestDoc.get(Source.SERVER).await()
-            if (!latestSnap.exists() || latestSnap.data?.let { UserBackupPayload.isCompleteSnapshot(it, uid) } != true ||
-                latestSnap.getString("dataHash") != dataHash) {
-                throw IllegalStateException("Failed to verify latest backup document")
-            }
-
-            // Cleanup staging/legacy backup docs and update timestamp concurrently
-            coroutineScope {
                 val cleanupJob = async {
                     try {
                         val allBackups = backupCollection.get(Source.SERVER).await()
@@ -3292,6 +3951,7 @@ class CloudSyncRepository(
                         Log.w(TAG, "Error pruning previous backup documents: ${e.message}")
                     }
                 }
+
                 val rootUpdateJob = async {
                     try {
                         userRootRef.set(mapOf("lastBackupAt" to now), SetOptions.merge()).await()
@@ -3299,18 +3959,36 @@ class CloudSyncRepository(
                         Log.w(TAG, "Snapshot succeeded but updating the account timestamp failed: ${e.message}")
                     }
                 }
-                awaitAll(cleanupJob, rootUpdateJob)
+
+                awaitAll(
+                    pruneHistoryJob,
+                    prunePlHistoryJob,
+                    playlistsJob,
+                    favoritesJob,
+                    smartAndSettingsJob,
+                    offsetsJob,
+                    liveLyricsJob,
+                    cleanupJob,
+                    rootUpdateJob
+                )
             }
 
             userPreferences.setLastBackupTimestamp(now, dataHash)
             _lastBackupTimestamp.value = now
             _backupStatus.value = BackupStatus.Success(now)
+            onProgress?.invoke(1.0f, "Cloud backup complete")
             Log.i(TAG, "Cloud backup completed successfully at $now")
             true
+        } catch (ce: CancellationException) {
+            _backupStatus.value = BackupStatus.Idle
+            onFailureCapture?.invoke(ce)
+            throw ce
         } catch (e: Exception) {
             Log.e(TAG, "Cloud backup failed: ${e.message}", e)
             _backupStatus.value = BackupStatus.Error(e.localizedMessage ?: "Backup failed")
+            onFailureCapture?.invoke(e)
             false
+        }
         }
     }
 
