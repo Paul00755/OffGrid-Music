@@ -35,7 +35,8 @@ object StatsCardImageGenerator {
         context: Context,
         wrappedData: WrappedData,
         timePeriodTitle: String,
-        customMessage: String = ""
+        customMessage: String = "",
+        isDarkTheme: Boolean = true
     ): Bitmap = withContext(Dispatchers.IO) {
         val sanitizedCustomMessage = InputLimits.clampSingleLine(
             customMessage,
@@ -49,27 +50,51 @@ object StatsCardImageGenerator {
         val appLogoBitmap = loadAppLogoBitmap(context)
         val dominantArtColor = extractDominantVibrantColor(heroArtBitmap) ?: Color.parseColor("#E2C9A8")
 
-        // Subtle high-legibility editorial accent derived from album art (blended with warm alabaster)
-        val accentColor = Color.rgb(
-            ((Color.red(dominantArtColor) * 0.65f) + 235 * 0.35f).toInt().coerceIn(130, 245),
-            ((Color.green(dominantArtColor) * 0.65f) + 235 * 0.35f).toInt().coerceIn(130, 245),
-            ((Color.blue(dominantArtColor) * 0.65f) + 235 * 0.35f).toInt().coerceIn(130, 245)
-        )
-        val surfaceColor = Color.parseColor("#16181D")
-        val elevatedSurfaceColor = Color.parseColor("#1D2027")
-        val hairlineColor = Color.parseColor("#1EFFFFFF")
-        val mutedTextColor = Color.parseColor("#9BA1AE")
-        val subtleTextColor = Color.parseColor("#6E7482")
+        // High-legibility editorial palette derived from album art for Dark or Light mode
+        val accentColor = if (isDarkTheme) {
+            Color.rgb(
+                ((Color.red(dominantArtColor) * 0.65f) + 235 * 0.35f).toInt().coerceIn(130, 245),
+                ((Color.green(dominantArtColor) * 0.65f) + 235 * 0.35f).toInt().coerceIn(130, 245),
+                ((Color.blue(dominantArtColor) * 0.65f) + 235 * 0.35f).toInt().coerceIn(130, 245)
+            )
+        } else {
+            Color.rgb(
+                ((Color.red(dominantArtColor) * 0.65f) + 20 * 0.35f).toInt().coerceIn(28, 156),
+                ((Color.green(dominantArtColor) * 0.65f) + 20 * 0.35f).toInt().coerceIn(28, 156),
+                ((Color.blue(dominantArtColor) * 0.65f) + 20 * 0.35f).toInt().coerceIn(28, 156)
+            )
+        }
+        val surfaceColor = if (isDarkTheme) Color.parseColor("#16181D") else Color.parseColor("#FFFFFF")
+        val elevatedSurfaceColor = if (isDarkTheme) Color.parseColor("#1D2027") else Color.parseColor("#FFFFFF")
+        val hairlineColor = if (isDarkTheme) Color.parseColor("#1EFFFFFF") else Color.parseColor("#1A141824")
+        val primaryTextColor = if (isDarkTheme) Color.WHITE else Color.parseColor("#14171F")
+        val secondaryStrongTextColor = if (isDarkTheme) Color.parseColor("#DCE1EB") else Color.parseColor("#323846")
+        val mutedTextColor = if (isDarkTheme) Color.parseColor("#9BA1AE") else Color.parseColor("#5B6272")
+        val subtleTextColor = if (isDarkTheme) Color.parseColor("#6E7482") else Color.parseColor("#7A8294")
+        val amberAccent = if (isDarkTheme) Color.parseColor("#E8B05C") else Color.parseColor("#B87314")
+        val logoBorderColor = if (isDarkTheme) Color.parseColor("#2AFFFFFF") else Color.parseColor("#22141824")
+        val sleeveBorderColor = if (isDarkTheme) Color.parseColor("#38FFFFFF") else Color.parseColor("#24141824")
+        val countSecondaryColor = if (isDarkTheme) Color.parseColor("#D5DAE4") else Color.parseColor("#384050")
+        val barTrackColor = if (isDarkTheme) Color.parseColor("#1DFFFFFF") else Color.parseColor("#18141824")
+        val barSecondaryFillColor = if (isDarkTheme) Color.parseColor("#7D8596") else Color.parseColor("#8A92A4")
 
-        // 1. Matte Obsidian Editorial Backdrop
+        // 1. Matte Obsidian (Dark) or Warm Alabaster Paper (Light) Editorial Backdrop
         val bgPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
             shader = LinearGradient(
                 0f, 0f, 0f, CARD_HEIGHT.toFloat(),
-                intArrayOf(
-                    Color.parseColor("#121419"),
-                    Color.parseColor("#0D0F13"),
-                    Color.parseColor("#0A0B0E")
-                ),
+                if (isDarkTheme) {
+                    intArrayOf(
+                        Color.parseColor("#121419"),
+                        Color.parseColor("#0D0F13"),
+                        Color.parseColor("#0A0B0E")
+                    )
+                } else {
+                    intArrayOf(
+                        Color.parseColor("#FAF8F4"),
+                        Color.parseColor("#F3F0EA"),
+                        Color.parseColor("#ECE8E0")
+                    )
+                },
                 floatArrayOf(0f, 0.55f, 1f),
                 Shader.TileMode.CLAMP
             )
@@ -77,7 +102,8 @@ object StatsCardImageGenerator {
         canvas.drawRect(0f, 0f, CARD_WIDTH.toFloat(), CARD_HEIGHT.toFloat(), bgPaint)
 
         // 2. Restrained Artwork Wash (single soft corner tint, no neon blobs)
-        val washAlpha = Color.argb(36, Color.red(dominantArtColor), Color.green(dominantArtColor), Color.blue(dominantArtColor))
+        val washAlphaValue = if (isDarkTheme) 36 else 28
+        val washAlpha = Color.argb(washAlphaValue, Color.red(dominantArtColor), Color.green(dominantArtColor), Color.blue(dominantArtColor))
         val washZero = Color.argb(0, Color.red(dominantArtColor), Color.green(dominantArtColor), Color.blue(dominantArtColor))
         val washPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
             shader = RadialGradient(
@@ -104,7 +130,7 @@ object StatsCardImageGenerator {
         val logoBorderPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
             style = Paint.Style.STROKE
             strokeWidth = 1.2f
-            color = Color.parseColor("#2AFFFFFF")
+            color = logoBorderColor
         }
         val mastLogoSize = 38f
         val brandTextStartX = if (appLogoBitmap != null) {
@@ -123,7 +149,7 @@ object StatsCardImageGenerator {
         }
 
         val mastheadPaint = TextPaint(Paint.ANTI_ALIAS_FLAG).apply {
-            color = Color.WHITE
+            color = primaryTextColor
             textSize = 25f
             typeface = Typeface.create(Typeface.DEFAULT, Typeface.BOLD)
             letterSpacing = 0.04f
@@ -206,7 +232,7 @@ object StatsCardImageGenerator {
 
         val durationFormatted = formatStatsCardDuration(wrappedData.totalMinutes)
         val bigValPaint = TextPaint(Paint.ANTI_ALIAS_FLAG).apply {
-            color = Color.WHITE
+            color = primaryTextColor
             textSize = 72f
             typeface = Typeface.create(Typeface.DEFAULT, Typeface.BOLD)
             letterSpacing = -0.03f
@@ -236,7 +262,6 @@ object StatsCardImageGenerator {
         canvas.drawRoundRect(rightBentoRect, 22f, 22f, cardFillPaint)
         canvas.drawRoundRect(rightBentoRect, 22f, 22f, cardStrokePaint)
 
-        val amberAccent = Color.parseColor("#E8B05C")
         val streakHeaderPaint = TextPaint(Paint.ANTI_ALIAS_FLAG).apply {
             color = amberAccent
             textSize = 17f
@@ -246,7 +271,7 @@ object StatsCardImageGenerator {
         canvas.drawText("STREAK", rightBentoRect.left + 26f, currentY + 44f, streakHeaderPaint)
 
         val streakValPaint = TextPaint(Paint.ANTI_ALIAS_FLAG).apply {
-            color = Color.WHITE
+            color = primaryTextColor
             textSize = 40f
             typeface = Typeface.create(Typeface.DEFAULT, Typeface.BOLD)
         }
@@ -285,7 +310,7 @@ object StatsCardImageGenerator {
         canvas.drawText("LISTENER PROFILE", personaCardRect.left + 28f, currentY + 36f, eyebrowPaint)
 
         val personaValPaint = TextPaint(Paint.ANTI_ALIAS_FLAG).apply {
-            color = Color.WHITE
+            color = primaryTextColor
             textSize = 31f
             typeface = Typeface.create(Typeface.DEFAULT, Typeface.BOLD)
         }
@@ -312,7 +337,7 @@ object StatsCardImageGenerator {
             currentY + 76f
         )
         val vibePillBg = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-            color = Color.argb(30, Color.red(accentColor), Color.green(accentColor), Color.blue(accentColor))
+            color = Color.argb(if (isDarkTheme) 30 else 22, Color.red(accentColor), Color.green(accentColor), Color.blue(accentColor))
         }
         canvas.drawRoundRect(vibePillRect, 24f, 24f, vibePillBg)
         canvas.drawText(vibeBadgeText, vibePillRect.left + 22f, vibePillRect.centerY() + 7f, vibeTextPaint)
@@ -339,12 +364,12 @@ object StatsCardImageGenerator {
         val vinylCenterY = artRect.centerY()
         val vinylRadius = artSize * 0.42f
         val vinylDiscPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-            color = Color.parseColor("#0D0F12")
+            color = if (isDarkTheme) Color.parseColor("#0D0F12") else Color.parseColor("#1A1D24")
             style = Paint.Style.FILL
         }
         canvas.drawCircle(vinylCenterX, vinylCenterY, vinylRadius, vinylDiscPaint)
         val groovePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-            color = Color.parseColor("#1DFFFFFF")
+            color = if (isDarkTheme) Color.parseColor("#1DFFFFFF") else Color.parseColor("#2EFFFFFF")
             style = Paint.Style.STROKE
             strokeWidth = 1.6f
         }
@@ -365,12 +390,12 @@ object StatsCardImageGenerator {
                 val scaledHeroArt = Bitmap.createScaledBitmap(heroArtBitmap, artSize.toInt(), artSize.toInt(), true)
                 drawRoundedBitmap(canvas, scaledHeroArt, artRect, 22f)
             } else {
-                drawStylizedArtworkPlaceholder(canvas, artRect, 22f)
+                drawStylizedArtworkPlaceholder(canvas, artRect, 22f, isDarkTheme)
             }
             val sleeveBorderPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
                 style = Paint.Style.STROKE
                 strokeWidth = 1.8f
-                color = Color.parseColor("#38FFFFFF")
+                color = sleeveBorderColor
             }
             canvas.drawRoundRect(artRect, 22f, 22f, sleeveBorderPaint)
 
@@ -398,7 +423,7 @@ object StatsCardImageGenerator {
                     anthemCardRect.top + 63f
                 )
                 val playsPillBg = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-                    color = Color.argb(26, Color.red(accentColor), Color.green(accentColor), Color.blue(accentColor))
+                    color = Color.argb(if (isDarkTheme) 26 else 20, Color.red(accentColor), Color.green(accentColor), Color.blue(accentColor))
                 }
                 canvas.drawRoundRect(playsPillRect, 17f, 17f, playsPillBg)
                 canvas.drawText(playsBadgeStr, playsPillRect.left + 12f, playsPillRect.centerY() + 6f, playsBadgePaint)
@@ -406,7 +431,7 @@ object StatsCardImageGenerator {
 
             // Enlarged #1 Song Title (supports up to 2 crisp wrapped lines)
             val songTitlePaint = TextPaint(Paint.ANTI_ALIAS_FLAG).apply {
-                color = Color.WHITE
+                color = primaryTextColor
                 textSize = 48f
                 typeface = Typeface.create(Typeface.DEFAULT, Typeface.BOLD)
                 letterSpacing = -0.02f
@@ -432,7 +457,7 @@ object StatsCardImageGenerator {
             canvas.restore()
 
             val artistPaint = TextPaint(Paint.ANTI_ALIAS_FLAG).apply {
-                color = Color.parseColor("#DCE1EB")
+                color = secondaryStrongTextColor
                 textSize = 27f
                 typeface = Typeface.create(Typeface.DEFAULT, Typeface.NORMAL)
             }
@@ -453,10 +478,10 @@ object StatsCardImageGenerator {
             val albumEllipsized = TextUtils.ellipsize(albumStr, albumSubPaint, textMaxW, TextUtils.TruncateAt.END).toString()
             canvas.drawText(albumEllipsized, textStartX, albumBaselineY, albumSubPaint)
         } else {
-            drawStylizedArtworkPlaceholder(canvas, artRect, 22f)
+            drawStylizedArtworkPlaceholder(canvas, artRect, 22f, isDarkTheme)
             canvas.drawText("NO. 01  •  MOST PLAYED", textStartX, anthemCardRect.top + 60f, eyebrowPaint)
             val songTitlePaint = TextPaint(Paint.ANTI_ALIAS_FLAG).apply {
-                color = Color.WHITE
+                color = primaryTextColor
                 textSize = 40f
                 typeface = Typeface.create(Typeface.DEFAULT, Typeface.BOLD)
             }
@@ -530,11 +555,11 @@ object StatsCardImageGenerator {
                 val scaledThumb = Bitmap.createScaledBitmap(thumbBmp, thumbSize.toInt(), thumbSize.toInt(), true)
                 drawRoundedBitmap(canvas, scaledThumb, thumbRect, 12f)
             } else {
-                drawStylizedArtworkPlaceholder(canvas, thumbRect, 12f)
+                drawStylizedArtworkPlaceholder(canvas, thumbRect, 12f, isDarkTheme)
             }
 
             val rowTitlePaint = TextPaint(Paint.ANTI_ALIAS_FLAG).apply {
-                color = Color.WHITE
+                color = primaryTextColor
                 textSize = 24f
                 typeface = Typeface.create(Typeface.DEFAULT, Typeface.BOLD)
             }
@@ -554,7 +579,7 @@ object StatsCardImageGenerator {
             if (song.playCount > 0) {
                 val countText = "${song.playCount} plays"
                 val countPaint = TextPaint(Paint.ANTI_ALIAS_FLAG).apply {
-                    color = if (index == 0) accentColor else Color.parseColor("#D5DAE4")
+                    color = if (index == 0) accentColor else countSecondaryColor
                     textSize = 20f
                     typeface = Typeface.create(Typeface.DEFAULT, Typeface.BOLD)
                     textAlign = Paint.Align.RIGHT
@@ -567,13 +592,13 @@ object StatsCardImageGenerator {
                 val barTop = rowCenterY + 12f
                 val barBottom = barTop + 6f
                 val trackRect = RectF(barLeft, barTop, barRight, barBottom)
-                val trackPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = Color.parseColor("#1DFFFFFF") }
+                val trackPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = barTrackColor }
                 canvas.drawRoundRect(trackRect, 3f, 3f, trackPaint)
 
                 val fraction = (song.playCount.toFloat() / maxPlaysInList.toFloat()).coerceIn(0.12f, 1f)
                 val fillRect = RectF(barRight - barWidth * fraction, barTop, barRight, barBottom)
                 val fillPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-                    color = if (index == 0) accentColor else Color.parseColor("#7D8596")
+                    color = if (index == 0) accentColor else barSecondaryFillColor
                 }
                 canvas.drawRoundRect(fillRect, 3f, 3f, fillPaint)
             }
@@ -581,42 +606,22 @@ object StatsCardImageGenerator {
             rowY += rowHeight
         }
 
-        // --- OPTIONAL USER CUSTOM ONE-LINE NOTE AT BOTTOM ---
+        // --- OPTIONAL USER CUSTOM ONE-LINE NOTE AT BOTTOM (CLEAN DIRECT RENDERING, NO PILL) ---
         val footerY = CARD_HEIGHT - 64f
         val footerRuleY = footerY - 30f
         if (sanitizedCustomMessage.isNotEmpty()) {
-            val noteBannerHeight = 66f
-            val availableTop = listCardRect.bottom + 14f
-            val availableBottom = footerRuleY - 16f
-            val noteTop = ((availableTop + availableBottom - noteBannerHeight) / 2f)
-                .coerceIn(availableTop, (availableBottom - noteBannerHeight).coerceAtLeast(availableTop))
-            val noteRect = RectF(60f, noteTop, CARD_WIDTH - 60f, noteTop + noteBannerHeight)
-
-            val noteBgPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-                color = elevatedSurfaceColor
-            }
-            val noteStrokePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-                style = Paint.Style.STROKE
-                strokeWidth = 1.5f
-                color = Color.argb(
-                    88,
-                    Color.red(accentColor),
-                    Color.green(accentColor),
-                    Color.blue(accentColor)
-                )
-            }
-            canvas.drawRoundRect(noteRect, 18f, 18f, noteBgPaint)
-            canvas.drawRoundRect(noteRect, 18f, 18f, noteStrokePaint)
-
-            val noteMaxTextWidth = (noteRect.width() - 56f).coerceAtLeast(200f)
+            val availableTop = listCardRect.bottom + 12f
+            val availableBottom = footerRuleY - 12f
+            val noteCenterY = (availableTop + availableBottom) / 2f
+            val noteMaxTextWidth = (CARD_WIDTH - 120f).coerceAtLeast(240f)
             val noteTextPaint = TextPaint(Paint.ANTI_ALIAS_FLAG).apply {
-                color = Color.WHITE
-                textSize = 27f
+                color = primaryTextColor
+                textSize = 28f
                 typeface = Typeface.create(Typeface.DEFAULT, Typeface.BOLD)
                 letterSpacing = 0.01f
             }
-            var fittedSize = 27f
-            while (noteTextPaint.measureText(sanitizedCustomMessage) > noteMaxTextWidth && fittedSize > 20f) {
+            var fittedSize = 28f
+            while (noteTextPaint.measureText(sanitizedCustomMessage) > noteMaxTextWidth && fittedSize > 21f) {
                 fittedSize -= 1f
                 noteTextPaint.textSize = fittedSize
             }
@@ -639,9 +644,9 @@ object StatsCardImageGenerator {
                 .setIncludePad(false)
                 .build()
 
-            val noteTextY = noteRect.centerY() - (noteLayout.height / 2f)
+            val noteTextY = noteCenterY - (noteLayout.height / 2f)
             canvas.save()
-            canvas.translate(noteRect.left + 28f, noteTextY)
+            canvas.translate(60f, noteTextY)
             noteLayout.draw(canvas)
             canvas.restore()
         }
@@ -666,7 +671,7 @@ object StatsCardImageGenerator {
         }
 
         val footerLeftPaint = TextPaint(Paint.ANTI_ALIAS_FLAG).apply {
-            color = Color.WHITE
+            color = primaryTextColor
             textSize = 21f
             typeface = Typeface.create(Typeface.DEFAULT, Typeface.BOLD)
             letterSpacing = 0.03f
@@ -691,15 +696,20 @@ object StatsCardImageGenerator {
         }
     }
 
-    private fun drawStylizedArtworkPlaceholder(canvas: Canvas, rect: RectF, cornerRadius: Float) {
+    private fun drawStylizedArtworkPlaceholder(
+        canvas: Canvas,
+        rect: RectF,
+        cornerRadius: Float,
+        isDarkTheme: Boolean = true
+    ) {
         val bgPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-            color = Color.parseColor("#222630")
+            color = if (isDarkTheme) Color.parseColor("#222630") else Color.parseColor("#E8E5DE")
         }
         canvas.drawRoundRect(rect, cornerRadius, cornerRadius, bgPaint)
         val ringPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
             style = Paint.Style.STROKE
             strokeWidth = 2f
-            color = Color.parseColor("#44FFFFFF")
+            color = if (isDarkTheme) Color.parseColor("#44FFFFFF") else Color.parseColor("#38141824")
         }
         canvas.drawCircle(rect.centerX(), rect.centerY(), rect.width() * 0.28f, ringPaint)
     }

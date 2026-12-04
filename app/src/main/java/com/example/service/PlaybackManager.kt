@@ -1561,13 +1561,16 @@ class PlaybackManager(
             val queue = state.queue
             if (queue.isEmpty()) return
             val isOnMain = android.os.Looper.myLooper() == android.os.Looper.getMainLooper()
-            val safeQueueIndex = if (isOnMain && player.currentMediaItemIndex in queue.indices) {
+            val castingNow = isCastPlaybackActive
+            val safeQueueIndex = if (!castingNow && isOnMain && player.currentMediaItemIndex in queue.indices) {
                 player.currentMediaItemIndex
             } else {
                 state.queueIndex.coerceIn(queue.indices)
             }
             val curSong = queue.getOrNull(safeQueueIndex) ?: state.currentSong ?: queue.first()
-            val posMs = if (isOnMain) {
+            val posMs = if (castingNow) {
+                currentPositionMs.coerceAtLeast(0L)
+            } else if (isOnMain) {
                 val p = player.currentPosition
                 if (p >= 0L && p != C.TIME_UNSET) p else state.positionMs.coerceAtLeast(0L)
             } else {
@@ -2855,7 +2858,7 @@ class PlaybackManager(
             originalQueue = saved.queue
             player.setMediaItems(saved.queue.map { buildMediaItem(it, loadArtworkBytes = false) }, index, saved.positionMs.coerceAtLeast(0L))
             player.repeatMode = saved.repeatMode
-            player.shuffleModeEnabled = saved.isShuffleEnabled
+            player.shuffleModeEnabled = false
             player.volume = if (saved.isPlaying && fadeInMs > 0) 0f else transitionTargetVolume()
             audioNormalizerProcessor.setTrack(song.id, song.path)
             crossfadeNormalizerProcessor.setTrack(song.id, song.path)
@@ -3673,6 +3676,7 @@ class PlaybackManager(
             override fun onMediaItemTransition(mediaItem: MediaItem?, reason: Int) {
                 if (mediaItem == null) return
                 if (isSleepTimerFinalStopping) return
+                if (isCastPlaybackActive) return
                 if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.M &&
                     currentPreferredDevice != null &&
                     !isCastPlaybackActive

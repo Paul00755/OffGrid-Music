@@ -1296,6 +1296,9 @@ fun ShareStatsCardDialog(
     var customMessage by remember { mutableStateOf("") }
     var debouncedCustomMessage by remember { mutableStateOf("") }
     var renderedCustomMessage by remember { mutableStateOf("") }
+    val defaultCardDark = BentoBackground.luminance() < 0.5f
+    var isCardDarkTheme by remember { mutableStateOf(defaultCardDark) }
+    var renderedDarkTheme by remember { mutableStateOf(defaultCardDark) }
 
     // Debounce custom message updates so preview stays silky smooth without hammering Canvas rendering
     LaunchedEffect(customMessage) {
@@ -1303,7 +1306,7 @@ fun ShareStatsCardDialog(
         debouncedCustomMessage = customMessage.trim()
     }
 
-    // 1. Fetch DB stats ONLY when the selected time period changes (never on typing)
+    // 1. Fetch DB stats ONLY when the selected time period changes (never on typing or theme toggle)
     LaunchedEffect(currentRange) {
         isLoadingData = true
         try {
@@ -1322,8 +1325,8 @@ fun ShareStatsCardDialog(
         }
     }
 
-    // 2. Render bitmap whenever stats data, period title, or debounced custom message changes
-    LaunchedEffect(effectiveData, currentRange, debouncedCustomMessage) {
+    // 2. Render bitmap whenever stats data, period title, theme, or debounced custom message changes
+    LaunchedEffect(effectiveData, currentRange, debouncedCustomMessage, isCardDarkTheme) {
         val data = effectiveData ?: return@LaunchedEffect
         isRenderingBitmap = true
         try {
@@ -1331,10 +1334,12 @@ fun ShareStatsCardDialog(
                 context = context,
                 wrappedData = data,
                 timePeriodTitle = currentRange.displayLabel,
-                customMessage = debouncedCustomMessage
+                customMessage = debouncedCustomMessage,
+                isDarkTheme = isCardDarkTheme
             )
             cardBitmap = bmp
             renderedCustomMessage = debouncedCustomMessage
+            renderedDarkTheme = isCardDarkTheme
         } catch (e: Exception) {
             e.printStackTrace()
             Toast.makeText(context, "Could not render stats card: ${e.message}", Toast.LENGTH_SHORT).show()
@@ -1437,7 +1442,66 @@ fun ShareStatsCardDialog(
                     }
                 }
 
-                Spacer(modifier = Modifier.height(14.dp))
+                Spacer(modifier = Modifier.height(10.dp))
+
+                // Card Appearance Switcher (Dark / Light)
+                Surface(
+                    shape = RoundedCornerShape(12.dp),
+                    color = BentoBackground.copy(alpha = 0.6f),
+                    border = BorderStroke(1.dp, BentoBorder.copy(alpha = 0.6f)),
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(3.dp),
+                        horizontalArrangement = Arrangement.spacedBy(4.dp)
+                    ) {
+                        val themeModes = listOf(
+                            Triple(true, "Dark Card", Icons.Default.DarkMode),
+                            Triple(false, "Light Card", Icons.Default.LightMode)
+                        )
+                        themeModes.forEach { (darkOption, label, icon) ->
+                            val selected = isCardDarkTheme == darkOption
+                            Surface(
+                                shape = RoundedCornerShape(9.dp),
+                                color = if (selected) BentoPrimary else Color.Transparent,
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .clip(RoundedCornerShape(9.dp))
+                                    .clickable {
+                                        if (!selected) {
+                                            HapticUtils.performClickHaptic(context)
+                                            isCardDarkTheme = darkOption
+                                        }
+                                    }
+                                    .testTag(if (darkOption) "stats_share_theme_dark" else "stats_share_theme_light")
+                            ) {
+                                Row(
+                                    modifier = Modifier.padding(vertical = 7.dp),
+                                    horizontalArrangement = Arrangement.Center,
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    Icon(
+                                        imageVector = icon,
+                                        contentDescription = label,
+                                        tint = if (selected) BentoOnPrimary else BentoTextSecondary,
+                                        modifier = Modifier.size(15.dp)
+                                    )
+                                    Spacer(modifier = Modifier.width(6.dp))
+                                    Text(
+                                        text = label,
+                                        fontSize = 12.sp,
+                                        fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
+                                        color = if (selected) BentoOnPrimary else BentoTextSecondary
+                                    )
+                                }
+                            }
+                        }
+                    }
+                }
+
+                Spacer(modifier = Modifier.height(10.dp))
 
                 // Preview Container
                 Box(
@@ -1496,7 +1560,7 @@ fun ShareStatsCardDialog(
                                         modifier = Modifier.size(12.dp)
                                     )
                                     Text(
-                                        text = "Updating note...",
+                                        text = "Updating preview...",
                                         color = Color.White,
                                         fontSize = 11.sp,
                                         fontWeight = FontWeight.Medium
@@ -1597,17 +1661,22 @@ fun ShareStatsCardDialog(
                             isSaving = true
                             coroutineScope.launch {
                                 val latestMsg = customMessage.trim()
-                                val bmp = if (cardBitmap != null && renderedCustomMessage == latestMsg) {
+                                val bmp = if (cardBitmap != null &&
+                                    renderedCustomMessage == latestMsg &&
+                                    renderedDarkTheme == isCardDarkTheme
+                                ) {
                                     cardBitmap!!
                                 } else {
                                     StatsCardImageGenerator.generateStatsCardBitmap(
                                         context = context,
                                         wrappedData = data,
                                         timePeriodTitle = currentRange.displayLabel,
-                                        customMessage = latestMsg
+                                        customMessage = latestMsg,
+                                        isDarkTheme = isCardDarkTheme
                                     ).also {
                                         cardBitmap = it
                                         renderedCustomMessage = latestMsg
+                                        renderedDarkTheme = isCardDarkTheme
                                     }
                                 }
                                 val saved = StatsCardImageGenerator.saveImageToGallery(context, bmp)
@@ -1648,17 +1717,22 @@ fun ShareStatsCardDialog(
                             isSharing = true
                             coroutineScope.launch {
                                 val latestMsg = customMessage.trim()
-                                val bmp = if (cardBitmap != null && renderedCustomMessage == latestMsg) {
+                                val bmp = if (cardBitmap != null &&
+                                    renderedCustomMessage == latestMsg &&
+                                    renderedDarkTheme == isCardDarkTheme
+                                ) {
                                     cardBitmap!!
                                 } else {
                                     StatsCardImageGenerator.generateStatsCardBitmap(
                                         context = context,
                                         wrappedData = data,
                                         timePeriodTitle = currentRange.displayLabel,
-                                        customMessage = latestMsg
+                                        customMessage = latestMsg,
+                                        isDarkTheme = isCardDarkTheme
                                     ).also {
                                         cardBitmap = it
                                         renderedCustomMessage = latestMsg
+                                        renderedDarkTheme = isCardDarkTheme
                                     }
                                 }
                                 val uri = StatsCardImageGenerator.saveBitmapToCache(context, bmp)

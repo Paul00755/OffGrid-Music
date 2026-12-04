@@ -58,6 +58,7 @@ class CastTvFrameRenderer(
     private var lastRenderedCurrentLyric: String? = "__INIT__"
     private var lastRenderedNextLyric: String? = "__INIT__"
     private var lastRenderedLyricsEnabled: Boolean? = null
+    private var lastRenderedWasIdleWave: Boolean = false
     private var lastRenderedProgressSec: Long = -1L
     private var isFullYuvInitialized = false
 
@@ -93,6 +94,12 @@ class CastTvFrameRenderer(
     private val waveBarPaint = Paint(Paint.ANTI_ALIAS_FLAG)
 
     private val lyricsDirtyRect = Rect(0, LYRICS_ZONE_TOP, width, LYRICS_ZONE_BOTTOM)
+    private val idleWaveDirtyRect = Rect(
+        IDLE_WAVE_LEFT,
+        IDLE_WAVE_TOP,
+        IDLE_WAVE_RIGHT,
+        IDLE_WAVE_BOTTOM
+    )
     private val progressDirtyRect = Rect(0, PROGRESS_ZONE_TOP, width, PROGRESS_ZONE_BOTTOM)
 
     init {
@@ -132,25 +139,31 @@ class CastTvFrameRenderer(
         val effectiveNext = if (showLyrics) nextLyricLine?.trim()?.takeIf { it.isNotEmpty() } else null
 
         val hasLyricsText = effectiveCurrent != null
-        val lyricsChanged = !isFullYuvInitialized ||
+        val modeSwitched = !isFullYuvInitialized ||
+            lastRenderedWasIdleWave != !hasLyricsText ||
+            lastRenderedLyricsEnabled != showLyrics
+        val lyricsTextChanged = modeSwitched ||
             lastRenderedCurrentLyric != effectiveCurrent ||
-            lastRenderedNextLyric != effectiveNext ||
-            lastRenderedLyricsEnabled != showLyrics ||
-            !hasLyricsText // animate subtle visualizer bars when no lyric line is active
+            lastRenderedNextLyric != effectiveNext
+        val idleWaveOnlyTick = !hasLyricsText && !modeSwitched
 
         val currentSec = safePos / 1000L
         val progressChanged = !isFullYuvInitialized || currentSec != lastRenderedProgressSec
 
-        if (lyricsChanged) {
+        if (lyricsTextChanged) {
             frameCanvas.drawBitmap(baseBitmap, lyricsDirtyRect, lyricsDirtyRect, null)
             if (hasLyricsText) {
                 drawSyncedLyricsBlock(effectiveCurrent!!, effectiveNext)
             } else {
-                drawIdleMusicWaveBlock(frameTickIndex)
+                drawIdleMusicWaveBlock(safePos)
             }
             lastRenderedCurrentLyric = effectiveCurrent
             lastRenderedNextLyric = effectiveNext
             lastRenderedLyricsEnabled = showLyrics
+            lastRenderedWasIdleWave = !hasLyricsText
+        } else if (idleWaveOnlyTick) {
+            frameCanvas.drawBitmap(baseBitmap, idleWaveDirtyRect, idleWaveDirtyRect, null)
+            drawIdleMusicWaveBlock(safePos)
         }
 
         if (progressChanged) {
@@ -160,14 +173,16 @@ class CastTvFrameRenderer(
         }
 
         if (!isFullYuvInitialized) {
-            convertRowsToYuv420(0, height)
+            convertRectToYuv420(0, 0, width, height)
             isFullYuvInitialized = true
         } else {
-            if (lyricsChanged) {
-                convertRowsToYuv420(LYRICS_ZONE_TOP, LYRICS_ZONE_BOTTOM)
+            if (lyricsTextChanged) {
+                convertRectToYuv420(0, LYRICS_ZONE_TOP, width, LYRICS_ZONE_BOTTOM)
+            } else if (idleWaveOnlyTick) {
+                convertRectToYuv420(IDLE_WAVE_LEFT, IDLE_WAVE_TOP, IDLE_WAVE_RIGHT, IDLE_WAVE_BOTTOM)
             }
             if (progressChanged) {
-                convertRowsToYuv420(PROGRESS_ZONE_TOP, PROGRESS_ZONE_BOTTOM)
+                convertRectToYuv420(0, PROGRESS_ZONE_TOP, width, PROGRESS_ZONE_BOTTOM)
             }
         }
     }
@@ -361,15 +376,19 @@ class CastTvFrameRenderer(
         }
     }
 
-    private fun drawIdleMusicWaveBlock(frameTickIndex: Int) {
+    private fun drawIdleMusicWaveBlock(positionMs: Long) {
         val baseY = (LYRICS_ZONE_TOP + 86).toFloat()
         val barCount = 5
         val barWidth = 6f
         val barGap = 6f
+        val tSec = positionMs / 1000.0
+        val barFreqs = doubleArrayOf(5.2, 6.9, 8.1, 6.1, 7.4)
+        val barPhases = doubleArrayOf(0.0, 1.3, 2.5, 0.7, 3.4)
         for (i in 0 until barCount) {
-            val phase = frameTickIndex * 0.85 + i * 1.15
-            val norm = ((sin(phase) + 1.0) * 0.5).toFloat()
-            val h = 10f + norm * 24f
+            val primary = sin(tSec * barFreqs[i] + barPhases[i])
+            val harmonic = sin(tSec * (barFreqs[i] * 0.55) + barPhases[i] * 1.7) * 0.35
+            val norm = (((primary + harmonic) / 1.35 + 1.0) * 0.5).toFloat().coerceIn(0f, 1f)
+            val h = 9f + norm * 27f
             val x = LEFT_MARGIN + i * (barWidth + barGap)
             frameCanvas.drawRoundRect(
                 RectF(x, baseY - h / 2f, x + barWidth, baseY + h / 2f),
@@ -377,7 +396,7 @@ class CastTvFrameRenderer(
             )
         }
         frameCanvas.drawText(
-            "Playing on TV",
+            "Playing",
             LEFT_MARGIN + barCount * (barWidth + barGap) + 12f,
             baseY + 8f,
             subtleBadgePaint
@@ -406,28 +425,32 @@ class CastTvFrameRenderer(
     }
 
     /**
-     * Converts horizontal even-aligned rows `[startY, endY)` of [frameBitmap] directly into
-     * planar I420 [yPlane], [uPlane], [vPlane] using standard BT.601 integer math.
+     * Converts an even-aligned rectangle `[startX, endX) x [startY, endY)` of [frameBitmap]
+     * directly into planar I420 [yPlane], [uPlane], [vPlane] using standard BT.601 integer math.
      */
-    private fun convertRowsToYuv420(startY: Int, endY: Int) {
+    private fun convertRectToYuv420(startX: Int, startY: Int, endX: Int, endY: Int) {
+        val x0 = (startX and -2).coerceIn(0, width)
+        val x1 = ((endX + 1) and -2).coerceIn(x0, width)
         val y0 = (startY and -2).coerceIn(0, height)
         val y1 = ((endY + 1) and -2).coerceIn(y0, height)
+        val rectW = x1 - x0
+        if (rectW <= 0 || y1 <= y0) return
         val halfW = width ushr 1
 
         var row = y0
         while (row < y1) {
-            frameBitmap.getPixels(rowPixels, 0, width, 0, row, width, 2)
-            val yRow0 = row * width
+            frameBitmap.getPixels(rowPixels, 0, rectW, x0, row, rectW, 2)
+            val yRow0 = row * width + x0
             val yRow1 = yRow0 + width
-            val uvRow = (row ushr 1) * halfW
+            val uvRow = (row ushr 1) * halfW + (x0 ushr 1)
 
             var col = 0
             var uvCol = 0
-            while (col < width) {
+            while (col < rectW) {
                 val p00 = rowPixels[col]
                 val p01 = rowPixels[col + 1]
-                val p10 = rowPixels[width + col]
-                val p11 = rowPixels[width + col + 1]
+                val p10 = rowPixels[rectW + col]
+                val p11 = rowPixels[rectW + col + 1]
 
                 val r00 = (p00 ushr 16) and 0xFF
                 val g00 = (p00 ushr 8) and 0xFF
@@ -590,6 +613,10 @@ class CastTvFrameRenderer(
         private const val LEFT_MARGIN = 84
         private const val LYRICS_ZONE_TOP = 356
         private const val LYRICS_ZONE_BOTTOM = 626
+        private const val IDLE_WAVE_LEFT = LEFT_MARGIN - 4
+        private const val IDLE_WAVE_TOP = LYRICS_ZONE_TOP + 62
+        private const val IDLE_WAVE_RIGHT = LEFT_MARGIN + 220
+        private const val IDLE_WAVE_BOTTOM = LYRICS_ZONE_TOP + 112
         private const val PROGRESS_ZONE_TOP = 646
         private const val PROGRESS_ZONE_BOTTOM = 700
     }

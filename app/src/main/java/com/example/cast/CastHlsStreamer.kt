@@ -52,8 +52,25 @@ class CastHlsStreamer(private val context: Context) {
     @Volatile
     private var protectedSongId: Long? = null
 
+    private val codecOwnershipLock = Any()
+
     fun setProtectedSongId(songId: Long?) {
         protectedSongId = songId
+    }
+
+    private fun releaseIdleCodecsLocked(activeSongId: Long) {
+        for ((id, session) in sessions) {
+            if (id != activeSongId && !session.isClosed) {
+                session.releaseCodecsKeepCache()
+            }
+        }
+    }
+
+    private fun <T> withExclusiveCodecAccess(activeSongId: Long, block: () -> T): T {
+        synchronized(codecOwnershipLock) {
+            releaseIdleCodecsLocked(activeSongId)
+            return block()
+        }
     }
 
     fun isVideoHlsSupportedOnDevice(): Boolean {
@@ -95,7 +112,8 @@ class CastHlsStreamer(private val context: Context) {
                 context = context,
                 song = song,
                 artworkBytes = artworkBytes,
-                initialLyrics = LyricsSnapshot(syncedLines, syncOffsetMs, tvLyricsEnabled)
+                initialLyrics = LyricsSnapshot(syncedLines, syncOffsetMs, tvLyricsEnabled),
+                runWithCodecOwnership = { block -> withExclusiveCodecAccess(song.id, block) }
             )
         } catch (_: Throwable) {
             return false
@@ -159,7 +177,7 @@ class CastHlsStreamer(private val context: Context) {
     companion object {
         const val SEGMENT_DURATION_SEC = 4
         const val SEGMENT_DURATION_US = SEGMENT_DURATION_SEC * 1_000_000L
-        const val VIDEO_FPS = 2
+        const val VIDEO_FPS = 10
         const val VIDEO_FRAME_DURATION_US = 1_000_000L / VIDEO_FPS
         const val PTS_OFFSET_90K = 90_000L // +1.0s non-zero base avoids negative/zero PTS issues
         private const val MAX_ACTIVE_SESSIONS = 3
@@ -225,7 +243,8 @@ class CastHlsStreamer(private val context: Context) {
         private val context: Context,
         private val song: Song,
         private val artworkBytes: ByteArray?,
-        initialLyrics: LyricsSnapshot
+        initialLyrics: LyricsSnapshot,
+        private val runWithCodecOwnership: (() -> ByteArray?) -> ByteArray?
     ) {
         @Volatile
         var isClosed: Boolean = false
@@ -278,11 +297,18 @@ class CastHlsStreamer(private val context: Context) {
         }
 
         fun prefetchSegment(segmentIndex: Int) {
-            synchronized(lock) {
-                if (isClosed || segmentIndex !in 0 until segmentCount) return
-                if (segmentCache.containsKey(segmentIndex)) return
-                if (segmentIndex == nextSequentialSegIndex) {
-                    generateSegmentLocked(segmentIndex)
+            if (isClosed || segmentIndex !in 0 until segmentCount) return
+            val alreadyCachedOrOutOfOrder = synchronized(lock) {
+                isClosed || segmentCache.containsKey(segmentIndex) || segmentIndex != nextSequentialSegIndex
+            }
+            if (alreadyCachedOrOutOfOrder) return
+            runWithCodecOwnership {
+                synchronized(lock) {
+                    if (isClosed || segmentIndex !in 0 until segmentCount) return@synchronized null
+                    if (segmentCache.containsKey(segmentIndex)) return@synchronized null
+                    if (segmentIndex == nextSequentialSegIndex) {
+                        generateSegmentLocked(segmentIndex)
+                    } else null
                 }
             }
         }
@@ -292,7 +318,13 @@ class CastHlsStreamer(private val context: Context) {
             synchronized(lock) {
                 if (isClosed) return null
                 segmentCache[segmentIndex]?.let { return it }
-                return generateSegmentLocked(segmentIndex)
+            }
+            return runWithCodecOwnership {
+                synchronized(lock) {
+                    if (isClosed) return@synchronized null
+                    segmentCache[segmentIndex]?.let { return@synchronized it }
+                    generateSegmentLocked(segmentIndex)
+                }
             }
         }
 
@@ -422,16 +454,16 @@ class CastHlsStreamer(private val context: Context) {
                 audioDecoder = dec
             }
 
-            // 2. Setup H.264 Video Encoder (1280x720, 2fps, Baseline/Main, zero B-frames)
+            // 2. Setup H.264 Video Encoder (1280x720, 10fps, Baseline/Main, zero B-frames)
             val vFmt = MediaFormat.createVideoFormat(
                 MediaFormat.MIMETYPE_VIDEO_AVC,
                 CastTvFrameRenderer.VIDEO_WIDTH,
                 CastTvFrameRenderer.VIDEO_HEIGHT
             ).apply {
                 setInteger(MediaFormat.KEY_COLOR_FORMAT, MediaCodecInfo.CodecCapabilities.COLOR_FormatYUV420Flexible)
-                setInteger(MediaFormat.KEY_BIT_RATE, 750_000)
+                setInteger(MediaFormat.KEY_BIT_RATE, 900_000)
                 setInteger(MediaFormat.KEY_FRAME_RATE, VIDEO_FPS)
-                setInteger(MediaFormat.KEY_I_FRAME_INTERVAL, 2)
+                setInteger(MediaFormat.KEY_I_FRAME_INTERVAL, SEGMENT_DURATION_SEC)
                 try {
                     setInteger("max-bframes", 0)
                 } catch (_: Throwable) {}
@@ -519,7 +551,7 @@ class CastHlsStreamer(private val context: Context) {
 
             // Drain any buffered output frames for this segment
             var emptyPolls = 0
-            while (results.size < frameCount && emptyPolls < 12) {
+            while (results.size < frameCount && emptyPolls < 20) {
                 val got = drainVideoEncoder(enc, info, results, timeoutUs = 12_000L)
                 if (!got) emptyPolls++ else emptyPolls = 0
             }
@@ -890,6 +922,14 @@ class CastHlsStreamer(private val context: Context) {
 
             try { extractor?.release() } catch (_: Throwable) {}
             extractor = null
+        }
+
+        fun releaseCodecsKeepCache() {
+            synchronized(lock) {
+                if (isClosed) return
+                releasePipelinesLocked()
+                nextSequentialSegIndex = -1
+            }
         }
 
         fun close() {

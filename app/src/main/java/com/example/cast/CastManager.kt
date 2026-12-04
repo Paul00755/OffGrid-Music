@@ -278,11 +278,11 @@ class CastManager(context: Context) {
             if (inLoadGraceWindow && remoteSongId != null && remoteSongId != expectedLoadSongId) {
                 return
             }
-            if (remoteSongId != null && remoteSongId == expectedLoadSongId) {
-                expectedLoadSongId = null
-            }
 
             val rawIsPlaying = client.isPlaying || playerState == MediaStatus.PLAYER_STATE_PLAYING
+            if (remoteSongId != null && remoteSongId == expectedLoadSongId && rawIsPlaying) {
+                expectedLoadSongId = null
+            }
             val isBufferingOrLoading = playerState == MediaStatus.PLAYER_STATE_BUFFERING ||
                 playerState == MediaStatus.PLAYER_STATE_LOADING
             val effectiveIsPlaying = when {
@@ -329,17 +329,20 @@ class CastManager(context: Context) {
                 lastPreQueuedNextSongId = null
                 lastPreQueuedNextQueueIndex = null
                 trackedTrailingRemoteItemIds.clear()
-                googleCastWasPlayingSinceLoad = true
-                val prevLoadGen = currentCastLoadGeneration
+                // Only mark as having played if the new item is actually PLAYING (not LOADING/BUFFERING)
+                googleCastWasPlayingSinceLoad = rawIsPlaying
+                if (!rawIsPlaying) {
+                    expectedLoadSongId = remoteSongId
+                    lastLoadDispatchedAtMs = nowElapsed
+                }
                 if (onRemoteAutoAdvancedToTrack != null) {
                     onRemoteAutoAdvancedToTrack?.invoke(remoteSongId, remoteQueueIndex)
                 } else {
                     onRemoteAutoAdvancedToSong?.invoke(remoteSongId)
                 }
-                // If callback triggered a fresh castSong() to override a stale remote track, don't overwrite state with stale status.
-                if (currentCastLoadGeneration != prevLoadGen) {
-                    return
-                }
+                // Always return immediately after auto-advance so stale `pos`/`dur` from the outgoing
+                // song never overwrite the newly reset 0:00 state or trigger a false track-end skip!
+                return
             }
 
             if (stateBefore.isRemotePlaying != effectiveIsPlaying ||
@@ -358,15 +361,19 @@ class CastManager(context: Context) {
 
             val activeSong = _sessionState.value.castingSong
             val songId = activeSong?.id
-            if (!inLoadGraceWindow && status != null && playerState == MediaStatus.PLAYER_STATE_IDLE && songId != null) {
+            if (status != null && playerState == MediaStatus.PLAYER_STATE_IDLE && songId != null) {
                 val idleReason = status.idleReason
+                // Only consider IDLE valid for the currently active track (never a stale outgoing track)
+                if (remoteSongId != null && remoteSongId != songId) {
+                    return
+                }
                 val furthestPosMs = maxOf(pos, stateBefore.remotePositionMs)
                 val isNearTrackEnd = googleCastWasPlayingSinceLoad &&
                     dur > 4_000L &&
                     furthestPosMs >= (dur - 4_500L)
 
-                // If HLS video failed mid-song (NOT at natural EOF), fall back to direct audio at the last known position.
-                // Never restart a track from 0:00 if the HLS stream emitted IDLE_REASON_ERROR right at track end!
+                // If HLS video failed at start or mid-song (NOT at natural EOF), immediately fall back
+                // to direct audio at the current position instead of skipping the track!
                 if (idleReason == MediaStatus.IDLE_REASON_ERROR &&
                     currentSongUsingHlsVideo &&
                     songId !in hlsFallbackSongIds &&
@@ -378,7 +385,12 @@ class CastManager(context: Context) {
                     return
                 }
 
-                val finishedNormally = idleReason == MediaStatus.IDLE_REASON_FINISHED
+                if (inLoadGraceWindow) {
+                    return
+                }
+
+                val finishedNormally = idleReason == MediaStatus.IDLE_REASON_FINISHED &&
+                    (googleCastWasPlayingSinceLoad || furthestPosMs >= (dur - 4_500L).coerceAtLeast(1_000L))
                 val reachedNaturalEnd = isNearTrackEnd &&
                     idleReason != MediaStatus.IDLE_REASON_CANCELED &&
                     idleReason != MediaStatus.IDLE_REASON_INTERRUPTED
@@ -1303,7 +1315,7 @@ class CastManager(context: Context) {
             }
             val nextItem = MediaQueueItem.Builder(nextMediaInfo)
                 .setAutoplay(true)
-                .setPreloadTime(3.0)
+                .setPreloadTime(2.5)
                 .setCustomData(nextCustomData)
                 .apply {
                     if (nextActiveTracks.isNotEmpty()) setActiveTrackIds(nextActiveTracks)
@@ -1386,6 +1398,7 @@ class CastManager(context: Context) {
                 errorMessage = null
             )
         }
+        onRemotePlaybackTick?.invoke(0L, true)
 
         scope.launch {
             val lyricsEnabled = _sessionState.value.tvLyricsEnabled
@@ -1405,7 +1418,8 @@ class CastManager(context: Context) {
                     it.copy(hasSyncedLyricsOnTv = resolvedCurrent.lines.isNotEmpty())
                 }
             }
-            syncUpcomingQueue(initialDelayMs = 250L)
+            // Give the active track's initial HLS segment priority before preparing the next item
+            syncUpcomingQueue(initialDelayMs = 800L)
         }
     }
 
