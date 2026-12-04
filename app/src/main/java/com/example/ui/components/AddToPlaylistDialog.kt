@@ -262,10 +262,31 @@ fun AddToPlaylistDialog(
                             modifier = Modifier.padding(14.dp),
                             verticalArrangement = Arrangement.spacedBy(10.dp)
                         ) {
+                            val trimmedNewName = newPlaylistName.trim()
+                            val isDuplicateNewName = trimmedNewName.isNotEmpty() &&
+                                playlists.any { it.name.trim().equals(trimmedNewName, ignoreCase = true) }
+                            val newNameCount = com.example.util.InputLimits.codePointLength(newPlaylistName)
                             OutlinedTextField(
                                 value = newPlaylistName,
-                                onValueChange = { newPlaylistName = it },
+                                onValueChange = {
+                                    newPlaylistName = com.example.util.InputLimits.clampSingleLine(
+                                        it,
+                                        com.example.util.InputLimits.MAX_PLAYLIST_NAME_LENGTH
+                                    )
+                                },
                                 label = { Text("Playlist Name", fontSize = 12.sp) },
+                                isError = isDuplicateNewName,
+                                supportingText = {
+                                    Text(
+                                        text = if (isDuplicateNewName) {
+                                            "Playlist name already exists"
+                                        } else {
+                                            "$newNameCount/${com.example.util.InputLimits.MAX_PLAYLIST_NAME_LENGTH}"
+                                        },
+                                        fontSize = 11.sp,
+                                        color = if (isDuplicateNewName) BentoAccentPinkText else BentoTextSecondary
+                                    )
+                                },
                                 singleLine = true,
                                 colors = OutlinedTextFieldDefaults.colors(
                                     focusedTextColor = BentoTextPrimary,
@@ -294,15 +315,18 @@ fun AddToPlaylistDialog(
                                 Spacer(modifier = Modifier.width(6.dp))
                                 Button(
                                     onClick = {
-                                        val trimmed = newPlaylistName.trim()
-                                        if (trimmed.isNotBlank()) {
+                                        val trimmed = com.example.util.InputLimits.clampSingleLine(
+                                            newPlaylistName.trim(),
+                                            com.example.util.InputLimits.MAX_PLAYLIST_NAME_LENGTH
+                                        )
+                                        if (trimmed.isNotBlank() && !isDuplicateNewName) {
                                             HapticUtils.performClickHaptic(context)
                                             onCreateNewPlaylist(trimmed)
                                             newPlaylistName = ""
                                             showCreateSubDialog = false
                                         }
                                     },
-                                    enabled = newPlaylistName.isNotBlank(),
+                                    enabled = trimmedNewName.isNotBlank() && !isDuplicateNewName,
                                     colors = ButtonDefaults.buttonColors(
                                         containerColor = BentoPrimary,
                                         contentColor = BentoOnPrimary

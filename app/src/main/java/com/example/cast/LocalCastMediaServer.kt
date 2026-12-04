@@ -228,13 +228,25 @@ class LocalCastMediaServer(private val context: Context) {
         hlsStreamer.updateLyrics(songId, syncedLyricsLines, syncOffsetMs, tvLyricsEnabled)
     }
 
+    @Volatile
+    private var protectedSongId: Long? = null
+
+    fun setProtectedSongId(songId: Long?) {
+        protectedSongId = songId
+        hlsStreamer.setProtectedSongId(songId)
+    }
+
     @Synchronized
     private fun registerAuthorizedSong(song: Song) {
         authorizedSongs[song.id] = song
         authorizedSongOrder.remove(song.id)
         authorizedSongOrder.addLast(song.id)
         while (authorizedSongOrder.size > MAX_AUTHORIZED_SONGS) {
-            val evicted = authorizedSongOrder.pollFirst() ?: break
+            val pinnedId = protectedSongId
+            val evicted = authorizedSongOrder.firstOrNull { it != pinnedId && it != song.id }
+                ?: authorizedSongOrder.pollFirst()
+                ?: break
+            authorizedSongOrder.remove(evicted)
             authorizedSongs.remove(evicted)
             artworkCache.remove(evicted)
             lyricsVttCache.remove(evicted)

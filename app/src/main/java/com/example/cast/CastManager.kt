@@ -35,6 +35,7 @@ import com.google.android.gms.cast.framework.CastContext
 import com.google.android.gms.cast.framework.CastSession
 import com.google.android.gms.cast.framework.SessionManagerListener
 import com.google.android.gms.cast.framework.media.RemoteMediaClient
+import com.google.android.gms.common.api.PendingResult
 import com.google.android.gms.common.images.WebImage
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
@@ -49,12 +50,15 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
 import org.json.JSONObject
 import java.io.File
+import java.util.Collections
 import java.util.Locale
 import java.util.concurrent.Executors
+import kotlin.coroutines.resume
 import kotlin.math.roundToInt
 
 /**
@@ -134,6 +138,8 @@ class CastManager(context: Context) {
     private var googleCastWasPlayingSinceLoad: Boolean = false
     private var lastPreQueuedNextSongId: Long? = null
     private var lastPreQueuedNextQueueIndex: Int? = null
+    private val trackedTrailingRemoteItemIds: MutableSet<Int> =
+        Collections.synchronizedSet(LinkedHashSet())
     private var lastKeepAliveAtMs: Long = 0L
     private var registeredCallbackClient: RemoteMediaClient? = null
     private var currentSongUsingHlsVideo: Boolean = false
@@ -322,11 +328,17 @@ class CastManager(context: Context) {
                 lastFinishedLoadGeneration = -1L
                 lastPreQueuedNextSongId = null
                 lastPreQueuedNextQueueIndex = null
+                trackedTrailingRemoteItemIds.clear()
                 googleCastWasPlayingSinceLoad = true
+                val prevLoadGen = currentCastLoadGeneration
                 if (onRemoteAutoAdvancedToTrack != null) {
                     onRemoteAutoAdvancedToTrack?.invoke(remoteSongId, remoteQueueIndex)
                 } else {
                     onRemoteAutoAdvancedToSong?.invoke(remoteSongId)
+                }
+                // If callback triggered a fresh castSong() to override a stale remote track, don't overwrite state with stale status.
+                if (currentCastLoadGeneration != prevLoadGen) {
+                    return
                 }
             }
 
@@ -928,6 +940,8 @@ class CastManager(context: Context) {
         googleCastWasPlayingSinceLoad = false
         lastPreQueuedNextSongId = null
         lastPreQueuedNextQueueIndex = null
+        trackedTrailingRemoteItemIds.clear()
+        mediaServer.setProtectedSongId(song.id)
         expectedLoadSongId = song.id
         lastLoadDispatchedAtMs = SystemClock.elapsedRealtime()
         lastDispatchedPlayState = true
@@ -1075,9 +1089,103 @@ class CastManager(context: Context) {
     }
 
     /**
+     * Immediately pauses a stale remote track on the receiver (used if CAF auto-advanced
+     * to a preloaded item right before a last-second queue edit finished syncing).
+     */
+    fun pauseStaleRemoteItemImmediately() {
+        try {
+            currentGoogleCastSession()?.remoteMediaClient?.pause()
+        } catch (_: Throwable) {}
+    }
+
+    private suspend fun awaitCastPendingResult(
+        pendingResult: PendingResult<RemoteMediaClient.MediaChannelResult>?,
+        timeoutMs: Long = 1500L
+    ): RemoteMediaClient.MediaChannelResult? {
+        if (pendingResult == null) return null
+        return withTimeoutOrNull(timeoutMs) {
+            suspendCancellableCoroutine { cont ->
+                try {
+                    pendingResult.setResultCallback { result ->
+                        if (cont.isActive) {
+                            cont.resume(result)
+                        }
+                    }
+                } catch (_: Throwable) {
+                    if (cont.isActive) {
+                        cont.resume(null)
+                    }
+                }
+            }
+        }
+    }
+
+    private fun collectNonCurrentRemoteItemIds(
+        client: RemoteMediaClient,
+        currentItemId: Int
+    ): IntArray {
+        val ids = LinkedHashSet<Int>()
+        try {
+            client.mediaQueue.itemIds?.forEach { id ->
+                if (id != MediaQueueItem.INVALID_ITEM_ID && id != currentItemId) {
+                    ids.add(id)
+                }
+            }
+        } catch (_: Throwable) {}
+        try {
+            val status = client.mediaStatus
+            status?.queueItems?.forEach { item ->
+                if (item.itemId != MediaQueueItem.INVALID_ITEM_ID && item.itemId != currentItemId) {
+                    ids.add(item.itemId)
+                }
+            }
+            val preloadedId = status?.preloadedItemId ?: MediaQueueItem.INVALID_ITEM_ID
+            if (preloadedId != MediaQueueItem.INVALID_ITEM_ID && preloadedId != currentItemId) {
+                ids.add(preloadedId)
+            }
+        } catch (_: Throwable) {}
+        synchronized(trackedTrailingRemoteItemIds) {
+            trackedTrailingRemoteItemIds.forEach { id ->
+                if (id != MediaQueueItem.INVALID_ITEM_ID && id != currentItemId) {
+                    ids.add(id)
+                }
+            }
+        }
+        return ids.toIntArray()
+    }
+
+    private fun recordTrackedTrailingIds(client: RemoteMediaClient, currentItemId: Int) {
+        val observed = LinkedHashSet<Int>()
+        try {
+            client.mediaQueue.itemIds?.forEach { id ->
+                if (id != MediaQueueItem.INVALID_ITEM_ID && id != currentItemId) {
+                    observed.add(id)
+                }
+            }
+        } catch (_: Throwable) {}
+        try {
+            val status = client.mediaStatus
+            status?.queueItems?.forEach { item ->
+                if (item.itemId != MediaQueueItem.INVALID_ITEM_ID && item.itemId != currentItemId) {
+                    observed.add(item.itemId)
+                }
+            }
+            val preloadedId = status?.preloadedItemId ?: MediaQueueItem.INVALID_ITEM_ID
+            if (preloadedId != MediaQueueItem.INVALID_ITEM_ID && preloadedId != currentItemId) {
+                observed.add(preloadedId)
+            }
+        } catch (_: Throwable) {}
+        synchronized(trackedTrailingRemoteItemIds) {
+            trackedTrailingRemoteItemIds.clear()
+            trackedTrailingRemoteItemIds.addAll(observed)
+        }
+    }
+
+    /**
      * Immediately synchronizes the Chromecast receiver's upcoming pre-queued item with the
      * user's latest queue order, shuffle state, duplicate removals, and repeat settings.
-     * Any stale trailing items on the receiver are stripped before appending the authoritative next track.
+     * Awaits removal of all stale remote item IDs (from mediaQueue.itemIds, mediaStatus,
+     * preloadedItemId, and tracked IDs) before inserting the authoritative next track.
      */
     fun syncUpcomingQueue(initialDelayMs: Long = 0L) {
         val stateSnapshot = _sessionState.value
@@ -1100,48 +1208,59 @@ class CastManager(context: Context) {
             val activeClient = session.remoteMediaClient ?: return@launch
             ensureRemoteMediaCallbackRegistered(session)
 
-            val mediaStatus = activeClient.mediaStatus
-            val currentItemId = mediaStatus?.currentItemId ?: MediaQueueItem.INVALID_ITEM_ID
-            val existingQueueItems = mediaStatus?.queueItems.orEmpty()
-            val trailingItems = if (currentItemId != MediaQueueItem.INVALID_ITEM_ID) {
-                val curPosIdx = existingQueueItems.indexOfFirst { it.itemId == currentItemId }
-                if (curPosIdx >= 0) {
-                    existingQueueItems.drop(curPosIdx + 1)
-                } else {
-                    existingQueueItems.filter { it.itemId != currentItemId }
-                }
-            } else {
-                emptyList()
+            // Wait briefly if the receiver has not yet reported currentItemId right after queueLoad.
+            var currentItemId = activeClient.mediaStatus?.currentItemId ?: MediaQueueItem.INVALID_ITEM_ID
+            var waitAttempts = 0
+            while (currentItemId == MediaQueueItem.INVALID_ITEM_ID && waitAttempts < 3) {
+                delay(300L)
+                if (syncGen != queueSyncGeneration) return@launch
+                currentItemId = activeClient.mediaStatus?.currentItemId ?: MediaQueueItem.INVALID_ITEM_ID
+                waitAttempts++
             }
 
             // When at end of queue OR when current song is explicitly repeating (REPEAT_MODE_ONE / repeat count),
-            // strip any stale trailing remote items so onRemoteTrackFinished deterministically handles the exact repeat count or stop.
+            // strip every stale trailing remote item so onRemoteTrackFinished deterministically handles repeat/stop.
             if (upcoming == null || upcoming.isRepeatOfCurrent) {
-                if (trailingItems.isNotEmpty()) {
-                    try {
-                        activeClient.queueRemoveItems(trailingItems.map { it.itemId }.toIntArray(), null)
-                    } catch (_: Throwable) {}
+                if (currentItemId != MediaQueueItem.INVALID_ITEM_ID) {
+                    val staleIds = collectNonCurrentRemoteItemIds(activeClient, currentItemId)
+                    if (staleIds.isNotEmpty()) {
+                        try {
+                            awaitCastPendingResult(activeClient.queueRemoveItems(staleIds, null))
+                        } catch (_: Throwable) {}
+                    }
+                    trackedTrailingRemoteItemIds.clear()
                 }
                 lastPreQueuedNextSongId = null
                 lastPreQueuedNextQueueIndex = null
                 return@launch
             }
 
-            // Already synced to the exact single upcoming item? Nothing to replace!
-            if (trailingItems.size == 1) {
-                val sole = trailingItems.first()
-                val soleSongId = sole.customData?.optLong("songId", -1L)
-                    ?: sole.media?.customData?.optLong("songId", -1L)
-                    ?: -1L
-                val soleQueueIdx = sole.customData?.optInt("queueIndex", -1) ?: -1
-                if (soleSongId == upcoming.song.id &&
-                    (upcoming.queueIndex < 0 || soleQueueIdx == upcoming.queueIndex)
+            // Short-circuit ONLY when the receiver has exactly ONE non-current item AND it matches our upcoming track.
+            if (currentItemId != MediaQueueItem.INVALID_ITEM_ID) {
+                val allNonCurrentIds = collectNonCurrentRemoteItemIds(activeClient, currentItemId)
+                if (allNonCurrentIds.size == 1 &&
+                    lastPreQueuedNextSongId == upcoming.song.id &&
+                    (upcoming.queueIndex < 0 || lastPreQueuedNextQueueIndex == upcoming.queueIndex)
                 ) {
-                    lastPreQueuedNextSongId = upcoming.song.id
-                    lastPreQueuedNextQueueIndex = upcoming.queueIndex
-                    return@launch
+                    val soleItem = activeClient.mediaStatus?.queueItems?.firstOrNull { it.itemId == allNonCurrentIds[0] }
+                    val soleSongId = soleItem?.customData?.optLong("songId", -1L)
+                        ?: soleItem?.media?.customData?.optLong("songId", -1L)
+                        ?: lastPreQueuedNextSongId
+                        ?: -1L
+                    val soleQueueIdx = soleItem?.customData?.optInt("queueIndex", -1)
+                        ?: lastPreQueuedNextQueueIndex
+                        ?: -1
+                    if (soleSongId == upcoming.song.id &&
+                        (upcoming.queueIndex < 0 || soleQueueIdx == upcoming.queueIndex)
+                    ) {
+                        recordTrackedTrailingIds(activeClient, currentItemId)
+                        return@launch
+                    }
                 }
             }
+
+            // Keep the actively playing song pinned so preparing multiple edited next-tracks never evicts it!
+            mediaServer.setProtectedSongId(currentSong.id)
 
             val localIp = resolveLocalIpOnIo() ?: return@launch
             val nextPrepared = withContext(Dispatchers.IO) {
@@ -1162,16 +1281,7 @@ class CastManager(context: Context) {
             if (!postState.isConnected || postState.castingSong?.id != currentSong.id) return@launch
 
             val postClient = currentGoogleCastSession()?.remoteMediaClient ?: return@launch
-            val postStatus = postClient.mediaStatus
-            val postCurrentItemId = postStatus?.currentItemId ?: MediaQueueItem.INVALID_ITEM_ID
-            val postQueueItems = postStatus?.queueItems.orEmpty()
-            val postTrailingIds = if (postCurrentItemId != MediaQueueItem.INVALID_ITEM_ID) {
-                val curIdx = postQueueItems.indexOfFirst { it.itemId == postCurrentItemId }
-                val trailing = if (curIdx >= 0) postQueueItems.drop(curIdx + 1) else postQueueItems.filter { it.itemId != postCurrentItemId }
-                trailing.map { it.itemId }.toIntArray()
-            } else {
-                intArrayOf()
-            }
+            val postCurrentItemId = postClient.mediaStatus?.currentItemId ?: MediaQueueItem.INVALID_ITEM_ID
 
             val style = buildTvLyricsTrackStyle()
             val nextUsingHls = device.kind != CastDeviceKind.SPEAKER &&
@@ -1193,19 +1303,59 @@ class CastManager(context: Context) {
             }
             val nextItem = MediaQueueItem.Builder(nextMediaInfo)
                 .setAutoplay(true)
-                .setPreloadTime(10.0)
+                .setPreloadTime(3.0)
                 .setCustomData(nextCustomData)
                 .apply {
                     if (nextActiveTracks.isNotEmpty()) setActiveTrackIds(nextActiveTracks)
                 }
                 .build()
+
             try {
-                if (postTrailingIds.isNotEmpty()) {
-                    postClient.queueRemoveItems(postTrailingIds, null)
+                // Step 1: Strip EVERY stale non-current item on the receiver and AWAIT completion first!
+                if (postCurrentItemId != MediaQueueItem.INVALID_ITEM_ID) {
+                    val staleIds = collectNonCurrentRemoteItemIds(postClient, postCurrentItemId)
+                    if (staleIds.isNotEmpty()) {
+                        awaitCastPendingResult(postClient.queueRemoveItems(staleIds, null))
+                    }
+                    if (syncGen != queueSyncGeneration) return@launch
+                    if (_sessionState.value.castingSong?.id != currentSong.id) return@launch
+
+                    // Step 2: Double-check if any straggler ID remains in mediaQueue.itemIds and strip it too.
+                    val remainingIds = collectNonCurrentRemoteItemIds(postClient, postCurrentItemId)
+                    if (remainingIds.isNotEmpty()) {
+                        awaitCastPendingResult(postClient.queueRemoveItems(remainingIds, null))
+                    }
+                    if (syncGen != queueSyncGeneration) return@launch
+                    if (_sessionState.value.castingSong?.id != currentSong.id) return@launch
                 }
+
+                // Step 3: Insert the authoritative next track immediately ahead of any surviving trailing item
+                // (or at the tail when empty, which is immediately after the current item).
+                val insertBeforeId = if (postCurrentItemId != MediaQueueItem.INVALID_ITEM_ID) {
+                    val currentQueueIds = try {
+                        postClient.mediaQueue.itemIds
+                    } catch (_: Throwable) {
+                        null
+                    }
+                    val curIdx = currentQueueIds?.indexOf(postCurrentItemId) ?: -1
+                    if (currentQueueIds != null && curIdx >= 0 && curIdx + 1 < currentQueueIds.size) {
+                        currentQueueIds[curIdx + 1]
+                    } else {
+                        MediaQueueItem.INVALID_ITEM_ID
+                    }
+                } else {
+                    MediaQueueItem.INVALID_ITEM_ID
+                }
+
                 lastPreQueuedNextSongId = upcoming.song.id
                 lastPreQueuedNextQueueIndex = upcoming.queueIndex
-                postClient.queueAppendItem(nextItem, null)
+                awaitCastPendingResult(
+                    postClient.queueInsertItems(arrayOf(nextItem), insertBeforeId, null)
+                )
+                val finalCurrentItemId = postClient.mediaStatus?.currentItemId ?: postCurrentItemId
+                if (finalCurrentItemId != MediaQueueItem.INVALID_ITEM_ID) {
+                    recordTrackedTrailingIds(postClient, finalCurrentItemId)
+                }
             } catch (_: Throwable) {}
         }
     }
@@ -1221,6 +1371,8 @@ class CastManager(context: Context) {
             device.kind != CastDeviceKind.SPEAKER &&
             activeSong.id !in hlsFallbackSongIds
         currentSongUsingHlsVideo = activeUsingHls
+        mediaServer.setProtectedSongId(activeSong.id)
+        trackedTrailingRemoteItemIds.clear()
 
         // Update castingSong SYNCHRONOUSLY before launching any IO work so back-to-back
         // onStatusUpdated callbacks never mistake the new track for a second auto-advance!

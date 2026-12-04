@@ -24,6 +24,7 @@ import kotlinx.coroutines.withContext
 import java.io.File
 import java.io.FileOutputStream
 import java.io.OutputStream
+import java.util.Locale
 
 object StatsCardImageGenerator {
 
@@ -33,8 +34,13 @@ object StatsCardImageGenerator {
     suspend fun generateStatsCardBitmap(
         context: Context,
         wrappedData: WrappedData,
-        timePeriodTitle: String
+        timePeriodTitle: String,
+        customMessage: String = ""
     ): Bitmap = withContext(Dispatchers.IO) {
+        val sanitizedCustomMessage = InputLimits.clampSingleLine(
+            customMessage,
+            InputLimits.MAX_STATS_SHARE_MESSAGE_LENGTH
+        ).trim()
         val bitmap = Bitmap.createBitmap(CARD_WIDTH, CARD_HEIGHT, Bitmap.Config.ARGB_8888)
         val canvas = Canvas(bitmap)
 
@@ -487,7 +493,7 @@ object StatsCardImageGenerator {
 
         val topSongsList = wrappedData.topSongs.take(5)
         val maxPlaysInList = (topSongsList.firstOrNull()?.playCount ?: 1).coerceAtLeast(1)
-        val rowHeight = 96f
+        val rowHeight = if (sanitizedCustomMessage.isNotEmpty()) 90f else 96f
         val listCardHeight = (topSongsList.size.coerceAtLeast(1) * rowHeight) + 16f
         val listCardRect = RectF(60f, currentY, CARD_WIDTH - 60f, currentY + listCardHeight)
         canvas.drawRoundRect(listCardRect, 22f, 22f, cardFillPaint)
@@ -509,7 +515,7 @@ object StatsCardImageGenerator {
                 typeface = Typeface.create(Typeface.DEFAULT, Typeface.BOLD)
                 textAlign = Paint.Align.CENTER
             }
-            canvas.drawText(String.format("%02d", index + 1), listCardRect.left + 40f, rowCenterY + 8f, rankPaint)
+            canvas.drawText(String.format(Locale.US, "%02d", index + 1), listCardRect.left + 40f, rowCenterY + 8f, rankPaint)
 
             // Mini Album Art Thumbnail (58x58)
             val thumbSize = 58f
@@ -575,9 +581,73 @@ object StatsCardImageGenerator {
             rowY += rowHeight
         }
 
-        // --- MINIMAL EDITORIAL FOOTER ---
+        // --- OPTIONAL USER CUSTOM ONE-LINE NOTE AT BOTTOM ---
         val footerY = CARD_HEIGHT - 64f
-        canvas.drawLine(60f, footerY - 30f, (CARD_WIDTH - 60).toFloat(), footerY - 30f, rulePaint)
+        val footerRuleY = footerY - 30f
+        if (sanitizedCustomMessage.isNotEmpty()) {
+            val noteBannerHeight = 66f
+            val availableTop = listCardRect.bottom + 14f
+            val availableBottom = footerRuleY - 16f
+            val noteTop = ((availableTop + availableBottom - noteBannerHeight) / 2f)
+                .coerceIn(availableTop, (availableBottom - noteBannerHeight).coerceAtLeast(availableTop))
+            val noteRect = RectF(60f, noteTop, CARD_WIDTH - 60f, noteTop + noteBannerHeight)
+
+            val noteBgPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+                color = elevatedSurfaceColor
+            }
+            val noteStrokePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+                style = Paint.Style.STROKE
+                strokeWidth = 1.5f
+                color = Color.argb(
+                    88,
+                    Color.red(accentColor),
+                    Color.green(accentColor),
+                    Color.blue(accentColor)
+                )
+            }
+            canvas.drawRoundRect(noteRect, 18f, 18f, noteBgPaint)
+            canvas.drawRoundRect(noteRect, 18f, 18f, noteStrokePaint)
+
+            val noteMaxTextWidth = (noteRect.width() - 56f).coerceAtLeast(200f)
+            val noteTextPaint = TextPaint(Paint.ANTI_ALIAS_FLAG).apply {
+                color = Color.WHITE
+                textSize = 27f
+                typeface = Typeface.create(Typeface.DEFAULT, Typeface.BOLD)
+                letterSpacing = 0.01f
+            }
+            var fittedSize = 27f
+            while (noteTextPaint.measureText(sanitizedCustomMessage) > noteMaxTextWidth && fittedSize > 20f) {
+                fittedSize -= 1f
+                noteTextPaint.textSize = fittedSize
+            }
+            val displayNote = TextUtils.ellipsize(
+                sanitizedCustomMessage,
+                noteTextPaint,
+                noteMaxTextWidth,
+                TextUtils.TruncateAt.END
+            ).toString()
+
+            val noteLayout = StaticLayout.Builder.obtain(
+                displayNote,
+                0,
+                displayNote.length,
+                noteTextPaint,
+                noteMaxTextWidth.toInt()
+            )
+                .setAlignment(Layout.Alignment.ALIGN_CENTER)
+                .setMaxLines(1)
+                .setIncludePad(false)
+                .build()
+
+            val noteTextY = noteRect.centerY() - (noteLayout.height / 2f)
+            canvas.save()
+            canvas.translate(noteRect.left + 28f, noteTextY)
+            noteLayout.draw(canvas)
+            canvas.restore()
+        }
+
+        // --- MINIMAL EDITORIAL FOOTER ---
+        canvas.drawLine(60f, footerRuleY, (CARD_WIDTH - 60).toFloat(), footerRuleY, rulePaint)
 
         val footerLogoSize = 30f
         val footerBrandStartX = if (appLogoBitmap != null) {

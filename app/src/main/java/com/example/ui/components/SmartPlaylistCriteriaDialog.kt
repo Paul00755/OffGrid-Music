@@ -98,13 +98,15 @@ fun SmartPlaylistCriteriaDialog(
     allSongs: List<Song>,
     onDismiss: () -> Unit,
     onCreateSmartPlaylist: (SmartPlaylist) -> Unit,
-    initialSmartPlaylist: SmartPlaylist? = null
+    initialSmartPlaylist: SmartPlaylist? = null,
+    existingNames: Set<String> = emptySet()
 ) {
     val context = LocalContext.current
     val isEditMode = initialSmartPlaylist != null
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
 
     var titleText by remember(initialSmartPlaylist) { mutableStateOf(initialSmartPlaylist?.name ?: "") }
+    var nameTouched by remember(initialSmartPlaylist) { mutableStateOf(false) }
     var selectedGenres by remember(initialSmartPlaylist) {
         mutableStateOf(initialSmartPlaylist?.parsedGenres()?.toSet() ?: emptySet())
     }
@@ -220,9 +222,22 @@ fun SmartPlaylistCriteriaDialog(
             durationFilter = durationFilter,
             unplayedOnly = unplayedOnly,
             customTrackOrder = initialSmartPlaylist?.customTrackOrder ?: emptyList(),
-            displayOrder = initialSmartPlaylist?.displayOrder ?: Int.MAX_VALUE
+            displayOrder = initialSmartPlaylist?.displayOrder ?: Int.MAX_VALUE,
+            artworkUri = initialSmartPlaylist?.artworkUri
         )
     }
+
+    val normalizedExistingNames = remember(existingNames, initialSmartPlaylist) {
+        val currentOriginal = initialSmartPlaylist?.name?.trim()?.lowercase()
+        existingNames
+            .map { it.trim().lowercase() }
+            .filter { it.isNotBlank() && it != currentOriginal }
+            .toSet()
+    }
+    val trimmedTitle = titleText.trim()
+    val isNameMissing = trimmedTitle.isBlank()
+    val isNameDuplicate = trimmedTitle.isNotBlank() && trimmedTitle.lowercase() in normalizedExistingNames
+    val nameCharCount = com.example.util.InputLimits.codePointLength(titleText)
 
     val matchingSongs = remember(allSongs, previewSmartPlaylist) {
         previewSmartPlaylist.filterSongs(allSongs)
@@ -391,8 +406,18 @@ fun SmartPlaylistCriteriaDialog(
                                     onClick = {
                                         HapticUtils.performTickHaptic(context)
                                         activePresetId = preset.id
-                                        if (titleText.isBlank() || SMART_PLAYLIST_PRESETS.any { it.defaultName == titleText }) {
-                                            titleText = preset.defaultName
+                                        if (titleText.isBlank() || SMART_PLAYLIST_PRESETS.any { titleText.startsWith(it.defaultName) }) {
+                                            var candidate = preset.defaultName
+                                            var suffix = 2
+                                            while (candidate.lowercase() in normalizedExistingNames) {
+                                                candidate = "${preset.defaultName} $suffix"
+                                                suffix++
+                                            }
+                                            titleText = com.example.util.InputLimits.clampSingleLine(
+                                                candidate,
+                                                com.example.util.InputLimits.MAX_SMART_PLAYLIST_NAME_LENGTH
+                                            )
+                                            nameTouched = true
                                         }
                                         selectedGenres = emptySet()
                                         selectedArtists = emptySet()
@@ -402,7 +427,6 @@ fun SmartPlaylistCriteriaDialog(
                                         timeframeDays = preset.timeframeDays
                                         durationFilter = preset.durationFilter
                                         trackLimit = preset.maxTrackLimit
-                                        sortCriteria = preset.sortCriteria
                                     },
                                     shape = RoundedCornerShape(14.dp),
                                     color = if (isSelected) BentoPrimary.copy(alpha = 0.20f) else BentoCardSurface,
@@ -436,17 +460,49 @@ fun SmartPlaylistCriteriaDialog(
                     }
                 }
 
-                // Name Input
+                // Mandatory Unique Name Input
+                val showNameError = isNameDuplicate || (nameTouched && isNameMissing)
                 OutlinedTextField(
                     value = titleText,
-                    onValueChange = { titleText = it },
-                    label = { Text("Playlist Name") },
-                    placeholder = { Text(suggestedName, color = BentoTextSubtle) },
+                    onValueChange = {
+                        nameTouched = true
+                        titleText = com.example.util.InputLimits.clampSingleLine(
+                            it,
+                            com.example.util.InputLimits.MAX_SMART_PLAYLIST_NAME_LENGTH
+                        )
+                    },
+                    label = { Text("Playlist Name *") },
+                    placeholder = { Text("e.g., $suggestedName", color = BentoTextSubtle) },
+                    isError = showNameError,
+                    supportingText = {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween
+                        ) {
+                            Text(
+                                text = when {
+                                    isNameDuplicate -> "A playlist with this name already exists"
+                                    nameTouched && isNameMissing -> "Playlist name is required"
+                                    else -> "Required · must be unique"
+                                },
+                                fontSize = 11.sp,
+                                color = if (showNameError) BentoError else BentoTextSecondary
+                            )
+                            Text(
+                                text = "$nameCharCount/${com.example.util.InputLimits.MAX_SMART_PLAYLIST_NAME_LENGTH}",
+                                fontSize = 11.sp,
+                                color = if (nameCharCount >= com.example.util.InputLimits.MAX_SMART_PLAYLIST_NAME_LENGTH) BentoPrimary else BentoTextSecondary
+                            )
+                        }
+                    },
                     singleLine = true,
                     shape = RoundedCornerShape(14.dp),
                     trailingIcon = {
                         if (titleText.isNotEmpty()) {
-                            IconButton(onClick = { titleText = "" }) {
+                            IconButton(onClick = {
+                                nameTouched = true
+                                titleText = ""
+                            }) {
                                 Icon(Icons.Default.Close, contentDescription = "Clear name", modifier = Modifier.size(18.dp))
                             }
                         }
@@ -456,6 +512,7 @@ fun SmartPlaylistCriteriaDialog(
                         unfocusedTextColor = BentoTextPrimary,
                         focusedBorderColor = BentoPrimary,
                         unfocusedBorderColor = BentoBorder.copy(alpha = 0.6f),
+                        errorBorderColor = BentoError,
                         focusedContainerColor = BentoCardSurface.copy(alpha = 0.6f),
                         unfocusedContainerColor = BentoCardSurface.copy(alpha = 0.4f),
                         focusedLabelColor = BentoPrimary,
@@ -752,9 +809,9 @@ fun SmartPlaylistCriteriaDialog(
                     }
                 }
 
-                // Track Limit & Default Sort
+                // Track Limit (sort orders are chosen freely inside the playlist just like normal playlists)
                 SmartRuleSectionCard(
-                    title = "Limit & Default Sort",
+                    title = "Track Limit",
                     trailingLabel = if (trackLimit == 0) "Unlimited" else "Max $trackLimit"
                 ) {
                     FlowRow(
@@ -768,31 +825,6 @@ fun SmartPlaylistCriteriaDialog(
                                 onClick = {
                                     HapticUtils.performTickHaptic(context)
                                     trackLimit = limit
-                                    activePresetId = null
-                                }
-                            )
-                        }
-                    }
-                    Spacer(modifier = Modifier.height(8.dp))
-                    FlowRow(
-                        horizontalArrangement = Arrangement.spacedBy(8.dp),
-                        verticalArrangement = Arrangement.spacedBy(6.dp)
-                    ) {
-                        listOf(
-                            "RECENTLY_ADDED" to "Recently Added",
-                            "MOST_PLAYED" to "Most Played",
-                            "RECENTLY_PLAYED" to "Recently Played",
-                            "TITLE" to "Title A–Z",
-                            "ARTIST" to "Artist A–Z",
-                            "DURATION_ASC" to "Shortest",
-                            "DURATION_DESC" to "Longest"
-                        ).forEach { (key, label) ->
-                            SmartSelectableChip(
-                                label = label,
-                                selected = sortCriteria == key,
-                                onClick = {
-                                    HapticUtils.performTickHaptic(context)
-                                    sortCriteria = key
                                     activePresetId = null
                                 }
                             )
@@ -928,13 +960,18 @@ fun SmartPlaylistCriteriaDialog(
 
                 Button(
                     onClick = {
+                        nameTouched = true
+                        if (isNameMissing || isNameDuplicate) return@Button
                         HapticUtils.performClickHaptic(context)
-                        val finalName = titleText.trim().ifBlank { suggestedName }
+                        val finalName = com.example.util.InputLimits.clampSingleLine(
+                            trimmedTitle,
+                            com.example.util.InputLimits.MAX_SMART_PLAYLIST_NAME_LENGTH
+                        )
                         val saved = previewSmartPlaylist.copy(name = finalName)
                         onCreateSmartPlaylist(saved)
                         onDismiss()
                     },
-                    enabled = matchingSongs.isNotEmpty() || titleText.isNotBlank(),
+                    enabled = !isNameMissing && !isNameDuplicate,
                     shape = RoundedCornerShape(14.dp),
                     colors = ButtonDefaults.buttonColors(
                         containerColor = BentoPrimary,

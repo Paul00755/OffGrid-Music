@@ -18,6 +18,7 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
+import androidx.compose.material.icons.automirrored.filled.Sort
 import androidx.compose.material.icons.filled.*
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
@@ -757,7 +758,7 @@ fun PlaylistDetailScreen(
                                     horizontalArrangement = Arrangement.spacedBy(6.dp)
                                 ) {
                                     Icon(
-                                        imageVector = Icons.Default.Sort,
+                                        imageVector = Icons.AutoMirrored.Filled.Sort,
                                         contentDescription = null,
                                         tint = BentoPrimary,
                                         modifier = Modifier.size(18.dp)
@@ -1095,6 +1096,11 @@ fun PlaylistDetailScreen(
 
     // Rename Playlist Dialog
     if (showRenameDialog) {
+        val trimmedRename = renameText.trim()
+        val isDuplicateRename = trimmedRename.isNotEmpty() &&
+            !trimmedRename.equals(playlist.name.trim(), ignoreCase = true) &&
+            allPlaylists.any { it.id != playlist.id && it.name.trim().equals(trimmedRename, ignoreCase = true) }
+        val renameCount = com.example.util.InputLimits.codePointLength(renameText)
         AlertDialog(
             onDismissRequest = { showRenameDialog = false },
             properties = androidx.compose.ui.window.DialogProperties(usePlatformDefaultWidth = false),
@@ -1103,8 +1109,25 @@ fun PlaylistDetailScreen(
             text = {
                 OutlinedTextField(
                     value = renameText,
-                    onValueChange = { renameText = it },
+                    onValueChange = {
+                        renameText = com.example.util.InputLimits.clampSingleLine(
+                            it,
+                            com.example.util.InputLimits.MAX_PLAYLIST_NAME_LENGTH
+                        )
+                    },
                     label = { Text("Playlist Name", color = BentoTextSecondary) },
+                    isError = isDuplicateRename,
+                    supportingText = {
+                        Text(
+                            text = if (isDuplicateRename) {
+                                "A playlist with this name already exists"
+                            } else {
+                                "$renameCount/${com.example.util.InputLimits.MAX_PLAYLIST_NAME_LENGTH}"
+                            },
+                            fontSize = 11.sp,
+                            color = if (isDuplicateRename) BentoAccentPinkText else BentoTextSecondary
+                        )
+                    },
                     singleLine = true,
                     colors = OutlinedTextFieldDefaults.colors(
                         focusedTextColor = BentoTextPrimary,
@@ -1118,13 +1141,17 @@ fun PlaylistDetailScreen(
             confirmButton = {
                 Button(
                     onClick = {
-                        val trimmed = renameText.trim()
-                        if (trimmed.isNotBlank()) {
+                        val trimmed = com.example.util.InputLimits.clampSingleLine(
+                            renameText.trim(),
+                            com.example.util.InputLimits.MAX_PLAYLIST_NAME_LENGTH
+                        )
+                        if (trimmed.isNotBlank() && !isDuplicateRename) {
                             onRenamePlaylist(playlist.id, trimmed)
                             showRenameDialog = false
                             Toast.makeText(context, "Playlist renamed to \"$trimmed\"", Toast.LENGTH_SHORT).show()
                         }
                     },
+                    enabled = trimmedRename.isNotBlank() && !isDuplicateRename,
                     colors = ButtonDefaults.buttonColors(containerColor = BentoPrimary)
                 ) {
                     Text("Save", color = BentoOnPrimary, fontWeight = FontWeight.Bold)

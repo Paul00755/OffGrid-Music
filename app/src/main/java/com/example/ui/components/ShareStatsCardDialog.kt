@@ -29,6 +29,7 @@ import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
@@ -39,7 +40,9 @@ import androidx.compose.ui.window.DialogProperties
 import com.example.data.model.WrappedData
 import com.example.ui.theme.*
 import com.example.util.HapticUtils
+import com.example.util.InputLimits
 import com.example.util.StatsCardImageGenerator
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import java.text.DateFormatSymbols
 import java.text.SimpleDateFormat
@@ -1271,7 +1274,7 @@ fun ShareStatsCardDialog(
             initialRange
         } else if (timePeriodTitle != null && timePeriodTitle != "All Time" && timePeriodTitle != initialPeriod.label) {
             // Check if title matches one of our known period labels
-            val matchingPeriod = StoryPeriod.values().find { it.label.equals(timePeriodTitle, ignoreCase = true) }
+            val matchingPeriod = StoryPeriod.entries.find { it.label.equals(timePeriodTitle, ignoreCase = true) }
             if (matchingPeriod != null) {
                 StoryTimeRange.forPeriod(matchingPeriod)
             } else {
@@ -1285,13 +1288,24 @@ fun ShareStatsCardDialog(
     var currentRange by remember { mutableStateOf(resolvedInitialRange) }
     var effectiveData by remember { mutableStateOf(wrappedData) }
     var cardBitmap by remember { mutableStateOf<Bitmap?>(null) }
-    var isGenerating by remember { mutableStateOf(true) }
+    var isLoadingData by remember { mutableStateOf(true) }
+    var isRenderingBitmap by remember { mutableStateOf(false) }
     var isSaving by remember { mutableStateOf(false) }
+    var isSharing by remember { mutableStateOf(false) }
     var showPeriodSwitcherMenu by remember { mutableStateOf(false) }
+    var customMessage by remember { mutableStateOf("") }
+    var debouncedCustomMessage by remember { mutableStateOf("") }
+    var renderedCustomMessage by remember { mutableStateOf("") }
 
-    // Fetch data for selected period when loader is provided
+    // Debounce custom message updates so preview stays silky smooth without hammering Canvas rendering
+    LaunchedEffect(customMessage) {
+        delay(180L)
+        debouncedCustomMessage = customMessage.trim()
+    }
+
+    // 1. Fetch DB stats ONLY when the selected time period changes (never on typing)
     LaunchedEffect(currentRange) {
-        isGenerating = true
+        isLoadingData = true
         try {
             val (start, end) = currentRange.getTimeRange()
             val data = if (loadWrappedData != null) {
@@ -1300,17 +1314,32 @@ fun ShareStatsCardDialog(
                 wrappedData ?: WrappedData()
             }
             effectiveData = data
+        } catch (e: Exception) {
+            e.printStackTrace()
+            Toast.makeText(context, "Could not load listening stats: ${e.message}", Toast.LENGTH_SHORT).show()
+        } finally {
+            isLoadingData = false
+        }
+    }
+
+    // 2. Render bitmap whenever stats data, period title, or debounced custom message changes
+    LaunchedEffect(effectiveData, currentRange, debouncedCustomMessage) {
+        val data = effectiveData ?: return@LaunchedEffect
+        isRenderingBitmap = true
+        try {
             val bmp = StatsCardImageGenerator.generateStatsCardBitmap(
                 context = context,
                 wrappedData = data,
-                timePeriodTitle = currentRange.displayLabel
+                timePeriodTitle = currentRange.displayLabel,
+                customMessage = debouncedCustomMessage
             )
             cardBitmap = bmp
+            renderedCustomMessage = debouncedCustomMessage
         } catch (e: Exception) {
             e.printStackTrace()
             Toast.makeText(context, "Could not render stats card: ${e.message}", Toast.LENGTH_SHORT).show()
         } finally {
-            isGenerating = false
+            isRenderingBitmap = false
         }
     }
 
@@ -1420,7 +1449,7 @@ fun ShareStatsCardDialog(
                         .border(1.dp, BentoBorder.copy(alpha = 0.6f), RoundedCornerShape(18.dp)),
                     contentAlignment = Alignment.Center
                 ) {
-                    if (isGenerating || cardBitmap == null) {
+                    if (isLoadingData || cardBitmap == null) {
                         Column(
                             horizontalAlignment = Alignment.CenterHorizontally,
                             verticalArrangement = Arrangement.Center
@@ -1448,10 +1477,113 @@ fun ShareStatsCardDialog(
                                     .clip(RoundedCornerShape(12.dp))
                             )
                         }
+                        if (isRenderingBitmap) {
+                            Surface(
+                                shape = RoundedCornerShape(50),
+                                color = Color.Black.copy(alpha = 0.65f),
+                                modifier = Modifier
+                                    .align(Alignment.BottomCenter)
+                                    .padding(bottom = 14.dp)
+                            ) {
+                                Row(
+                                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 5.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                                ) {
+                                    CircularProgressIndicator(
+                                        color = BentoPrimary,
+                                        strokeWidth = 2.dp,
+                                        modifier = Modifier.size(12.dp)
+                                    )
+                                    Text(
+                                        text = "Updating note...",
+                                        color = Color.White,
+                                        fontSize = 11.sp,
+                                        fontWeight = FontWeight.Medium
+                                    )
+                                }
+                            }
+                        }
                     }
                 }
 
-                Spacer(modifier = Modifier.height(16.dp))
+                Spacer(modifier = Modifier.height(10.dp))
+
+                // Optional Single-Line Bottom Custom Message Input (supports emojis & special characters)
+                val messageCodePoints = InputLimits.codePointLength(customMessage)
+                OutlinedTextField(
+                    value = customMessage,
+                    onValueChange = { incoming ->
+                        customMessage = InputLimits.clampSingleLine(
+                            incoming,
+                            InputLimits.MAX_STATS_SHARE_MESSAGE_LENGTH
+                        )
+                    },
+                    placeholder = {
+                        Text(
+                            text = "Add a bottom note (emojis & symbols supported)",
+                            color = BentoTextSecondary.copy(alpha = 0.72f),
+                            fontSize = 12.5.sp,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    },
+                    singleLine = true,
+                    leadingIcon = {
+                        Icon(
+                            imageVector = Icons.Default.EditNote,
+                            contentDescription = "Bottom Note",
+                            tint = BentoPrimary,
+                            modifier = Modifier.size(19.dp)
+                        )
+                    },
+                    trailingIcon = {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(2.dp),
+                            modifier = Modifier.padding(end = 6.dp)
+                        ) {
+                            Text(
+                                text = "$messageCodePoints/${InputLimits.MAX_STATS_SHARE_MESSAGE_LENGTH}",
+                                fontSize = 10.5.sp,
+                                color = if (messageCodePoints >= InputLimits.MAX_STATS_SHARE_MESSAGE_LENGTH) {
+                                    BentoPrimary
+                                } else {
+                                    BentoTextSecondary
+                                },
+                                fontWeight = FontWeight.SemiBold
+                            )
+                            if (customMessage.isNotEmpty()) {
+                                IconButton(
+                                    onClick = { customMessage = "" },
+                                    modifier = Modifier.size(28.dp)
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Default.Close,
+                                        contentDescription = "Clear note",
+                                        tint = BentoTextSecondary,
+                                        modifier = Modifier.size(15.dp)
+                                    )
+                                }
+                            }
+                        }
+                    },
+                    shape = RoundedCornerShape(14.dp),
+                    colors = OutlinedTextFieldDefaults.colors(
+                        focusedTextColor = BentoTextPrimary,
+                        unfocusedTextColor = BentoTextPrimary,
+                        focusedBorderColor = BentoPrimary,
+                        unfocusedBorderColor = BentoBorder.copy(alpha = 0.75f),
+                        focusedContainerColor = BentoBackground.copy(alpha = 0.6f),
+                        unfocusedContainerColor = BentoBackground.copy(alpha = 0.45f)
+                    ),
+                    textStyle = LocalTextStyle.current.copy(fontSize = 13.sp),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .testTag("stats_share_custom_message_input")
+                )
+
+                Spacer(modifier = Modifier.height(12.dp))
 
                 // Action Buttons
                 Row(
@@ -1461,9 +1593,23 @@ fun ShareStatsCardDialog(
                     // Save Image Button
                     OutlinedButton(
                         onClick = {
-                            val bmp = cardBitmap ?: return@OutlinedButton
+                            val data = effectiveData ?: return@OutlinedButton
                             isSaving = true
                             coroutineScope.launch {
+                                val latestMsg = customMessage.trim()
+                                val bmp = if (cardBitmap != null && renderedCustomMessage == latestMsg) {
+                                    cardBitmap!!
+                                } else {
+                                    StatsCardImageGenerator.generateStatsCardBitmap(
+                                        context = context,
+                                        wrappedData = data,
+                                        timePeriodTitle = currentRange.displayLabel,
+                                        customMessage = latestMsg
+                                    ).also {
+                                        cardBitmap = it
+                                        renderedCustomMessage = latestMsg
+                                    }
+                                }
                                 val saved = StatsCardImageGenerator.saveImageToGallery(context, bmp)
                                 isSaving = false
                                 if (saved) {
@@ -1473,10 +1619,11 @@ fun ShareStatsCardDialog(
                                 }
                             }
                         },
-                        enabled = cardBitmap != null && !isSaving,
+                        enabled = cardBitmap != null && !isSaving && !isSharing,
                         modifier = Modifier
                             .weight(1f)
-                            .height(48.dp),
+                            .height(48.dp)
+                            .testTag("stats_share_save_button"),
                         shape = RoundedCornerShape(14.dp),
                         border = BorderStroke(1.dp, BentoBorder),
                         colors = ButtonDefaults.outlinedButtonColors(contentColor = BentoTextPrimary)
@@ -1497,10 +1644,25 @@ fun ShareStatsCardDialog(
                     // Share Image Button (Primary Action)
                     Button(
                         onClick = {
-                            val bmp = cardBitmap ?: return@Button
                             val data = effectiveData ?: return@Button
+                            isSharing = true
                             coroutineScope.launch {
+                                val latestMsg = customMessage.trim()
+                                val bmp = if (cardBitmap != null && renderedCustomMessage == latestMsg) {
+                                    cardBitmap!!
+                                } else {
+                                    StatsCardImageGenerator.generateStatsCardBitmap(
+                                        context = context,
+                                        wrappedData = data,
+                                        timePeriodTitle = currentRange.displayLabel,
+                                        customMessage = latestMsg
+                                    ).also {
+                                        cardBitmap = it
+                                        renderedCustomMessage = latestMsg
+                                    }
+                                }
                                 val uri = StatsCardImageGenerator.saveBitmapToCache(context, bmp)
+                                isSharing = false
                                 if (uri != null) {
                                     val caption = buildString {
                                         appendLine("OffGrid Music Listening Recap (${currentRange.displayLabel})")
@@ -1512,6 +1674,9 @@ fun ShareStatsCardDialog(
                                             appendLine("#1 Track: ${data.topSong.displayTitle} — ${data.topSong.displayArtist}")
                                         }
                                         appendLine("Profile: ${data.listenerArchetype}")
+                                        if (latestMsg.isNotEmpty()) {
+                                            appendLine(latestMsg)
+                                        }
                                     }
                                     StatsCardImageGenerator.shareImageCard(context, uri, caption)
                                 } else {
@@ -1519,24 +1684,29 @@ fun ShareStatsCardDialog(
                                 }
                             }
                         },
-                        enabled = cardBitmap != null,
+                        enabled = cardBitmap != null && !isSaving && !isSharing,
                         modifier = Modifier
                             .weight(1.3f)
-                            .height(48.dp),
+                            .height(48.dp)
+                            .testTag("stats_share_card_button"),
                         shape = RoundedCornerShape(14.dp),
                         colors = ButtonDefaults.buttonColors(
                             containerColor = BentoPrimary,
                             contentColor = BentoOnPrimary
                         )
                     ) {
-                        Icon(
-                            imageVector = Icons.Default.Share,
-                            contentDescription = null,
-                            tint = BentoOnPrimary,
-                            modifier = Modifier.size(18.dp)
-                        )
-                        Spacer(modifier = Modifier.width(6.dp))
-                        Text("Share Card", fontWeight = FontWeight.Bold, fontSize = 13.sp)
+                        if (isSharing) {
+                            CircularProgressIndicator(color = BentoOnPrimary, modifier = Modifier.size(16.dp), strokeWidth = 2.dp)
+                        } else {
+                            Icon(
+                                imageVector = Icons.Default.Share,
+                                contentDescription = null,
+                                tint = BentoOnPrimary,
+                                modifier = Modifier.size(18.dp)
+                            )
+                            Spacer(modifier = Modifier.width(6.dp))
+                            Text("Share Card", fontWeight = FontWeight.Bold, fontSize = 13.sp)
+                        }
                     }
                 }
             }

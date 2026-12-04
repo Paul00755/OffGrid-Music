@@ -670,7 +670,12 @@ fun SonicStudioBottomSheet(
                 ) {
                     OutlinedTextField(
                         value = customBookmarkLabel,
-                        onValueChange = { customBookmarkLabel = it },
+                        onValueChange = {
+                            customBookmarkLabel = com.example.util.InputLimits.clampSingleLine(
+                                it,
+                                com.example.util.InputLimits.MAX_BOOKMARK_NOTE_LENGTH
+                            )
+                        },
                         placeholder = {
                             Text("Custom note at $formattedCurrentTime...", fontSize = 12.5.sp, color = BentoTextSecondary)
                         },

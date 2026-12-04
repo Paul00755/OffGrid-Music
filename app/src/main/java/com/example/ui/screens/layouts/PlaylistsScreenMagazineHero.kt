@@ -13,6 +13,7 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
+import androidx.compose.material.icons.automirrored.filled.QueueMusic
 import androidx.compose.material.icons.filled.*
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
@@ -31,16 +32,21 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.example.data.model.Playlist
 import com.example.data.model.SmartPlaylist
+import com.example.data.model.Song
 import com.example.ui.components.FastScrollbar
 import com.example.ui.components.PlaylistCover
+import com.example.ui.components.SmartPlaylistCover
+import com.example.ui.components.toCoverPlaylist
 import com.example.ui.theme.*
 import com.example.util.HapticUtils
+import java.util.Locale
 
 @Composable
 fun PlaylistsScreenMagazineHero(
     playlists: List<Playlist>,
     mostPlayedPlaylists: List<Playlist> = emptyList(),
     smartPlaylists: List<SmartPlaylist>,
+    allSongs: List<Song> = emptyList(),
     onCreatePlaylist: () -> Unit,
     onCreateSmartPlaylist: () -> Unit,
     onPlaylistClick: (Playlist) -> Unit,
@@ -48,10 +54,20 @@ fun PlaylistsScreenMagazineHero(
     onPlayNow: (Playlist) -> Unit,
     onPlayNext: (Playlist) -> Unit,
     onAddToQueue: (Playlist) -> Unit,
+    onPlaySmartPlaylist: (SmartPlaylist) -> Unit = {},
+    onPlaySmartPlaylistNext: (SmartPlaylist) -> Unit = {},
+    onAddSmartPlaylistToQueue: (SmartPlaylist) -> Unit = {},
     onRenamePlaylist: (Playlist) -> Unit,
+    onRenameSmartPlaylist: (SmartPlaylist) -> Unit = {},
+    onEditSmartPlaylistRules: (SmartPlaylist) -> Unit = {},
     onDeletePlaylist: (Playlist) -> Unit,
     onDeleteSmartPlaylist: (SmartPlaylist) -> Unit,
     onUpdatePlaylistArtwork: (Playlist) -> Unit,
+    onRemovePlaylistArtwork: (Playlist) -> Unit = {},
+    onUpdateSmartPlaylistArtwork: (SmartPlaylist) -> Unit = {},
+    onRemoveSmartPlaylistArtwork: (SmartPlaylist) -> Unit = {},
+    onExportPlaylist: (Playlist) -> Unit = {},
+    onExportSmartPlaylist: (SmartPlaylist) -> Unit = {},
     onImportM3u: (() -> Unit)? = null,
     onBackClick: (() -> Unit)? = null,
     onOpenSearch: (() -> Unit)? = null,
@@ -88,7 +104,7 @@ fun PlaylistsScreenMagazineHero(
 
     fun formatDuration(ms: Long): String {
         val mins = (ms / (1000 * 60)).coerceAtLeast(0L)
-        return if (mins >= 60) "${String.format("%.1f", mins / 60.0)} hrs" else "$mins mins"
+        return if (mins >= 60) "${String.format(Locale.US, "%.1f", mins / 60.0)} hrs" else "$mins mins"
     }
 
     Box(modifier = modifier.fillMaxSize()) {
@@ -320,6 +336,10 @@ fun PlaylistsScreenMagazineHero(
                                             onAddToQueue = { onAddToQueue(featuredPlaylist) },
                                             onRename = { onRenamePlaylist(featuredPlaylist) },
                                             onChangeCover = { onUpdatePlaylistArtwork(featuredPlaylist) },
+                                            onRemoveCover = if (featuredPlaylist.artworkUri != null) {
+                                                { onRemovePlaylistArtwork(featuredPlaylist) }
+                                            } else null,
+                                            onExportPlaylist = { onExportPlaylist(featuredPlaylist) },
                                             onDelete = { onDeletePlaylist(featuredPlaylist) }
                                         )
                                     }
@@ -433,7 +453,7 @@ fun PlaylistsScreenMagazineHero(
                                         horizontalArrangement = Arrangement.Center,
                                         verticalAlignment = Alignment.CenterVertically
                                     ) {
-                                        Icon(Icons.Default.QueueMusic, contentDescription = null, tint = Color.White, modifier = Modifier.size(18.dp))
+                                        Icon(Icons.AutoMirrored.Filled.QueueMusic, contentDescription = null, tint = Color.White, modifier = Modifier.size(18.dp))
                                         Spacer(modifier = Modifier.width(6.dp))
                                         Text("Queue Issue", fontSize = 12.5.sp, fontWeight = FontWeight.Bold, color = Color.White)
                                     }
@@ -458,7 +478,7 @@ fun PlaylistsScreenMagazineHero(
                             horizontalAlignment = Alignment.CenterHorizontally,
                             verticalArrangement = Arrangement.spacedBy(10.dp)
                         ) {
-                            Icon(Icons.Default.QueueMusic, contentDescription = null, tint = BentoPrimary, modifier = Modifier.size(44.dp))
+                            Icon(Icons.AutoMirrored.Filled.QueueMusic, contentDescription = null, tint = BentoPrimary, modifier = Modifier.size(44.dp))
                             Text("Publish Your First Editorial Issue", fontSize = 17.sp, fontFamily = FontFamily.Serif, fontWeight = FontWeight.Bold, color = BentoTextPrimary)
                             Text("Tap + to curate a playlist or import an .M3U collection.", fontSize = 12.5.sp, color = BentoTextSecondary)
                         }
@@ -466,95 +486,156 @@ fun PlaylistsScreenMagazineHero(
                 }
             }
 
-            // 3. Editorial Smart Mixes Carousel (Floating Pill Cards)
+            // 3. Editorial Smart Playlists (Normal Editorial Playlist Cards with Cover Art & SMART badge)
             if (smartPlaylists.isNotEmpty()) {
                 item(key = "magazine_smart_header") {
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.SpaceBetween,
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                            Icon(Icons.Default.AutoAwesome, contentDescription = null, tint = BentoPrimary, modifier = Modifier.size(17.dp))
+                    Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                                Icon(Icons.Default.AutoAwesome, contentDescription = null, tint = BentoPrimary, modifier = Modifier.size(16.dp))
+                                Text(
+                                    text = "SMART EDITIONS • ${smartPlaylists.size}",
+                                    fontSize = 11.sp,
+                                    fontWeight = FontWeight.ExtraBold,
+                                    color = BentoTextPrimary,
+                                    letterSpacing = 1.2.sp
+                                )
+                            }
                             Text(
-                                text = "SYNDICATED SMART EDITIONS",
-                                fontSize = 11.sp,
-                                fontWeight = FontWeight.ExtraBold,
-                                color = BentoTextPrimary,
-                                letterSpacing = 1.2.sp
+                                text = "+ New Smart",
+                                fontSize = 12.sp,
+                                fontWeight = FontWeight.Bold,
+                                color = BentoPrimary,
+                                modifier = Modifier.clickable { onCreateSmartPlaylist() }
                             )
                         }
-                        Text(
-                            text = "+ New Rule",
-                            fontSize = 12.sp,
-                            fontWeight = FontWeight.Bold,
-                            color = BentoPrimary,
-                            modifier = Modifier.clickable { onCreateSmartPlaylist() }
-                        )
+                        HorizontalDivider(thickness = 0.5.dp, color = BentoBorder.copy(alpha = 0.45f))
                     }
                 }
-                item(key = "magazine_smart_row") {
-                    LazyRow(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-                        itemsIndexed(smartPlaylists, key = { idx, sm -> "${sm.id}_$idx" }) { idx, smart ->
-                            Surface(
-                                shape = RoundedCornerShape(26.dp),
-                                color = Color.Transparent,
-                                border = BorderStroke(1.dp, BentoPrimary.copy(alpha = 0.35f)),
+                itemsIndexed(smartPlaylists, key = { idx, sm -> "mag_smart_${sm.id}_$idx" }, contentType = { _, _ -> "magazine_smart_playlist_row" }) { idx, smart ->
+                    val matchedSongs = remember(smart, allSongs) { smart.filterSongs(allSongs) }
+                    val coverPlaylist = remember(smart, matchedSongs.size) { smart.toCoverPlaylist(matchedSongs) }
+                    var smartMenuExpanded by remember { mutableStateOf(false) }
+
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clickable { onSmartPlaylistClick(smart) }
+                    ) {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(vertical = 8.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(14.dp)
+                        ) {
+                            Text(
+                                text = String.format(Locale.US, "%02d", idx + 1),
+                                fontSize = 18.sp,
+                                fontFamily = FontFamily.Serif,
+                                fontWeight = FontWeight.Light,
+                                color = BentoPrimary.copy(alpha = 0.85f),
+                                modifier = Modifier.width(28.dp)
+                            )
+
+                            SmartPlaylistCover(
+                                smartPlaylist = smart,
+                                matchedSongs = matchedSongs,
                                 modifier = Modifier
-                                    .width(220.dp)
-                                    .clip(RoundedCornerShape(26.dp))
-                                    .background(
-                                        Brush.linearGradient(
-                                            listOf(
-                                                BentoPrimary.copy(alpha = 0.18f),
-                                                BentoCardDarkPurple.copy(alpha = 0.88f)
-                                            )
-                                        )
-                                    )
-                                    .clickable { onSmartPlaylistClick(smart) }
+                                    .size(64.dp)
+                                    .clip(RoundedCornerShape(20.dp)),
+                                cornerRadius = 20
+                            )
+
+                            Column(
+                                modifier = Modifier.weight(1f),
+                                verticalArrangement = Arrangement.spacedBy(3.dp)
                             ) {
-                                Column(
-                                    modifier = Modifier.padding(horizontal = 16.dp, vertical = 14.dp),
-                                    verticalArrangement = Arrangement.spacedBy(6.dp)
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(5.dp)
                                 ) {
-                                    Row(
-                                        modifier = Modifier.fillMaxWidth(),
-                                        horizontalArrangement = Arrangement.SpaceBetween,
-                                        verticalAlignment = Alignment.CenterVertically
-                                    ) {
-                                        Text(
-                                            text = "ISSUE 0${idx + 1}",
-                                            fontSize = 9.5.sp,
-                                            fontWeight = FontWeight.ExtraBold,
-                                            color = BentoPrimary,
-                                            letterSpacing = 1.2.sp
-                                        )
-                                        IconButton(
-                                            onClick = { onDeleteSmartPlaylist(smart) },
-                                            modifier = Modifier.size(20.dp)
-                                        ) {
-                                            Icon(Icons.Default.Close, contentDescription = "Delete", tint = BentoTextSecondary, modifier = Modifier.size(14.dp))
-                                        }
-                                    }
-                                    Text(
-                                        text = smart.name,
-                                        fontSize = 15.5.sp,
-                                        fontFamily = FontFamily.Serif,
-                                        fontWeight = FontWeight.Bold,
-                                        color = BentoTextPrimary,
-                                        maxLines = 1,
-                                        overflow = TextOverflow.Ellipsis
+                                    Icon(
+                                        imageVector = Icons.Default.AutoAwesome,
+                                        contentDescription = null,
+                                        tint = BentoPrimary,
+                                        modifier = Modifier.size(11.dp)
                                     )
                                     Text(
-                                        text = smart.getCriteriaBadges().take(2).joinToString(" • ").ifEmpty { "Auto-updating mix" },
-                                        fontSize = 11.sp,
-                                        color = BentoTextSecondary,
-                                        maxLines = 1,
-                                        overflow = TextOverflow.Ellipsis
+                                        text = "SMART EDITION",
+                                        fontSize = 9.sp,
+                                        fontWeight = FontWeight.ExtraBold,
+                                        color = BentoPrimary,
+                                        letterSpacing = 1.1.sp
+                                    )
+                                }
+                                Text(
+                                    text = smart.name,
+                                    fontSize = 16.5.sp,
+                                    fontFamily = FontFamily.Serif,
+                                    fontWeight = FontWeight.Bold,
+                                    color = BentoTextPrimary,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                                Text(
+                                    text = "${coverPlaylist.songCount} tracks  •  ${formatDuration(coverPlaylist.totalDurationMs)}",
+                                    fontSize = 12.sp,
+                                    color = BentoTextSecondary
+                                )
+                            }
+
+                            Surface(
+                                onClick = {
+                                    HapticUtils.performClickHaptic(context)
+                                    onPlaySmartPlaylist(smart)
+                                },
+                                shape = CircleShape,
+                                color = BentoPrimary.copy(alpha = 0.16f),
+                                border = BorderStroke(1.dp, BentoPrimary.copy(alpha = 0.45f)),
+                                modifier = Modifier.size(40.dp)
+                            ) {
+                                Box(contentAlignment = Alignment.Center) {
+                                    Icon(Icons.Default.PlayArrow, contentDescription = "Play", tint = BentoPrimary, modifier = Modifier.size(20.dp))
+                                }
+                            }
+
+                            Box {
+                                IconButton(onClick = { smartMenuExpanded = true }, modifier = Modifier.size(32.dp)) {
+                                    Icon(Icons.Default.MoreVert, contentDescription = "Options", tint = BentoTextSecondary, modifier = Modifier.size(18.dp))
+                                }
+                                if (smartMenuExpanded) {
+                                    com.example.ui.screens.PlaylistActionSheet(
+                                        playlist = coverPlaylist,
+                                        coverSongs = matchedSongs,
+                                        isSmartPlaylist = true,
+                                        onDismiss = { smartMenuExpanded = false },
+                                        onOpenPlaylist = { onSmartPlaylistClick(smart) },
+                                        onPlayNow = { onPlaySmartPlaylist(smart) },
+                                        onPlayNext = { onPlaySmartPlaylistNext(smart) },
+                                        onAddToQueue = { onAddSmartPlaylistToQueue(smart) },
+                                        onRename = { onRenameSmartPlaylist(smart) },
+                                        onEditRules = { onEditSmartPlaylistRules(smart) },
+                                        onChangeCover = { onUpdateSmartPlaylistArtwork(smart) },
+                                        onRemoveCover = if (smart.artworkUri != null) {
+                                            { onRemoveSmartPlaylistArtwork(smart) }
+                                        } else null,
+                                        onExportPlaylist = { onExportSmartPlaylist(smart) },
+                                        onDelete = { onDeleteSmartPlaylist(smart) }
                                     )
                                 }
                             }
                         }
+
+                        HorizontalDivider(
+                            thickness = 0.5.dp,
+                            color = BentoBorder.copy(alpha = 0.28f),
+                            modifier = Modifier.padding(start = 42.dp)
+                        )
                     }
                 }
             }
@@ -672,6 +753,10 @@ fun PlaylistsScreenMagazineHero(
                                         onAddToQueue = { onAddToQueue(playlist) },
                                         onRename = { onRenamePlaylist(playlist) },
                                         onChangeCover = { onUpdatePlaylistArtwork(playlist) },
+                                        onRemoveCover = if (playlist.artworkUri != null) {
+                                            { onRemovePlaylistArtwork(playlist) }
+                                        } else null,
+                                        onExportPlaylist = { onExportPlaylist(playlist) },
                                         onDelete = { onDeletePlaylist(playlist) }
                                     )
                                 }

@@ -2418,6 +2418,73 @@ class MusicViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
+    fun renameSmartPlaylist(
+        smartPlaylist: com.example.data.model.SmartPlaylist,
+        newName: String
+    ) {
+        viewModelScope.launch {
+            withContext(kotlinx.coroutines.NonCancellable) {
+                val saved = repository.renameSmartPlaylist(smartPlaylist, newName)
+                if (selectedSmartPlaylist.value?.id == smartPlaylist.id) {
+                    selectedSmartPlaylist.value = saved
+                }
+            }
+        }
+    }
+
+    fun updateSmartPlaylistArtwork(
+        smartPlaylist: com.example.data.model.SmartPlaylist,
+        artworkUri: String?
+    ) {
+        viewModelScope.launch {
+            withContext(kotlinx.coroutines.NonCancellable) {
+                val coverId = -(smartPlaylist.id.coerceAtLeast(1L) + 1_000_000L)
+                val persistentUri = if (!artworkUri.isNullOrBlank()) {
+                    com.example.util.ArtworkManager.persistPlaylistCover(getApplication(), coverId, artworkUri)
+                } else {
+                    null
+                }
+                com.example.ui.components.PlaylistCoverCache.invalidateAutoCollageCache()
+                val saved = repository.updateSmartPlaylistArtwork(smartPlaylist, persistentUri)
+                if (selectedSmartPlaylist.value?.id == smartPlaylist.id) {
+                    selectedSmartPlaylist.value = saved
+                }
+            }
+        }
+    }
+
+    fun playSmartPlaylist(
+        smartPlaylist: com.example.data.model.SmartPlaylist,
+        forceShuffle: Boolean = false
+    ) {
+        val songs = smartPlaylist.filterSongs(allSongs.value)
+        if (songs.isNotEmpty()) {
+            playbackManager.playQueue(songs, startIndex = 0, sourceContext = "SMART_PLAYLIST", forceShuffle = forceShuffle)
+        }
+    }
+
+    fun playSmartPlaylistNext(
+        smartPlaylist: com.example.data.model.SmartPlaylist,
+        onAdded: ((Int) -> Unit)? = null
+    ) {
+        val songs = smartPlaylist.filterSongs(allSongs.value)
+        if (songs.isNotEmpty()) {
+            playbackManager.playNext(songs)
+            onAdded?.invoke(songs.size)
+        }
+    }
+
+    fun addSmartPlaylistToQueue(
+        smartPlaylist: com.example.data.model.SmartPlaylist,
+        onAdded: ((Int) -> Unit)? = null
+    ) {
+        val songs = smartPlaylist.filterSongs(allSongs.value)
+        if (songs.isNotEmpty()) {
+            playbackManager.addToQueue(songs)
+            onAdded?.invoke(songs.size)
+        }
+    }
+
     fun reorderSmartPlaylistSongs(
         smartPlaylist: com.example.data.model.SmartPlaylist,
         orderedSongs: List<Song>
@@ -2464,16 +2531,26 @@ class MusicViewModel(application: Application) : AndroidViewModel(application) {
 
 
     fun createPlaylist(name: String) {
+        val safeName = com.example.util.InputLimits.clampSingleLine(
+            name.trim(),
+            com.example.util.InputLimits.MAX_PLAYLIST_NAME_LENGTH
+        )
+        if (safeName.isBlank()) return
         viewModelScope.launch {
-            repository.createPlaylist(name)
+            repository.createPlaylist(safeName)
         }
     }
 
     fun renamePlaylist(playlistId: Long, newName: String) {
+        val safeName = com.example.util.InputLimits.clampSingleLine(
+            newName.trim(),
+            com.example.util.InputLimits.MAX_PLAYLIST_NAME_LENGTH
+        )
+        if (safeName.isBlank()) return
         viewModelScope.launch {
-            repository.renamePlaylist(playlistId, newName)
+            repository.renamePlaylist(playlistId, safeName)
             if (selectedPlaylist.value?.id == playlistId) {
-                selectedPlaylist.value = selectedPlaylist.value?.copy(name = newName)
+                selectedPlaylist.value = selectedPlaylist.value?.copy(name = safeName)
             }
         }
     }
@@ -2584,6 +2661,10 @@ class MusicViewModel(application: Application) : AndroidViewModel(application) {
 
     fun getPlaylistSongs(playlistId: Long): Flow<List<Song>> {
         return repository.getPlaylistSongs(playlistId)
+    }
+
+    suspend fun getPlaylistSongsOnce(playlistId: Long): List<Song> = withContext(Dispatchers.IO) {
+        repository.getPlaylistSongs(playlistId).first()
     }
 
     fun reorderPlaylistSongs(playlistId: Long, newSongs: List<Song>) = viewModelScope.launch(Dispatchers.IO) {

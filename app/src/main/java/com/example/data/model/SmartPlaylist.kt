@@ -16,7 +16,8 @@ data class SmartPlaylist(
     val durationFilter: String = "ANY", // "ANY", "SHORT" (<3m), "MEDIUM" (3-5m), "LONG" (>5m)
     val unplayedOnly: Boolean = false,
     val customTrackOrder: List<String> = emptyList(), // Persisted SongIdentityHelper signatures
-    val displayOrder: Int = Int.MAX_VALUE
+    val displayOrder: Int = Int.MAX_VALUE,
+    val artworkUri: String? = null
 ) {
     val hasCustomTrackOrder: Boolean
         get() = customTrackOrder.isNotEmpty()
@@ -70,16 +71,6 @@ data class SmartPlaylist(
         if (maxTrackLimit > 0) {
             badges.add("Limit: $maxTrackLimit")
         }
-        val sortLabel = when (sortCriteria) {
-            "MOST_PLAYED" -> "Sort: Most Played"
-            "RECENTLY_PLAYED" -> "Sort: Recently Played"
-            "TITLE" -> "Sort: Title"
-            "ARTIST" -> "Sort: Artist"
-            "DURATION_ASC" -> "Sort: Shortest First"
-            "DURATION_DESC" -> "Sort: Longest First"
-            else -> "Sort: Recently Added"
-        }
-        badges.add(sortLabel)
         if (hasCustomTrackOrder) {
             badges.add("Custom Order")
         }

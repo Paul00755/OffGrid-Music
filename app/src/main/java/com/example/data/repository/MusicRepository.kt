@@ -118,24 +118,49 @@ class MusicRepository(
 
     suspend fun createSmartPlaylist(smartPlaylist: SmartPlaylist): Long {
         val currentCount = smartPlaylistDao.getSmartPlaylistCountOnce()
-        val withOrder = if (smartPlaylist.displayOrder == Int.MAX_VALUE) {
-            smartPlaylist.copy(displayOrder = currentCount)
-        } else {
-            smartPlaylist
-        }
+        val safeName = com.example.util.InputLimits.clampSingleLine(
+            smartPlaylist.name.trim(),
+            com.example.util.InputLimits.MAX_SMART_PLAYLIST_NAME_LENGTH
+        )
+        val withOrder = smartPlaylist.copy(
+            name = safeName,
+            displayOrder = if (smartPlaylist.displayOrder == Int.MAX_VALUE) currentCount else smartPlaylist.displayOrder
+        )
         smartPlaylistMetadataStore?.saveFromSmartPlaylist(withOrder)
         return smartPlaylistDao.insertSmartPlaylist(SmartPlaylistEntity.fromDomainModel(withOrder))
     }
 
     suspend fun updateSmartPlaylist(previous: SmartPlaylist, updated: SmartPlaylist): SmartPlaylist {
+        val safeName = com.example.util.InputLimits.clampSingleLine(
+            updated.name.trim(),
+            com.example.util.InputLimits.MAX_SMART_PLAYLIST_NAME_LENGTH
+        )
         val normalized = updated.copy(
             id = previous.id,
+            name = safeName,
             createdAt = previous.createdAt,
-            displayOrder = if (updated.displayOrder == Int.MAX_VALUE) previous.displayOrder else updated.displayOrder
+            displayOrder = if (updated.displayOrder == Int.MAX_VALUE) previous.displayOrder else updated.displayOrder,
+            artworkUri = updated.artworkUri ?: previous.artworkUri
         )
         smartPlaylistMetadataStore?.renameKeyIfNeeded(previous.name, previous.createdAt, normalized)
         smartPlaylistDao.insertSmartPlaylist(SmartPlaylistEntity.fromDomainModel(normalized))
         return normalized
+    }
+
+    suspend fun updateSmartPlaylistArtwork(smartPlaylist: SmartPlaylist, artworkUri: String?): SmartPlaylist {
+        val cleaned = artworkUri?.takeIf { it.isNotBlank() }
+        smartPlaylistMetadataStore?.updateArtworkUri(smartPlaylist.name, smartPlaylist.createdAt, cleaned)
+        return smartPlaylist.copy(artworkUri = cleaned)
+    }
+
+    suspend fun renameSmartPlaylist(smartPlaylist: SmartPlaylist, newName: String): SmartPlaylist {
+        val safeName = com.example.util.InputLimits.clampSingleLine(
+            newName.trim(),
+            com.example.util.InputLimits.MAX_SMART_PLAYLIST_NAME_LENGTH
+        )
+        if (safeName.isBlank()) return smartPlaylist
+        val updated = smartPlaylist.copy(name = safeName)
+        return updateSmartPlaylist(smartPlaylist, updated)
     }
 
     suspend fun saveSmartPlaylistTrackOrder(smartPlaylist: SmartPlaylist, orderedSongs: List<Song>): SmartPlaylist {
@@ -689,7 +714,11 @@ class MusicRepository(
     }
 
     suspend fun createPlaylist(name: String): Long {
-        val id = playlistDao.insertPlaylist(PlaylistEntity(name = name))
+        val safeName = com.example.util.InputLimits.clampSingleLine(
+            name.trim(),
+            com.example.util.InputLimits.MAX_PLAYLIST_NAME_LENGTH
+        )
+        val id = playlistDao.insertPlaylist(PlaylistEntity(name = safeName))
         return id
     }
 
@@ -744,7 +773,13 @@ class MusicRepository(
     }
 
     suspend fun renamePlaylist(playlistId: Long, newName: String) {
-        playlistDao.renamePlaylist(playlistId, newName)
+        val safeName = com.example.util.InputLimits.clampSingleLine(
+            newName.trim(),
+            com.example.util.InputLimits.MAX_PLAYLIST_NAME_LENGTH
+        )
+        if (safeName.isNotBlank()) {
+            playlistDao.renamePlaylist(playlistId, safeName)
+        }
     }
 
     suspend fun deletePlaylist(playlistId: Long) {

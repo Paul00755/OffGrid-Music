@@ -22,7 +22,8 @@ data class SmartPlaylistMetadata(
     val durationFilter: String = "ANY", // ANY, SHORT (<3m), MEDIUM (3-5m), LONG (>5m)
     val unplayedOnly: Boolean = false,
     val customTrackOrder: List<String> = emptyList(), // Ordered SongIdentityHelper signatures
-    val displayOrder: Int = Int.MAX_VALUE
+    val displayOrder: Int = Int.MAX_VALUE,
+    val artworkUri: String? = null
 ) {
     fun toRulesJson(): String {
         val obj = JSONObject()
@@ -35,6 +36,9 @@ data class SmartPlaylistMetadata(
         obj.put("unplayedOnly", unplayedOnly)
         if (displayOrder != Int.MAX_VALUE) {
             obj.put("displayOrder", displayOrder)
+        }
+        if (!artworkUri.isNullOrBlank()) {
+            obj.put("artworkUri", artworkUri)
         }
         val orderArr = JSONArray()
         customTrackOrder.forEach { sig ->
@@ -62,6 +66,7 @@ data class SmartPlaylistMetadata(
                 } else {
                     Int.MAX_VALUE
                 }
+                val parsedArtworkUri = obj.optString("artworkUri", "").takeIf { it.isNotBlank() }
                 SmartPlaylistMetadata(
                     minPlayCount = obj.optInt("minPlayCount", 0).coerceAtLeast(0),
                     timeframeDays = obj.optInt("timeframeDays", 0).coerceAtLeast(0),
@@ -70,7 +75,8 @@ data class SmartPlaylistMetadata(
                     durationFilter = obj.optString("durationFilter", "ANY").ifBlank { "ANY" },
                     unplayedOnly = obj.optBoolean("unplayedOnly", false),
                     customTrackOrder = orderList,
-                    displayOrder = parsedDisplayOrder
+                    displayOrder = parsedDisplayOrder,
+                    artworkUri = parsedArtworkUri
                 )
             } catch (_: Exception) {
                 SmartPlaylistMetadata()
@@ -85,7 +91,8 @@ data class SmartPlaylistMetadata(
             durationFilter = sp.durationFilter,
             unplayedOnly = sp.unplayedOnly,
             customTrackOrder = sp.customTrackOrder,
-            displayOrder = sp.displayOrder
+            displayOrder = sp.displayOrder,
+            artworkUri = sp.artworkUri
         )
     }
 }
@@ -153,6 +160,11 @@ class SmartPlaylistMetadataStore private constructor(context: Context) {
         saveMetadata(name, createdAt, existing.copy(customTrackOrder = emptyList()))
     }
 
+    fun updateArtworkUri(name: String, createdAt: Long, artworkUri: String?) {
+        val existing = getMetadata(name, createdAt)
+        saveMetadata(name, createdAt, existing.copy(artworkUri = artworkUri?.takeIf { it.isNotBlank() }))
+    }
+
     fun saveDisplayOrders(orderedPlaylists: List<SmartPlaylist>) {
         val editor = prefs.edit()
         val updatedMap = _metadataMap.value.toMutableMap()
@@ -210,7 +222,8 @@ class SmartPlaylistMetadataStore private constructor(context: Context) {
             durationFilter = meta.durationFilter,
             unplayedOnly = meta.unplayedOnly,
             customTrackOrder = meta.customTrackOrder,
-            displayOrder = meta.displayOrder
+            displayOrder = meta.displayOrder,
+            artworkUri = meta.artworkUri
         )
     }
 

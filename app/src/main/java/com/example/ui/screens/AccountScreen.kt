@@ -485,10 +485,23 @@ fun AccountScreen(
                     )
                 },
                 text = {
+                    val nameCount = com.example.util.InputLimits.codePointLength(editedName)
                     OutlinedTextField(
                         value = editedName,
-                        onValueChange = { editedName = it },
+                        onValueChange = {
+                            editedName = com.example.util.InputLimits.clampSingleLine(
+                                it,
+                                com.example.util.InputLimits.MAX_USERNAME_LENGTH
+                            )
+                        },
                         label = { Text("Display Name") },
+                        supportingText = {
+                            Text(
+                                text = "$nameCount/${com.example.util.InputLimits.MAX_USERNAME_LENGTH}",
+                                fontSize = 11.sp,
+                                color = if (nameCount >= com.example.util.InputLimits.MAX_USERNAME_LENGTH) BentoPrimary else BentoTextSecondary
+                            )
+                        },
                         singleLine = true,
                         shape = RoundedCornerShape(14.dp),
                         colors = OutlinedTextFieldDefaults.colors(
@@ -503,12 +516,17 @@ fun AccountScreen(
                 confirmButton = {
                     Button(
                         onClick = {
-                            if (editedName.isNotBlank()) {
-                                onUpdateDisplayName(editedName)
+                            val trimmed = com.example.util.InputLimits.clampSingleLine(
+                                editedName.trim(),
+                                com.example.util.InputLimits.MAX_USERNAME_LENGTH
+                            )
+                            if (trimmed.isNotBlank()) {
+                                onUpdateDisplayName(trimmed)
                                 showEditNameDialog = false
                                 Toast.makeText(context, "Name updated", Toast.LENGTH_SHORT).show()
                             }
                         },
+                        enabled = editedName.trim().isNotBlank(),
                         shape = CircleShape,
                         colors = ButtonDefaults.buttonColors(containerColor = BentoPrimary)
                     ) {

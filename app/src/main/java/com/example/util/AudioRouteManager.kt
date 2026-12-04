@@ -15,11 +15,11 @@ import android.media.AudioDeviceInfo
 import android.media.AudioManager
 import android.os.Build
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.VolumeUp
 import androidx.compose.material.icons.filled.Bluetooth
 import androidx.compose.material.icons.filled.Headphones
 import androidx.compose.material.icons.filled.SpeakerGroup
 import androidx.compose.material.icons.filled.Usb
-import androidx.compose.material.icons.filled.VolumeUp
 import androidx.compose.ui.graphics.vector.ImageVector
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -368,7 +368,7 @@ class AudioRouteManager(private val context: Context) {
         return AudioRouteInfo(
             name = "Phone speaker",
             type = AudioDeviceType.SPEAKER,
-            icon = Icons.Default.VolumeUp
+            icon = Icons.AutoMirrored.Filled.VolumeUp
         )
     }
 
@@ -515,7 +515,7 @@ class AudioRouteManager(private val context: Context) {
                     type = AudioDeviceType.SPEAKER,
                     isSelected = isSpeakerSel,
                     description = "This Device",
-                    icon = Icons.Default.VolumeUp,
+                    icon = Icons.AutoMirrored.Filled.VolumeUp,
                     rawDeviceInfo = speakerDev
                 )
             )
@@ -540,7 +540,7 @@ class AudioRouteManager(private val context: Context) {
                     type = AudioDeviceType.SPEAKER,
                     isSelected = userSelectedRoute?.type == AudioDeviceType.SPEAKER || (userSelectedRoute == null && current.type == AudioDeviceType.SPEAKER),
                     description = "This Device",
-                    icon = Icons.Default.VolumeUp
+                    icon = Icons.AutoMirrored.Filled.VolumeUp
                 )
             )
         }
@@ -649,18 +649,20 @@ class AudioRouteManager(private val context: Context) {
             }
         } catch (_: Exception) {}
 
-        // Immediately route live ExoPlayer AudioTrack to the exact selected media AudioDeviceInfo.
-        try {
-            onDeviceSelected?.invoke(freshTargetDeviceInfo)
-        } catch (_: Exception) {}
-
-        _currentRoute.value = AudioRouteInfo(
+        // Reflect the selected route immediately in UI state (0ms visual latency)
+        val newRouteInfo = AudioRouteInfo(
             name = updatedSelection.name,
             type = updatedSelection.type,
             icon = updatedSelection.icon,
             deviceId = freshTargetDeviceInfo?.id?.toString()
         )
-        _availableDevices.value = detectAvailableDevices(_currentRoute.value)
+        _currentRoute.value = newRouteInfo
+        _availableDevices.value = detectAvailableDevices(newRouteInfo)
+
+        // Immediately route live ExoPlayer AudioTrack to the exact selected media AudioDeviceInfo.
+        try {
+            onDeviceSelected?.invoke(freshTargetDeviceInfo)
+        } catch (_: Exception) {}
     }
 
     fun launchSystemOutputSwitcher(context: Context) {

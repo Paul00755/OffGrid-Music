@@ -280,7 +280,9 @@ fun TagEditorDialog(
                     // Track Name Field
                     OutlinedTextField(
                         value = title,
-                        onValueChange = { title = it },
+                        onValueChange = {
+                            title = com.example.util.InputLimits.clampSingleLine(it, com.example.util.InputLimits.MAX_TAG_FIELD_LENGTH)
+                        },
                         label = { Text("Track Name / Title", color = BentoTextSecondary) },
                         leadingIcon = { Icon(Icons.Default.Title, contentDescription = null, tint = BentoPrimary) },
                         modifier = Modifier.fillMaxWidth(),
@@ -299,7 +301,9 @@ fun TagEditorDialog(
                     // Artist Name Field
                     OutlinedTextField(
                         value = artist,
-                        onValueChange = { artist = it },
+                        onValueChange = {
+                            artist = com.example.util.InputLimits.clampSingleLine(it, com.example.util.InputLimits.MAX_TAG_FIELD_LENGTH)
+                        },
                         label = { Text("Artist Name", color = BentoTextSecondary) },
                         leadingIcon = { Icon(Icons.Default.Person, contentDescription = null, tint = BentoPrimary) },
                         modifier = Modifier.fillMaxWidth(),
@@ -318,7 +322,9 @@ fun TagEditorDialog(
                     // Album Name Field
                     OutlinedTextField(
                         value = album,
-                        onValueChange = { album = it },
+                        onValueChange = {
+                            album = com.example.util.InputLimits.clampSingleLine(it, com.example.util.InputLimits.MAX_TAG_FIELD_LENGTH)
+                        },
                         label = { Text("Album Name", color = BentoTextSecondary) },
                         leadingIcon = { Icon(Icons.Default.Album, contentDescription = null, tint = BentoPrimary) },
                         modifier = Modifier.fillMaxWidth(),
@@ -337,7 +343,9 @@ fun TagEditorDialog(
                     // Genre Field
                     OutlinedTextField(
                         value = genre,
-                        onValueChange = { genre = it },
+                        onValueChange = {
+                            genre = com.example.util.InputLimits.clampSingleLine(it, com.example.util.InputLimits.MAX_TAG_FIELD_LENGTH)
+                        },
                         label = { Text("Genre", color = BentoTextSecondary) },
                         leadingIcon = { Icon(Icons.Default.Category, contentDescription = null, tint = BentoPrimary) },
                         modifier = Modifier.fillMaxWidth(),

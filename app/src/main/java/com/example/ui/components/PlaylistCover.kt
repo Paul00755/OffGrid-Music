@@ -10,8 +10,8 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.QueueMusic
 import androidx.compose.material.icons.filled.MusicNote
-import androidx.compose.material.icons.filled.QueueMusic
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
 import androidx.compose.runtime.*
@@ -70,7 +70,7 @@ object PlaylistCoverCache {
     }
 
     fun markCollageFastKey(playlistId: Long, fastKey: String) {
-        if (playlistId > 0L) {
+        if (playlistId != 0L) {
             collageFastKeyCache[playlistId] = fastKey
         }
     }
@@ -142,7 +142,7 @@ object PlaylistCoverCache {
             }
         }
         // Fallback check on disk in filesDir/playlist_covers if artworkUri pointed to an older timestamped file
-        if (!artworkUri.isNullOrBlank() && playlistId > 0L) {
+        if (!artworkUri.isNullOrBlank() && playlistId != 0L) {
             try {
                 val coversDir = File(context.filesDir, "playlist_covers")
                 if (coversDir.exists()) {
@@ -185,7 +185,7 @@ object PlaylistCoverCache {
         }
 
     fun putCachedCollage(context: Context, playlistId: Long, signature: String, uris: List<String>) {
-        if (playlistId <= 0L || signature.isBlank()) return
+        if (playlistId == 0L || signature.isBlank()) return
         collageSignatureCache[playlistId] = signature
         collageMemoryCache[playlistId] = uris
         try {
@@ -524,7 +524,7 @@ fun PlaylistCover(
                         }
                     } else {
                         Icon(
-                            imageVector = Icons.Default.QueueMusic,
+                            imageVector = Icons.AutoMirrored.Filled.QueueMusic,
                             contentDescription = null,
                             tint = Color.White,
                             modifier = Modifier.fillMaxSize(0.45f)
@@ -535,3 +535,36 @@ fun PlaylistCover(
         }
     }
 }
+
+fun com.example.data.model.SmartPlaylist.syntheticCoverPlaylistId(): Long =
+    -(this.id.coerceAtLeast(1L) + 1_000_000L)
+
+fun com.example.data.model.SmartPlaylist.toCoverPlaylist(matchedSongs: List<Song>): Playlist =
+    Playlist(
+        id = syntheticCoverPlaylistId(),
+        name = name,
+        songCount = matchedSongs.size,
+        totalDurationMs = matchedSongs.sumOf { it.durationMs.coerceAtLeast(0L) },
+        createdAt = createdAt,
+        isPinned = false,
+        artworkUri = artworkUri
+    )
+
+@Composable
+fun SmartPlaylistCover(
+    smartPlaylist: com.example.data.model.SmartPlaylist,
+    matchedSongs: List<Song>,
+    modifier: Modifier = Modifier,
+    cornerRadius: Int = 12
+) {
+    val coverPlaylist = remember(smartPlaylist.id, smartPlaylist.name, smartPlaylist.artworkUri, matchedSongs.size) {
+        smartPlaylist.toCoverPlaylist(matchedSongs)
+    }
+    PlaylistCover(
+        playlist = coverPlaylist,
+        playlistSongs = matchedSongs,
+        modifier = modifier,
+        cornerRadius = cornerRadius
+    )
+}
+

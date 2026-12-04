@@ -365,10 +365,23 @@ fun AuthScreen(
 
             // Form Fields
             if (selectedTab == AuthTab.CREATE_ACCOUNT) {
+                val displayNameCount = com.example.util.InputLimits.codePointLength(displayName)
                 OutlinedTextField(
                     value = displayName,
-                    onValueChange = { displayName = it },
+                    onValueChange = {
+                        displayName = com.example.util.InputLimits.clampSingleLine(
+                            it,
+                            com.example.util.InputLimits.MAX_USERNAME_LENGTH
+                        )
+                    },
                     label = { Text("Display Name (optional)") },
+                    supportingText = {
+                        Text(
+                            text = "$displayNameCount/${com.example.util.InputLimits.MAX_USERNAME_LENGTH}",
+                            fontSize = 11.sp,
+                            color = BentoTextSecondary
+                        )
+                    },
                     leadingIcon = {
                         Icon(Icons.Default.Person, contentDescription = null, tint = BentoTextSecondary)
                     },

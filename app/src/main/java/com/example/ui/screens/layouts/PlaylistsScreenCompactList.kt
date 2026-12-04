@@ -29,17 +29,22 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.example.data.model.Playlist
 import com.example.data.model.SmartPlaylist
+import com.example.data.model.Song
 import com.example.ui.components.FastScrollbar
 import com.example.ui.components.PlaylistCover
+import com.example.ui.components.SmartPlaylistCover
 import com.example.ui.components.playlistListReorderItem
 import com.example.ui.components.rememberLazyListPlaylistReorderState
+import com.example.ui.components.toCoverPlaylist
 import com.example.ui.theme.*
 import com.example.util.HapticUtils
+import java.util.Locale
 
 @Composable
 fun PlaylistsScreenCompactList(
     playlists: List<Playlist>,
     smartPlaylists: List<SmartPlaylist>,
+    allSongs: List<Song> = emptyList(),
     onCreatePlaylist: () -> Unit,
     onCreateSmartPlaylist: () -> Unit,
     onPlaylistClick: (Playlist) -> Unit,
@@ -47,10 +52,20 @@ fun PlaylistsScreenCompactList(
     onPlayNow: (Playlist) -> Unit,
     onPlayNext: (Playlist) -> Unit,
     onAddToQueue: (Playlist) -> Unit,
+    onPlaySmartPlaylist: (SmartPlaylist) -> Unit = {},
+    onPlaySmartPlaylistNext: (SmartPlaylist) -> Unit = {},
+    onAddSmartPlaylistToQueue: (SmartPlaylist) -> Unit = {},
     onRenamePlaylist: (Playlist) -> Unit,
+    onRenameSmartPlaylist: (SmartPlaylist) -> Unit = {},
+    onEditSmartPlaylistRules: (SmartPlaylist) -> Unit = {},
     onDeletePlaylist: (Playlist) -> Unit,
     onDeleteSmartPlaylist: (SmartPlaylist) -> Unit,
     onUpdatePlaylistArtwork: (Playlist) -> Unit,
+    onRemovePlaylistArtwork: (Playlist) -> Unit = {},
+    onUpdateSmartPlaylistArtwork: (SmartPlaylist) -> Unit = {},
+    onRemoveSmartPlaylistArtwork: (SmartPlaylist) -> Unit = {},
+    onExportPlaylist: (Playlist) -> Unit = {},
+    onExportSmartPlaylist: (SmartPlaylist) -> Unit = {},
     onImportM3u: (() -> Unit)? = null,
     onBackClick: (() -> Unit)? = null,
     onReorderPlaylists: (List<Playlist>) -> Unit = {},
@@ -79,7 +94,7 @@ fun PlaylistsScreenCompactList(
 
     fun formatDuration(ms: Long): String {
         val mins = (ms / (1000 * 60)).coerceAtLeast(0L)
-        return if (mins >= 60) "${String.format("%.1f", mins / 60.0)}h" else "${mins}m"
+        return if (mins >= 60) "${String.format(Locale.US, "%.1f", mins / 60.0)}h" else "${mins}m"
     }
 
     Box(modifier = modifier.fillMaxSize()) {
@@ -239,7 +254,7 @@ fun PlaylistsScreenCompactList(
                 }
             }
 
-            // 2. Smart Playlists Frameless Capsule Strip
+            // 2. Smart Playlists (Normal Compact Index Rows with Cover Art, SMART badge & full action sheet)
             if (filteredSmartPlaylists.isNotEmpty()) {
                 item(key = "compact_smart_section_label") {
                     Row(
@@ -249,18 +264,38 @@ fun PlaylistsScreenCompactList(
                         horizontalArrangement = Arrangement.SpaceBetween,
                         verticalAlignment = Alignment.CenterVertically
                     ) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(5.dp)
+                        ) {
+                            Icon(
+                                imageVector = Icons.Default.AutoAwesome,
+                                contentDescription = null,
+                                tint = BentoPrimary,
+                                modifier = Modifier.size(13.dp)
+                            )
+                            Text(
+                                text = "SMART PLAYLISTS // ${filteredSmartPlaylists.size}",
+                                fontSize = 10.sp,
+                                fontFamily = FontFamily.Monospace,
+                                fontWeight = FontWeight.Bold,
+                                color = BentoPrimary,
+                                letterSpacing = 1.1.sp
+                            )
+                        }
                         Text(
-                            text = "DYNAMIC RULES // ${filteredSmartPlaylists.size}",
-                            fontSize = 10.sp,
+                            text = "TRK / DUR",
+                            fontSize = 9.5.sp,
                             fontFamily = FontFamily.Monospace,
-                            fontWeight = FontWeight.Bold,
-                            color = BentoPrimary,
-                            letterSpacing = 1.1.sp
+                            color = BentoTextSecondary.copy(alpha = 0.7f)
                         )
                     }
                 }
-                itemsIndexed(filteredSmartPlaylists, key = { idx, sm -> "smart_${sm.id}_$idx" }, contentType = { _, _ -> "smart_compact_row" }) { _, smart ->
+                itemsIndexed(filteredSmartPlaylists, key = { idx, sm -> "smart_${sm.id}_$idx" }, contentType = { _, _ -> "smart_compact_row" }) { index, smart ->
+                    val matchedSongs = remember(smart, allSongs) { smart.filterSongs(allSongs) }
+                    val coverPlaylist = remember(smart, matchedSongs.size) { smart.toCoverPlaylist(matchedSongs) }
                     var smartMenuExpanded by remember { mutableStateOf(false) }
+
                     Column(
                         modifier = Modifier
                             .fillMaxWidth()
@@ -269,63 +304,123 @@ fun PlaylistsScreenCompactList(
                         Row(
                             modifier = Modifier
                                 .fillMaxWidth()
-                                .padding(vertical = 8.dp),
+                                .padding(vertical = 7.dp),
                             verticalAlignment = Alignment.CenterVertically,
                             horizontalArrangement = Arrangement.spacedBy(12.dp)
                         ) {
-                            Surface(
-                                shape = CircleShape,
-                                color = BentoPrimary.copy(alpha = 0.16f),
-                                border = BorderStroke(1.dp, BentoPrimary.copy(alpha = 0.35f)),
-                                modifier = Modifier.size(38.dp)
-                            ) {
-                                Box(contentAlignment = Alignment.Center) {
-                                    Icon(Icons.Default.AutoAwesome, contentDescription = null, tint = BentoPrimary, modifier = Modifier.size(16.dp))
-                                }
-                            }
+                            Text(
+                                text = String.format(Locale.US, "%02d", index + 1),
+                                fontSize = 11.5.sp,
+                                fontFamily = FontFamily.Monospace,
+                                fontWeight = FontWeight.Bold,
+                                color = BentoPrimary.copy(alpha = 0.85f),
+                                modifier = Modifier.width(22.dp)
+                            )
+                            SmartPlaylistCover(
+                                smartPlaylist = smart,
+                                matchedSongs = matchedSongs,
+                                modifier = Modifier
+                                    .size(44.dp)
+                                    .clip(CircleShape),
+                                cornerRadius = 50
+                            )
                             Column(modifier = Modifier.weight(1f)) {
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(5.dp)
+                                ) {
+                                    Text(
+                                        text = smart.name,
+                                        fontSize = 14.5.sp,
+                                        fontWeight = FontWeight.SemiBold,
+                                        color = BentoTextPrimary,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
+                                        modifier = Modifier.weight(1f, fill = false)
+                                    )
+                                    Surface(
+                                        shape = RoundedCornerShape(50),
+                                        color = BentoPrimary.copy(alpha = 0.16f)
+                                    ) {
+                                        Row(
+                                            modifier = Modifier.padding(horizontal = 5.dp, vertical = 1.5.dp),
+                                            verticalAlignment = Alignment.CenterVertically,
+                                            horizontalArrangement = Arrangement.spacedBy(2.dp)
+                                        ) {
+                                            Icon(
+                                                imageVector = Icons.Default.AutoAwesome,
+                                                contentDescription = null,
+                                                tint = BentoPrimary,
+                                                modifier = Modifier.size(9.dp)
+                                            )
+                                            Text(
+                                                text = "SMART",
+                                                fontSize = 8.sp,
+                                                fontFamily = FontFamily.Monospace,
+                                                fontWeight = FontWeight.ExtraBold,
+                                                color = BentoPrimary
+                                            )
+                                        }
+                                    }
+                                }
                                 Text(
-                                    text = smart.name,
-                                    fontSize = 14.5.sp,
-                                    fontWeight = FontWeight.Bold,
-                                    color = BentoTextPrimary,
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis
-                                )
-                                Text(
-                                    text = smart.getCriteriaBadges().take(3).joinToString(" • ").ifEmpty { "Smart Playlist • Auto Rules" },
+                                    text = "Smart Mix",
                                     fontSize = 11.sp,
                                     color = BentoTextSecondary,
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis
+                                    maxLines = 1
                                 )
                             }
+
                             Surface(
                                 shape = RoundedCornerShape(50),
-                                color = BentoPrimary.copy(alpha = 0.14f)
+                                color = BentoCardSurface.copy(alpha = 0.65f),
+                                border = BorderStroke(0.5.dp, BentoBorder.copy(alpha = 0.4f))
                             ) {
                                 Text(
-                                    text = "AUTO",
-                                    fontSize = 9.sp,
+                                    text = "${coverPlaylist.songCount} • ${formatDuration(coverPlaylist.totalDurationMs)}",
+                                    fontSize = 10.sp,
                                     fontFamily = FontFamily.Monospace,
-                                    fontWeight = FontWeight.ExtraBold,
-                                    color = BentoPrimary,
+                                    fontWeight = FontWeight.SemiBold,
+                                    color = BentoTextSecondary,
                                     modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp)
                                 )
                             }
+
+                            IconButton(
+                                onClick = {
+                                    HapticUtils.performClickHaptic(context)
+                                    onPlaySmartPlaylist(smart)
+                                },
+                                modifier = Modifier
+                                    .size(32.dp)
+                                    .clip(CircleShape)
+                                    .background(BentoPrimary.copy(alpha = 0.16f))
+                            ) {
+                                Icon(Icons.Default.PlayArrow, contentDescription = "Play", tint = BentoPrimary, modifier = Modifier.size(17.dp))
+                            }
+
                             Box {
-                                IconButton(onClick = { smartMenuExpanded = true }, modifier = Modifier.size(30.dp)) {
-                                    Icon(Icons.Default.MoreVert, contentDescription = "Options", tint = BentoTextSecondary, modifier = Modifier.size(17.dp))
+                                IconButton(onClick = { smartMenuExpanded = true }, modifier = Modifier.size(28.dp)) {
+                                    Icon(Icons.Default.MoreVert, contentDescription = "Options", tint = BentoTextSecondary, modifier = Modifier.size(16.dp))
                                 }
-                                DropdownMenu(
-                                    expanded = smartMenuExpanded,
-                                    onDismissRequest = { smartMenuExpanded = false },
-                                    modifier = Modifier.background(BentoCardSurface)
-                                ) {
-                                    DropdownMenuItem(
-                                        text = { Text("Delete Smart Playlist", color = BentoError) },
-                                        leadingIcon = { Icon(Icons.Default.Delete, null, tint = BentoError) },
-                                        onClick = { smartMenuExpanded = false; onDeleteSmartPlaylist(smart) }
+                                if (smartMenuExpanded) {
+                                    com.example.ui.screens.PlaylistActionSheet(
+                                        playlist = coverPlaylist,
+                                        coverSongs = matchedSongs,
+                                        isSmartPlaylist = true,
+                                        onDismiss = { smartMenuExpanded = false },
+                                        onOpenPlaylist = { onSmartPlaylistClick(smart) },
+                                        onPlayNow = { onPlaySmartPlaylist(smart) },
+                                        onPlayNext = { onPlaySmartPlaylistNext(smart) },
+                                        onAddToQueue = { onAddSmartPlaylistToQueue(smart) },
+                                        onRename = { onRenameSmartPlaylist(smart) },
+                                        onEditRules = { onEditSmartPlaylistRules(smart) },
+                                        onChangeCover = { onUpdateSmartPlaylistArtwork(smart) },
+                                        onRemoveCover = if (smart.artworkUri != null) {
+                                            { onRemoveSmartPlaylistArtwork(smart) }
+                                        } else null,
+                                        onExportPlaylist = { onExportSmartPlaylist(smart) },
+                                        onDelete = { onDeleteSmartPlaylist(smart) }
                                     )
                                 }
                             }
@@ -333,7 +428,7 @@ fun PlaylistsScreenCompactList(
                         HorizontalDivider(
                             thickness = 0.5.dp,
                             color = BentoBorder.copy(alpha = 0.25f),
-                            modifier = Modifier.padding(start = 50.dp)
+                            modifier = Modifier.padding(start = 78.dp)
                         )
                     }
                 }
@@ -460,6 +555,10 @@ fun PlaylistsScreenCompactList(
                                     onAddToQueue = { onAddToQueue(playlist) },
                                     onRename = { onRenamePlaylist(playlist) },
                                     onChangeCover = { onUpdatePlaylistArtwork(playlist) },
+                                    onRemoveCover = if (playlist.artworkUri != null) {
+                                        { onRemovePlaylistArtwork(playlist) }
+                                    } else null,
+                                    onExportPlaylist = { onExportPlaylist(playlist) },
                                     onDelete = { onDeletePlaylist(playlist) }
                                 )
                             }

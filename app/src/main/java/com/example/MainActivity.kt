@@ -745,10 +745,14 @@ class MainActivity : ComponentActivity() {
                                             }
                                         )
                                     } else if (currentSmartPlaylist != null) {
+                                        val allExistingPlaylistNames = remember(allPlaylists, smartPlaylists) {
+                                            (allPlaylists.map { it.name.trim() } + smartPlaylists.map { it.name.trim() }).toSet()
+                                        }
                                         com.example.ui.screens.SmartPlaylistDetailScreen(
                                             smartPlaylist = currentSmartPlaylist,
                                             allSongs = allSongs,
                                             playbackState = playbackState,
+                                            existingNames = allExistingPlaylistNames,
                                             onBackClick = { viewModel.selectSmartPlaylist(null) },
                                             onSongClick = { song, queue -> viewModel.playSong(song, queue) },
                                             onShufflePlay = { queue ->
@@ -760,6 +764,12 @@ class MainActivity : ComponentActivity() {
                                             onDeleteSmartPlaylist = { id -> viewModel.deleteSmartPlaylist(id) },
                                             onUpdateSmartPlaylist = { prev, updated ->
                                                 viewModel.updateSmartPlaylist(prev, updated)
+                                            },
+                                            onRenameSmartPlaylist = { sp, newName ->
+                                                viewModel.renameSmartPlaylist(sp, newName)
+                                            },
+                                            onUpdateSmartPlaylistArtwork = { sp, uri ->
+                                                viewModel.updateSmartPlaylistArtwork(sp, uri)
                                             },
                                             onReorderSongs = { sp, orderedSongs ->
                                                 viewModel.reorderSmartPlaylistSongs(sp, orderedSongs)
@@ -899,10 +909,29 @@ class MainActivity : ComponentActivity() {
                                                             android.widget.Toast.makeText(this@MainActivity, "Added $count songs to queue", android.widget.Toast.LENGTH_SHORT).show()
                                                         }
                                                     },
+                                                    onPlaySmartPlaylist = { smart ->
+                                                        viewModel.playSmartPlaylist(smart)
+                                                    },
+                                                    onPlaySmartPlaylistNext = { smart ->
+                                                        com.example.util.HapticUtils.performClickHaptic(this@MainActivity)
+                                                        viewModel.playSmartPlaylistNext(smart) { count ->
+                                                            android.widget.Toast.makeText(this@MainActivity, "Playing $count songs next", android.widget.Toast.LENGTH_SHORT).show()
+                                                        }
+                                                    },
+                                                    onAddSmartPlaylistToQueue = { smart ->
+                                                        com.example.util.HapticUtils.performClickHaptic(this@MainActivity)
+                                                        viewModel.addSmartPlaylistToQueue(smart) { count ->
+                                                            android.widget.Toast.makeText(this@MainActivity, "Added $count songs to queue", android.widget.Toast.LENGTH_SHORT).show()
+                                                        }
+                                                    },
                                                     onRenamePlaylist = { pId, newName -> viewModel.renamePlaylist(pId, newName) },
+                                                    onUpdateSmartPlaylist = { prev, updated -> viewModel.updateSmartPlaylist(prev, updated) },
+                                                    onRenameSmartPlaylist = { smart, newName -> viewModel.renameSmartPlaylist(smart, newName) },
                                                     onDeletePlaylist = { viewModel.deletePlaylist(it) },
                                                     onDeleteSmartPlaylist = { viewModel.deleteSmartPlaylist(it) },
                                                     onUpdatePlaylistArtwork = { id, uri -> viewModel.updatePlaylistArtwork(id, uri) },
+                                                    onUpdateSmartPlaylistArtwork = { smart, uri -> viewModel.updateSmartPlaylistArtwork(smart, uri) },
+                                                    onLoadPlaylistSongsForExport = { playlistId -> viewModel.getPlaylistSongsOnce(playlistId) },
                                                     onImportM3uPlaylist = { name, songs ->
                                                         viewModel.createPlaylistWithSongs(name, songs) { playlistId ->
                                                             val importedPlaylist = allPlaylists.find { it.id == playlistId }

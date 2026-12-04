@@ -49,6 +49,13 @@ class CastHlsStreamer(private val context: Context) {
     @Volatile
     private var cachedHardwareSupport: Boolean? = null
 
+    @Volatile
+    private var protectedSongId: Long? = null
+
+    fun setProtectedSongId(songId: Long?) {
+        protectedSongId = songId
+    }
+
     fun isVideoHlsSupportedOnDevice(): Boolean {
         cachedHardwareSupport?.let { return it }
         val supported = try {
@@ -98,7 +105,11 @@ class CastHlsStreamer(private val context: Context) {
         sessionOrder.remove(song.id)
         sessionOrder.addLast(song.id)
         while (sessionOrder.size > MAX_ACTIVE_SESSIONS) {
-            val evictId = sessionOrder.removeFirstOrNull() ?: break
+            val pinnedId = protectedSongId
+            val evictId = sessionOrder.firstOrNull { it != pinnedId && it != song.id }
+                ?: sessionOrder.firstOrNull { it != song.id }
+                ?: break
+            sessionOrder.remove(evictId)
             sessions.remove(evictId)?.close()
         }
         return true

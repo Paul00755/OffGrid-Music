@@ -6066,14 +6066,23 @@ class PlaybackManager(
             val handler = android.os.Handler(looper)
             val applyRoute = {
                 try {
+                    val previousDevice = currentPreferredDevice
                     currentPreferredDevice = deviceInfo
-                    val shouldRebindActiveAudioTrack = !isCastPlaybackActive &&
+                    val needsNullReset = deviceInfo != null && previousDevice?.id == deviceInfo.id
+                    val shouldFlushActiveAudioTrack = !isCastPlaybackActive &&
                         player.playbackState != Player.STATE_IDLE &&
                         (player.isPlaying || player.playWhenReady)
 
-                    if (shouldRebindActiveAudioTrack) {
-                        // Force AudioFlinger / OEM HAL to flush buffered AudioTrack frames and bind
-                        // immediately to the newly selected output on the very first tap.
+                    if (needsNullReset) {
+                        player.setPreferredAudioDevice(null)
+                        _crossfadePlayer?.setPreferredAudioDevice(null)
+                    }
+                    player.setPreferredAudioDevice(deviceInfo)
+                    _crossfadePlayer?.setPreferredAudioDevice(deviceInfo)
+
+                    if (shouldFlushActiveAudioTrack) {
+                        // Flush buffered AudioSink frames directly in-place (without pause/play audio-focus
+                        // churn or play-state flicker) so hardware output switches instantaneously!
                         isRebindingAudioRoute = true
                         audioRouteRebindResetRunnable?.let { handler.removeCallbacks(it) }
                         val resumePos = if (player.currentPosition >= 0L && player.currentPosition != C.TIME_UNSET) {
@@ -6081,21 +6090,10 @@ class PlaybackManager(
                         } else {
                             currentPositionMs.coerceAtLeast(0L)
                         }
-                        player.pause()
-                        player.setPreferredAudioDevice(null)
-                        player.setPreferredAudioDevice(deviceInfo)
-                        _crossfadePlayer?.setPreferredAudioDevice(null)
-                        _crossfadePlayer?.setPreferredAudioDevice(deviceInfo)
                         player.seekTo(resumePos)
-                        player.play()
                         val resetTask = Runnable { isRebindingAudioRoute = false }
                         audioRouteRebindResetRunnable = resetTask
-                        handler.postDelayed(resetTask, 180L)
-                    } else {
-                        player.setPreferredAudioDevice(null)
-                        player.setPreferredAudioDevice(deviceInfo)
-                        _crossfadePlayer?.setPreferredAudioDevice(null)
-                        _crossfadePlayer?.setPreferredAudioDevice(deviceInfo)
+                        handler.postDelayed(resetTask, 120L)
                     }
                 } catch (e: Exception) {
                     isRebindingAudioRoute = false
@@ -6270,7 +6268,8 @@ class PlaybackManager(
                     castManager.onSyncedAutoAdvance(activeSong, peekUpcomingSongForCast())
                 }
             } else {
-                // Remote receiver moved to a stale pre-queued item; immediately enforce the user's queue!
+                // Remote receiver moved to a stale pre-queued item; silence it immediately and enforce the user's queue!
+                castManager.pauseStaleRemoteItemImmediately()
                 val activeSong = consumeCastRepeatAndAdvance(expected)
                 if (activeSong != null) {
                     castManager.castSong(activeSong, 0L, queueIndex = expected.queueIndex)
