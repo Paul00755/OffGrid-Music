@@ -314,8 +314,8 @@ class CastManager(context: Context) {
                 (remoteLoadGen != currentCastLoadGeneration || remoteLoadGen == lastFinishedLoadGeneration)
 
             // Strictly ignore leftover MEDIA_STATUS frames belonging to a previous/finished load
-            // while we are loading the next song — prevents stale IDLE_REASON_FINISHED from skipping it!
-            if (expectedLoadSongId != null && isStaleLoadGen) {
+            // unconditionally — prevents stale status or IDLE_REASON_FINISHED from ever skipping the active song!
+            if (isStaleLoadGen) {
                 return
             }
 
@@ -378,14 +378,18 @@ class CastManager(context: Context) {
                 playerState == MediaStatus.PLAYER_STATE_IDLE -> stateBefore.remotePositionMs
                 else -> rawPos
             }
-            val dur = client.streamDuration.takeIf { it > 0L }
-                ?: stateBefore.castingSong?.durationMs
-                ?: stateBefore.remoteDurationMs
+            val dur = resolveAuthoritativeDurationMs(
+                songDurationMs = stateBefore.castingSong?.durationMs ?: 0L,
+                clientDurationMs = client.streamDuration,
+                fallbackDurationMs = stateBefore.remoteDurationMs
+            )
 
-            // Record confirmed playback progress ONLY for the active track while actively playing/paused/buffering
+            // Record confirmed playback progress ONLY for the active track while actively playing/paused
             if (!inLoadGraceWindow &&
                 !activeSeekGrace &&
+                !isBufferingOrLoading &&
                 playerState != MediaStatus.PLAYER_STATE_IDLE &&
+                matchesCurrentLoadGen &&
                 (remoteSongId == null || remoteSongId == currentCastingId)
             ) {
                 if (pos > maxConfirmedPosForCurrentLoadMs) {
@@ -404,9 +408,15 @@ class CastManager(context: Context) {
                 }
             } catch (_: Throwable) {}
 
-            // Detect seamless TV-side queue auto-advance to pre-queued next song (only outside load grace window)
+            // Detect seamless TV-side queue auto-advance ONLY when we actually pre-queued a next item
+            // (audio-only speakers). Single-item TV HLS loads never pre-queue on the receiver, so a
+            // mismatched remoteSongId there is ALWAYS stale receiver state and must NEVER skip the track!
             val isNewRemoteItem = remoteItemId == MediaQueueItem.INVALID_ITEM_ID || remoteItemId != lastAutoAdvancedItemId
+            val isExpectedPreQueuedAdvance = !currentSongUsingHlsVideo &&
+                lastPreQueuedNextSongId != null &&
+                remoteSongId == lastPreQueuedNextSongId
             if (!inLoadGraceWindow &&
+                isExpectedPreQueuedAdvance &&
                 remoteSongId != null &&
                 currentCastingId != null &&
                 remoteSongId != currentCastingId &&
@@ -455,6 +465,11 @@ class CastManager(context: Context) {
             if (status != null && playerState == MediaStatus.PLAYER_STATE_IDLE && songId != null) {
                 val idleReason = status.idleReason
                 val confirmedPosMs = maxOf(maxConfirmedPosForCurrentLoadMs, pos, stateBefore.remotePositionMs)
+                val authoritativeDur = resolveAuthoritativeDurationMs(
+                    songDurationMs = activeSong.durationMs,
+                    clientDurationMs = dur,
+                    fallbackDurationMs = stateBefore.remoteDurationMs
+                )
                 val decision = evaluateTrackFinishDecision(
                     activeSongId = songId,
                     remoteSongId = remoteSongId,
@@ -463,7 +478,7 @@ class CastManager(context: Context) {
                     isStaleMediaSession = isStaleLoadGen,
                     wasPlayingSinceLoad = googleCastWasPlayingSinceLoad,
                     confirmedPosMs = confirmedPosMs,
-                    durationMs = dur,
+                    durationMs = authoritativeDur,
                     usingHlsVideo = currentSongUsingHlsVideo,
                     alreadyFellBackFromHls = songId in hlsFallbackSongIds
                 )
@@ -873,7 +888,8 @@ class CastManager(context: Context) {
                             syncedLyricsLines = resolvedLyrics.lines,
                             syncOffsetMs = resolvedLyrics.offsetMs,
                             tvLyricsEnabled = lyricsEnabled,
-                            enableTvVideoHls = useTvVideoHls
+                            enableTvVideoHls = useTvVideoHls,
+                            resetHlsSession = true
                         )
                         if (preparedUrls != null) {
                             prewarmedMediaCache = PrewarmedMediaEntry(
@@ -1200,6 +1216,14 @@ class CastManager(context: Context) {
                     val lyricsEnabled = _sessionState.value.tvLyricsEnabled
                     val useTvVideoHls = device.kind != CastDeviceKind.SPEAKER && song.id !in hlsFallbackSongIds
 
+                    // If connectAndCast prewarm is still finishing, wait briefly so we reuse it cleanly
+                    // instead of double-preparing and preempting segment 0 mid-encode!
+                    val activePrewarmJob = prewarmConnectJob
+                    if (activePrewarmJob != null && activePrewarmJob.isActive) {
+                        withTimeoutOrNull(1_200L) { activePrewarmJob.join() }
+                    }
+                    if (activeLoadGen != currentCastLoadGeneration) return@launch
+
                     // Reuse pre-warmed media prepared during the Cast handshake if fresh (<15s) for 0ms startup!
                     val cachedPrewarm = prewarmedMediaCache?.takeIf {
                         it.songId == song.id &&
@@ -1222,7 +1246,8 @@ class CastManager(context: Context) {
                                 syncedLyricsLines = resolvedLyrics.lines,
                                 syncOffsetMs = resolvedLyrics.offsetMs,
                                 tvLyricsEnabled = lyricsEnabled,
-                                enableTvVideoHls = useTvVideoHls
+                                enableTvVideoHls = useTvVideoHls,
+                                resetHlsSession = true
                             )
                             preparedUrls to resolvedLyrics.lines.isNotEmpty()
                         }
@@ -2643,12 +2668,32 @@ class CastManager(context: Context) {
         const val LYRICS_TRACK_ID = 1L
 
         /**
+         * Resolves authoritative track duration so a short/partial HLS `client.streamDuration`
+         * reported by Chromecast Shaka Player during initial buffering can NEVER shrink a full
+         * track into the short-track finish window and skip it after 5-12 seconds.
+         */
+        internal fun resolveAuthoritativeDurationMs(
+            songDurationMs: Long,
+            clientDurationMs: Long,
+            fallbackDurationMs: Long
+        ): Long {
+            val safeSong = songDurationMs.takeIf { it > 0L } ?: 0L
+            val safeClient = clientDurationMs.takeIf { it > 0L } ?: 0L
+            return when {
+                safeSong > 0L && safeClient > 0L -> maxOf(safeSong, safeClient)
+                safeSong > 0L -> safeSong
+                safeClient > 0L -> safeClient
+                else -> fallbackDurationMs.coerceAtLeast(0L)
+            }
+        }
+
+        /**
          * Pure decision logic for Chromecast `PLAYER_STATE_IDLE` transitions.
          * Guarantees:
-         * 1. Stale outgoing track statuses (mismatched songId, stale mediaSessionId, or inside load grace window)
+         * 1. Stale outgoing track statuses (mismatched songId, stale loadGen, or inside load grace window)
          *    NEVER skip the newly queued track.
-         * 2. Premature `IDLE_REASON_FINISHED` (e.g. right after rendering frame 0 at 0:00 of a full song)
-         *    triggers in-place recovery/retry instead of skipping the user's queued song!
+         * 2. Premature `IDLE_REASON_FINISHED` (e.g. at 0:00 or 5-12s into a full song, or before
+         *    actual playback was confirmed) triggers in-place recovery/retry instead of skipping!
          * 3. Genuine natural track endings near EOF deterministically advance to the latest queue next track.
          */
         internal fun evaluateTrackFinishDecision(
@@ -2674,7 +2719,8 @@ class CastManager(context: Context) {
             }
             val reachedNearEnd = when {
                 durationMs <= 0L -> false
-                isShortTrack -> wasPlayingSinceLoad || confirmedPosMs >= nearEndThresholdMs
+                !wasPlayingSinceLoad -> false
+                isShortTrack -> confirmedPosMs >= nearEndThresholdMs || durationMs <= 8_000L
                 else -> confirmedPosMs >= nearEndThresholdMs
             }
 

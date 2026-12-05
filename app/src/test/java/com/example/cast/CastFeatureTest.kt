@@ -134,8 +134,20 @@ class CastFeatureTest {
             client.newCall(Request.Builder().url(badTokenUrl).get().build()).execute().use { resp ->
                 assertEquals(403, resp.code)
             }
+            // 6. Re-preparing an already-played song generates a brand-new cache-busting URL nonce
+            val urls1Replay = server.prepareMediaForSong(song1, "127.0.0.1", vtt, resetHlsSession = true)
+            assertNotNull(urls1Replay)
+            assertTrue(
+                "Replaying an already-played song must emit a fresh unique stream URL",
+                urls1.streamUrl != urls1Replay!!.streamUrl
+            )
+            client.newCall(Request.Builder().url(urls1Replay.streamUrl).get().build()).execute().use { resp ->
+                assertEquals(200, resp.code)
+                assertArrayEquals(payload1, resp.body?.bytes())
+            }
+
             // Valid TV requests must fire HTTP activity callback for fast TV liveness tracking
-            assertTrue("Expected onClientHttpActivity callbacks on valid requests", httpActivityCount.get() >= 4)
+            assertTrue("Expected onClientHttpActivity callbacks on valid requests", httpActivityCount.get() >= 5)
         } finally {
             server.stop()
             tempAudio1.delete()
@@ -505,6 +517,46 @@ class CastFeatureTest {
                 wasPlayingSinceLoad = true,
                 confirmedPosMs = 8_000L,
                 durationMs = 10_000L,
+                usingHlsVideo = true,
+                alreadyFellBackFromHls = false
+            )
+        )
+
+        // 8. Partial/buffered HLS streamDuration (e.g. 8s reported by TV) must NEVER shrink a 4-min song
+        val authoritativeDur = CastManager.resolveAuthoritativeDurationMs(
+            songDurationMs = 240_000L,
+            clientDurationMs = 8_000L,
+            fallbackDurationMs = 240_000L
+        )
+        assertEquals(240_000L, authoritativeDur)
+        assertEquals(
+            CastManager.TrackFinishDecision.RECOVER_PREMATURE_FINISH,
+            CastManager.evaluateTrackFinishDecision(
+                activeSongId = 101L,
+                remoteSongId = 101L,
+                idleReason = MediaStatus.IDLE_REASON_FINISHED,
+                inLoadGraceWindow = false,
+                isStaleMediaSession = false,
+                wasPlayingSinceLoad = true,
+                confirmedPosMs = 8_000L,
+                durationMs = authoritativeDur,
+                usingHlsVideo = true,
+                alreadyFellBackFromHls = false
+            )
+        )
+
+        // 9. Track that never actually entered PLAYING state must NEVER auto-advance even if pos was high
+        assertEquals(
+            CastManager.TrackFinishDecision.RECOVER_PREMATURE_FINISH,
+            CastManager.evaluateTrackFinishDecision(
+                activeSongId = 102L,
+                remoteSongId = 102L,
+                idleReason = MediaStatus.IDLE_REASON_FINISHED,
+                inLoadGraceWindow = false,
+                isStaleMediaSession = false,
+                wasPlayingSinceLoad = false,
+                confirmedPosMs = 235_000L,
+                durationMs = 240_000L,
                 usingHlsVideo = true,
                 alreadyFellBackFromHls = false
             )

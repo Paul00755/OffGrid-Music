@@ -66,6 +66,7 @@ class LocalCastMediaServer(private val context: Context) {
     private val artworkCache = ConcurrentHashMap<Long, ByteArray>()
     private val lyricsVttCache = ConcurrentHashMap<Long, ByteArray>()
     private val hlsStreamer = CastHlsStreamer(context.applicationContext)
+    private val mediaLoadNonce = java.util.concurrent.atomic.AtomicLong(0L)
 
     @Volatile
     var onClientHttpActivity: (() -> Unit)? = null
@@ -138,7 +139,8 @@ class LocalCastMediaServer(private val context: Context) {
         syncedLyricsLines: List<Pair<Long, String>> = emptyList(),
         syncOffsetMs: Long = 0L,
         tvLyricsEnabled: Boolean = true,
-        enableTvVideoHls: Boolean = false
+        enableTvVideoHls: Boolean = false,
+        resetHlsSession: Boolean = false
     ): CastMediaUrls? {
         val boundPort = try {
             ensureStarted()
@@ -171,17 +173,19 @@ class LocalCastMediaServer(private val context: Context) {
                 artworkBytes = artworkBytes,
                 syncedLines = syncedLyricsLines,
                 syncOffsetMs = syncOffsetMs,
-                tvLyricsEnabled = tvLyricsEnabled
+                tvLyricsEnabled = tvLyricsEnabled,
+                resetSession = resetHlsSession
             )
         } else {
             false
         }
 
+        val nonce = mediaLoadNonce.incrementAndGet()
         val ext = guessFileExtension(song)
         val mime = guessMimeType(ext)
         val size = resolveAudioSize(song)
         val baseUrl = "http://$localIp:$boundPort"
-        val streamUrl = "$baseUrl/stream/$sessionToken/${song.id}.$ext"
+        val streamUrl = "$baseUrl/stream/$sessionToken/${song.id}.$ext?g=$nonce"
         val artUrl = if (artworkBytes != null && artworkBytes.isNotEmpty()) {
             "$baseUrl/art/$sessionToken/${song.id}.jpg"
         } else {
@@ -193,7 +197,9 @@ class LocalCastMediaServer(private val context: Context) {
             null
         }
         val hlsUrl = if (hlsReady) {
-            "$baseUrl/hls/$sessionToken/${song.id}/playlist.m3u8"
+            // Unique per-load path segment guarantees Chromecast/Shaka/Chromium NEVER reuses
+            // cached EOF state when an already-played song is dragged back into Up Next!
+            "$baseUrl/hls/$sessionToken/${song.id}/g$nonce/playlist.m3u8"
         } else {
             null
         }
@@ -304,10 +310,10 @@ class LocalCastMediaServer(private val context: Context) {
                 }
 
                 val segments = rawPath.trimStart('/').split('/')
-                if (segments.size == 4 && segments[0] == "hls") {
+                if ((segments.size == 4 || segments.size == 5) && segments[0] == "hls") {
                     val reqToken = segments[1]
                     val reqSongId = segments[2].toLongOrNull()
-                    val fileName = segments[3]
+                    val fileName = segments.last()
                     if (reqToken != sessionToken || reqSongId == null) {
                         writeSimpleResponse(out, 403, "Forbidden")
                         return
@@ -380,7 +386,7 @@ class LocalCastMediaServer(private val context: Context) {
             append("Access-Control-Allow-Origin: *\r\n")
             append("Access-Control-Allow-Methods: GET, HEAD, OPTIONS\r\n")
             append("Access-Control-Allow-Headers: Range, Content-Type, Accept, Origin\r\n")
-            append("Cache-Control: no-cache\r\n")
+            append("Cache-Control: no-store, no-cache, must-revalidate\r\n")
             append("Connection: close\r\n\r\n")
         }
         out.write(header.toByteArray(Charsets.UTF_8))
@@ -430,7 +436,7 @@ class LocalCastMediaServer(private val context: Context) {
                         append("Access-Control-Allow-Origin: *\r\n")
                         append("Access-Control-Allow-Methods: GET, HEAD, OPTIONS\r\n")
                         append("Access-Control-Allow-Headers: Range, Content-Type, Accept, Origin\r\n")
-                        append("Cache-Control: no-cache\r\n")
+                        append("Cache-Control: no-store, no-cache, must-revalidate\r\n")
                         append("Connection: close\r\n\r\n")
                     }
                     out.write(header.toByteArray(Charsets.UTF_8))
@@ -450,7 +456,7 @@ class LocalCastMediaServer(private val context: Context) {
             append("Access-Control-Allow-Origin: *\r\n")
             append("Access-Control-Allow-Methods: GET, HEAD, OPTIONS\r\n")
             append("Access-Control-Allow-Headers: Range, Content-Type, Accept, Origin\r\n")
-            append("Cache-Control: no-cache\r\n")
+            append("Cache-Control: no-store, no-cache, must-revalidate\r\n")
             append("Connection: close\r\n\r\n")
         }
         out.write(header.toByteArray(Charsets.UTF_8))

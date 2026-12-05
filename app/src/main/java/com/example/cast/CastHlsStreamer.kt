@@ -72,6 +72,9 @@ class CastHlsStreamer(private val context: Context) {
     @Volatile
     private var activeDemandSegment: Int = -1
 
+    @Volatile
+    private var isDemandInFlight: Boolean = false
+
     private fun resolveAppLogoBitmap(): Bitmap? {
         cachedAppLogoBitmap?.takeIf { !it.isRecycled }?.let { return it }
         return synchronized(this) {
@@ -143,14 +146,24 @@ class CastHlsStreamer(private val context: Context) {
         artworkBytes: ByteArray?,
         syncedLines: List<Pair<Long, String>>,
         syncOffsetMs: Long,
-        tvLyricsEnabled: Boolean
+        tvLyricsEnabled: Boolean,
+        resetSession: Boolean = false
     ): Boolean {
         if (!isVideoHlsSupportedOnDevice()) return false
 
         val existing = sessions[song.id]
         if (existing != null && !existing.isClosed) {
-            existing.updateLyrics(syncedLines, syncOffsetMs, tvLyricsEnabled)
-            return true
+            if (resetSession && (existing.hasReachedEos || existing.hasEncodedAnySegments)) {
+                // Re-casting an already-played song (e.g. dragged from history to Up Next):
+                // close the exhausted/EOF session so codecs & caches start 100% fresh!
+                demandSequence.incrementAndGet()
+                sessions.remove(song.id)
+                sessionOrder.remove(song.id)
+                existing.close()
+            } else {
+                existing.updateLyrics(syncedLines, syncOffsetMs, tvLyricsEnabled)
+                return true
+            }
         }
 
         val session = try {
@@ -204,9 +217,18 @@ class CastHlsStreamer(private val context: Context) {
         val session = sessions[songId] ?: return
         if (session.isClosed) return
         val targetSeg = segmentIndexForPositionMs(positionMs, session.segmentCount)
+        // If this exact segment is already cached or already being generated, do NOT preempt it!
+        if (session.hasCachedSegment(targetSeg)) {
+            enqueueNextPrefetchIfNeeded(session, songId, targetSeg + 1, demandSequence.get())
+            return
+        }
+        if (isDemandInFlight && activeDemandSongId == songId && activeDemandSegment == targetSeg) {
+            return
+        }
         val gen = demandSequence.incrementAndGet()
         activeDemandSongId = songId
         activeDemandSegment = targetSeg
+        isDemandInFlight = true
         try {
             prefetchExecutor.execute {
                 try {
@@ -216,9 +238,18 @@ class CastHlsStreamer(private val context: Context) {
                     if (!session.isClosed && nextSeg < session.segmentCount && demandSequence.get() == gen) {
                         session.prefetchSegment(nextSeg, expectedDemandGen = gen, allowSeek = false)
                     }
-                } catch (_: Throwable) {}
+                } catch (_: Throwable) {
+                } finally {
+                    if (demandSequence.get() == gen) {
+                        isDemandInFlight = false
+                    }
+                }
             }
-        } catch (_: Throwable) {}
+        } catch (_: Throwable) {
+            if (demandSequence.get() == gen) {
+                isDemandInFlight = false
+            }
+        }
     }
 
     /**
@@ -283,6 +314,7 @@ class CastHlsStreamer(private val context: Context) {
         demandSequence.incrementAndGet()
         activeDemandSongId = null
         activeDemandSegment = -1
+        isDemandInFlight = false
         sessions.values.forEach { it.close() }
         sessions.clear()
         sessionOrder.clear()
@@ -373,6 +405,14 @@ class CastHlsStreamer(private val context: Context) {
             private set
 
         @Volatile
+        var hasReachedEos: Boolean = false
+            private set
+
+        @Volatile
+        var hasEncodedAnySegments: Boolean = false
+            private set
+
+        @Volatile
         private var lyricsSnapshot: LyricsSnapshot = initialLyrics
 
         val durationMs: Long = resolveDurationMs()
@@ -399,6 +439,10 @@ class CastHlsStreamer(private val context: Context) {
         private var encodedAudioSamplesTotal: Long = 0L
         private var audioPtsBaseUs: Long = 0L
         private var spsPpsAnnexB: ByteArray? = null
+        // Strictly monotonic PTS fed into hardware H.264 MediaCodec across seeks, paired with
+        // real segment PTS queue so hardware encoders never reject backward-seeking timestamps.
+        private var encoderMonotonicPtsUs: Long = 0L
+        private val queuedFrameRealPtsUs = ArrayDeque<Long>()
 
         private var patCc: Int = 0
         private var pmtCc: Int = 0
@@ -474,8 +518,11 @@ class CastHlsStreamer(private val context: Context) {
         ): ByteArray? {
             try {
                 if (abortCheck?.invoke() == true) return null
+                var usedInPlaceSeek = false
                 if (nextSequentialSegIndex != segmentIndex || extractor == null || videoEncoder == null) {
-                    if (!seekPipelinesInPlaceLocked(segmentIndex)) {
+                    if (seekPipelinesInPlaceLocked(segmentIndex)) {
+                        usedInPlaceSeek = true
+                    } else {
                         resetPipelinesForSegmentLocked(segmentIndex)
                     }
                 }
@@ -487,15 +534,36 @@ class CastHlsStreamer(private val context: Context) {
                 val segStartUs = segmentIndex * SEGMENT_DURATION_US
                 val segEndUs = min((segmentIndex + 1) * SEGMENT_DURATION_US, durationMs * 1000L).coerceAtLeast(segStartUs + VIDEO_FRAME_DURATION_US)
 
-                val videoUnits = encodeVideoSegmentLocked(segStartUs, segEndUs, abortCheck)
+                var videoUnits = encodeVideoSegmentLocked(segStartUs, segEndUs, abortCheck)
                 if (abortCheck?.invoke() == true) {
                     nextSequentialSegIndex = -1
                     return null
                 }
-                val audioChunks = encodeAudioSegmentLocked(segStartUs, segEndUs, abortCheck)
+                var audioChunks = encodeAudioSegmentLocked(segStartUs, segEndUs, abortCheck)
                 if (abortCheck?.invoke() == true) {
                     nextSequentialSegIndex = -1
                     return null
+                }
+
+                // If an OEM codec quirk after flush() produced empty/missing video or audio,
+                // transparently rebuild the pipeline cleanly once so TV never gets a broken segment!
+                val missingKeyContent = videoUnits.isEmpty() || (audioChunks.isEmpty() && !extractorEos)
+                if (missingKeyContent && usedInPlaceSeek) {
+                    resetPipelinesForSegmentLocked(segmentIndex)
+                    if (abortCheck?.invoke() == true) {
+                        nextSequentialSegIndex = -1
+                        return null
+                    }
+                    videoUnits = encodeVideoSegmentLocked(segStartUs, segEndUs, abortCheck)
+                    if (abortCheck?.invoke() == true) {
+                        nextSequentialSegIndex = -1
+                        return null
+                    }
+                    audioChunks = encodeAudioSegmentLocked(segStartUs, segEndUs, abortCheck)
+                    if (abortCheck?.invoke() == true) {
+                        nextSequentialSegIndex = -1
+                        return null
+                    }
                 }
 
                 if (videoUnits.isEmpty() && audioChunks.isEmpty()) return null
@@ -528,6 +596,10 @@ class CastHlsStreamer(private val context: Context) {
                 videoCc = muxer.videoCc
                 audioCc = muxer.audioCc
                 nextSequentialSegIndex = segmentIndex + 1
+                hasEncodedAnySegments = true
+                if (extractorEos || decoderEos || segmentIndex >= segmentCount - 1) {
+                    hasReachedEos = true
+                }
 
                 val tsBytes = muxer.toByteArray()
                 segmentCache[segmentIndex] = tsBytes
@@ -545,13 +617,14 @@ class CastHlsStreamer(private val context: Context) {
 
         /**
          * Fast in-place seek (~3-8ms) using MediaExtractor.seekTo + MediaCodec.flush() instead of
-         * tearing down and recreating hardware codecs (~350-650ms). Falls back cleanly to full
-         * pipeline reset on any OEM codec quirk.
+         * tearing down and recreating hardware codecs (~350-650ms). Never used after EOS so post-EOF
+         * re-plays always rebuild codecs cleanly; falls back to full pipeline reset on any quirk.
          */
         private fun seekPipelinesInPlaceLocked(segmentIndex: Int): Boolean {
             val ext = extractor ?: return false
             val vEnc = videoEncoder ?: return false
-            if (!isSourceDirectAac && audioDecoder == null) return false
+            if (extractorEos || decoderEos || hasReachedEos) return false
+            if (!isSourceDirectAac && (audioDecoder == null || !audioEncoderStarted)) return false
             if (renderer == null || spsPpsAnnexB == null) return false
 
             val startUs = segmentIndex * SEGMENT_DURATION_US
@@ -560,6 +633,7 @@ class CastHlsStreamer(private val context: Context) {
                 audioDecoder?.flush()
                 audioEncoder?.flush()
                 vEnc.flush()
+                queuedFrameRealPtsUs.clear()
 
                 audioPtsBaseUs = startUs
                 encodedAudioSamplesTotal = 0L
@@ -586,6 +660,8 @@ class CastHlsStreamer(private val context: Context) {
             pcmLeftover = ByteArray(0)
             pcmLeftoverOffset = 0
             spsPpsAnnexB = null
+            encoderMonotonicPtsUs = 0L
+            queuedFrameRealPtsUs.clear()
 
             if (renderer == null) {
                 renderer = CastTvFrameRenderer(song, artworkBytes, appLogoBitmap)
@@ -712,6 +788,10 @@ class CastHlsStreamer(private val context: Context) {
 
                 val inIdx = enc.dequeueInputBuffer(20_000L)
                 if (inIdx >= 0) {
+                    val codecPtsUs = encoderMonotonicPtsUs
+                    encoderMonotonicPtsUs += VIDEO_FRAME_DURATION_US
+                    queuedFrameRealPtsUs.addLast(ptsUs)
+
                     val inputImage = try {
                         enc.getInputImage(inIdx)
                     } catch (_: Throwable) {
@@ -726,30 +806,28 @@ class CastHlsStreamer(private val context: Context) {
                             width = frameRenderer.width,
                             height = frameRenderer.height
                         )
-                        enc.queueInputBuffer(inIdx, 0, frameByteSize, ptsUs, 0)
+                        enc.queueInputBuffer(inIdx, 0, frameByteSize, codecPtsUs, 0)
                     } else {
                         val buf = enc.getInputBuffer(inIdx)
                         if (buf != null) {
                             buf.clear()
                             val written = writeI420ToBuffer(buf, frameRenderer)
-                            enc.queueInputBuffer(inIdx, 0, written, ptsUs, 0)
+                            enc.queueInputBuffer(inIdx, 0, written, codecPtsUs, 0)
                         } else {
-                            enc.queueInputBuffer(inIdx, 0, 0, ptsUs, 0)
+                            enc.queueInputBuffer(inIdx, 0, 0, codecPtsUs, 0)
                         }
                     }
                 }
-                // Non-blocking drain during submission avoids 6ms sleep per frame (~120-240ms saved per segment!)
-                drainVideoEncoder(enc, info, results, timeoutUs = 0L)
+                // Non-blocking drain during submission avoids unnecessary per-frame wait
+                drainVideoEncoder(enc, info, results, segStartUs, timeoutUs = 0L)
             }
 
-            // Fast tail drain: stop promptly once hardware pipeline output is collected (saves ~220ms/segment!)
-            val minSatisfiedFrames = (frameCount - 3).coerceAtLeast(1)
+            // Drain ALL frames belonging to this segment so ZERO non-keyframe P-frames ever leak
+            // into the beginning of the next HLS segment (which would break Shaka MSE after ~5-12s!).
             var emptyPolls = 0
-            while (results.size < frameCount) {
+            while (results.size < frameCount && emptyPolls < 25) {
                 if (abortCheck?.invoke() == true) return emptyList()
-                val maxEmpty = if (results.size >= minSatisfiedFrames) 3 else 12
-                if (emptyPolls >= maxEmpty) break
-                val got = drainVideoEncoder(enc, info, results, timeoutUs = 4_000L)
+                val got = drainVideoEncoder(enc, info, results, segStartUs, timeoutUs = 3_000L)
                 if (!got) emptyPolls++ else emptyPolls = 0
             }
 
@@ -760,6 +838,7 @@ class CastHlsStreamer(private val context: Context) {
             enc: MediaCodec,
             info: MediaCodec.BufferInfo,
             outList: MutableList<EncodedUnit>,
+            segStartUs: Long,
             timeoutUs: Long
         ): Boolean {
             var produced = false
@@ -785,10 +864,15 @@ class CastHlsStreamer(private val context: Context) {
                     if ((info.flags and MediaCodec.BUFFER_FLAG_CODEC_CONFIG) != 0) {
                         spsPpsAnnexB = annexB
                     } else {
-                        val pts90k = PTS_OFFSET_90K + (info.presentationTimeUs * 90L / 1000L)
+                        val realPtsUs = queuedFrameRealPtsUs.removeFirstOrNull()
+                            ?: (segStartUs + outList.size * VIDEO_FRAME_DURATION_US)
                         val isKey = (info.flags and MediaCodec.BUFFER_FLAG_KEY_FRAME) != 0
-                        outList.add(EncodedUnit(annexB, pts90k, isKey))
-                        produced = true
+                        // Guard: ignore any stray pre-segment frame so every segment starts cleanly at segStartUs
+                        if (realPtsUs >= segStartUs - 50_000L) {
+                            val pts90k = PTS_OFFSET_90K + (realPtsUs * 90L / 1000L)
+                            outList.add(EncodedUnit(annexB, pts90k, isKey))
+                            produced = true
+                        }
                     }
                 }
                 enc.releaseOutputBuffer(outIdx, false)
