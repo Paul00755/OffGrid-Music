@@ -67,6 +67,9 @@ class LocalCastMediaServer(private val context: Context) {
     private val lyricsVttCache = ConcurrentHashMap<Long, ByteArray>()
     private val hlsStreamer = CastHlsStreamer(context.applicationContext)
 
+    @Volatile
+    var onClientHttpActivity: (() -> Unit)? = null
+
     val port: Int
         get() = serverSocket?.localPort ?: -1
 
@@ -236,6 +239,21 @@ class LocalCastMediaServer(private val context: Context) {
         hlsStreamer.setProtectedSongId(songId)
     }
 
+    /**
+     * Hints the local HLS encoder to preempt stale prefetch and immediately encode the seek target
+     * segment (and its successor) into RAM in parallel with Chromecast's seek IPC.
+     */
+    fun onSeekHint(songId: Long, positionMs: Long) {
+        hlsStreamer.prepareSeekTarget(songId, positionMs)
+    }
+
+    /**
+     * Pre-warms the starting HLS segment into RAM while Chromecast is finishing connect/LOAD.
+     */
+    fun prewarmHlsSegment(songId: Long, startPositionMs: Long = 0L) {
+        hlsStreamer.prewarmSegmentAsync(songId, startPositionMs)
+    }
+
     @Synchronized
     private fun registerAuthorizedSong(song: Song) {
         authorizedSongs[song.id] = song
@@ -298,6 +316,7 @@ class LocalCastMediaServer(private val context: Context) {
                         writeSimpleResponse(out, 404, "Not Found")
                         return
                     }
+                    onClientHttpActivity?.invoke()
                     when {
                         fileName == "playlist.m3u8" -> serveHlsPlaylist(reqSongId, method == "HEAD", out)
                         fileName.startsWith("seg_") && fileName.endsWith(".ts") -> {
@@ -334,6 +353,7 @@ class LocalCastMediaServer(private val context: Context) {
                     return
                 }
 
+                onClientHttpActivity?.invoke()
                 when (kind) {
                     "stream" -> serveAudioStream(song, method == "HEAD", headers["range"], out)
                     "art" -> serveArtwork(song, method == "HEAD", out)

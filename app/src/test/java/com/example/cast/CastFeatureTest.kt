@@ -23,7 +23,9 @@ import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.annotation.Config
+import com.google.android.gms.cast.MediaStatus
 import java.io.File
+import java.util.concurrent.atomic.AtomicInteger
 
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [36])
@@ -43,6 +45,8 @@ class CastFeatureTest {
         tempAudio2.writeBytes(payload2)
 
         val server = LocalCastMediaServer(context)
+        val httpActivityCount = AtomicInteger(0)
+        server.onClientHttpActivity = { httpActivityCount.incrementAndGet() }
         try {
             val song1 = Song(
                 id = 42L,
@@ -130,6 +134,8 @@ class CastFeatureTest {
             client.newCall(Request.Builder().url(badTokenUrl).get().build()).execute().use { resp ->
                 assertEquals(403, resp.code)
             }
+            // Valid TV requests must fire HTTP activity callback for fast TV liveness tracking
+            assertTrue("Expected onClientHttpActivity callbacks on valid requests", httpActivityCount.get() >= 4)
         } finally {
             server.stop()
             tempAudio1.delete()
@@ -305,10 +311,17 @@ class CastFeatureTest {
         val m3u8 = CastHlsStreamer.buildVodPlaylistM3u8(durationMs = 10_500L)
         assertTrue(m3u8.startsWith("#EXTM3U"))
         assertTrue(m3u8.contains("#EXT-X-PLAYLIST-TYPE:VOD"))
-        assertTrue(m3u8.contains("#EXTINF:4.000,\nseg_0.ts"))
-        assertTrue(m3u8.contains("#EXTINF:4.000,\nseg_1.ts"))
-        assertTrue(m3u8.contains("#EXTINF:2.500,\nseg_2.ts"))
+        assertTrue(m3u8.contains("#EXTINF:2.000,\nseg_0.ts"))
+        assertTrue(m3u8.contains("#EXTINF:2.000,\nseg_4.ts"))
+        assertTrue(m3u8.contains("#EXTINF:0.500,\nseg_5.ts"))
         assertTrue(m3u8.trimEnd().endsWith("#EXT-X-ENDLIST"))
+
+        // Verify seek target segment indexing with 2-second HLS segments
+        assertEquals(0, CastHlsStreamer.segmentIndexForPositionMs(0L, segmentCount = 60))
+        assertEquals(0, CastHlsStreamer.segmentIndexForPositionMs(1_999L, segmentCount = 60))
+        assertEquals(1, CastHlsStreamer.segmentIndexForPositionMs(2_000L, segmentCount = 60))
+        assertEquals(30, CastHlsStreamer.segmentIndexForPositionMs(60_500L, segmentCount = 60))
+        assertEquals(59, CastHlsStreamer.segmentIndexForPositionMs(999_000L, segmentCount = 60))
 
         val tamilLyrics = listOf(
             10_000L to "சிறுக்கி சீனிகட்டி சிணுங்கி சிங்காரி",
@@ -374,5 +387,127 @@ class CastFeatureTest {
         } finally {
             renderer.close()
         }
+    }
+
+    @Test
+    fun castManagerTrackFinishDecisionNeverSkipsNewlyQueuedSong() {
+        // 1. Stale outgoing track mediaSessionId must be ignored so newly queued track is never skipped
+        assertEquals(
+            CastManager.TrackFinishDecision.IGNORE,
+            CastManager.evaluateTrackFinishDecision(
+                activeSongId = 200L,
+                remoteSongId = 200L,
+                idleReason = MediaStatus.IDLE_REASON_FINISHED,
+                inLoadGraceWindow = false,
+                isStaleMediaSession = true,
+                wasPlayingSinceLoad = true,
+                confirmedPosMs = 239_000L,
+                durationMs = 240_000L,
+                usingHlsVideo = true,
+                alreadyFellBackFromHls = false
+            )
+        )
+
+        // 2. Outgoing track songId mismatch must be ignored
+        assertEquals(
+            CastManager.TrackFinishDecision.IGNORE,
+            CastManager.evaluateTrackFinishDecision(
+                activeSongId = 200L,
+                remoteSongId = 100L,
+                idleReason = MediaStatus.IDLE_REASON_FINISHED,
+                inLoadGraceWindow = false,
+                isStaleMediaSession = false,
+                wasPlayingSinceLoad = true,
+                confirmedPosMs = 239_000L,
+                durationMs = 240_000L,
+                usingHlsVideo = true,
+                alreadyFellBackFromHls = false
+            )
+        )
+
+        // 3. Premature IDLE_REASON_FINISHED at 0:00 (e.g. TV renders frame 0 then drops HLS) must recover, NEVER skip
+        assertEquals(
+            CastManager.TrackFinishDecision.RECOVER_PREMATURE_FINISH,
+            CastManager.evaluateTrackFinishDecision(
+                activeSongId = 200L,
+                remoteSongId = 200L,
+                idleReason = MediaStatus.IDLE_REASON_FINISHED,
+                inLoadGraceWindow = false,
+                isStaleMediaSession = false,
+                wasPlayingSinceLoad = true,
+                confirmedPosMs = 0L,
+                durationMs = 240_000L,
+                usingHlsVideo = true,
+                alreadyFellBackFromHls = false
+            )
+        )
+
+        // 4. Premature IDLE_REASON_FINISHED early in track (4s of 240s) must recover, NEVER skip
+        assertEquals(
+            CastManager.TrackFinishDecision.RECOVER_PREMATURE_FINISH,
+            CastManager.evaluateTrackFinishDecision(
+                activeSongId = 200L,
+                remoteSongId = 200L,
+                idleReason = MediaStatus.IDLE_REASON_FINISHED,
+                inLoadGraceWindow = false,
+                isStaleMediaSession = false,
+                wasPlayingSinceLoad = true,
+                confirmedPosMs = 4_000L,
+                durationMs = 240_000L,
+                usingHlsVideo = true,
+                alreadyFellBackFromHls = false
+            )
+        )
+
+        // 5. Genuine natural finish near end (235s of 240s) advances to the latest queue next track
+        assertEquals(
+            CastManager.TrackFinishDecision.ADVANCE_TO_NEXT,
+            CastManager.evaluateTrackFinishDecision(
+                activeSongId = 200L,
+                remoteSongId = 200L,
+                idleReason = MediaStatus.IDLE_REASON_FINISHED,
+                inLoadGraceWindow = false,
+                isStaleMediaSession = false,
+                wasPlayingSinceLoad = true,
+                confirmedPosMs = 235_000L,
+                durationMs = 240_000L,
+                usingHlsVideo = true,
+                alreadyFellBackFromHls = false
+            )
+        )
+
+        // 6. Mid-song HLS error recovers by falling back to direct audio instead of skipping
+        assertEquals(
+            CastManager.TrackFinishDecision.RECOVER_ERROR_FALLBACK,
+            CastManager.evaluateTrackFinishDecision(
+                activeSongId = 200L,
+                remoteSongId = 200L,
+                idleReason = MediaStatus.IDLE_REASON_ERROR,
+                inLoadGraceWindow = true,
+                isStaleMediaSession = false,
+                wasPlayingSinceLoad = false,
+                confirmedPosMs = 2_000L,
+                durationMs = 240_000L,
+                usingHlsVideo = true,
+                alreadyFellBackFromHls = false
+            )
+        )
+
+        // 7. Short track (<= 15s) that played naturally still advances cleanly
+        assertEquals(
+            CastManager.TrackFinishDecision.ADVANCE_TO_NEXT,
+            CastManager.evaluateTrackFinishDecision(
+                activeSongId = 300L,
+                remoteSongId = 300L,
+                idleReason = MediaStatus.IDLE_REASON_FINISHED,
+                inLoadGraceWindow = false,
+                isStaleMediaSession = false,
+                wasPlayingSinceLoad = true,
+                confirmedPosMs = 8_000L,
+                durationMs = 10_000L,
+                usingHlsVideo = true,
+                alreadyFellBackFromHls = false
+            )
+        )
     }
 }

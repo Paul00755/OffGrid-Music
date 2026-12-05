@@ -6319,6 +6319,7 @@ class PlaybackManager(
             }
         }
         castManager.onCastDisconnected = { lastPosMs ->
+            pauseLocalSilentlyForCast()
             val safePos = lastPosMs.coerceAtLeast(0L)
             currentPositionMs = safePos
             _playbackPositionMs.value = safePos

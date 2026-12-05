@@ -131,8 +131,11 @@ class CastManager(context: Context) {
     private var castLoadJob: Job? = null
     private var preQueueJob: Job? = null
     private var loadStallWatchdogJob: Job? = null
+    private var suspendTimeoutJob: Job? = null
+    private var prewarmConnectJob: Job? = null
     private var currentCastLoadGeneration: Long = 0L
     private var lastFinishedLoadGeneration: Long = -1L
+    private var maxConfirmedPosForCurrentLoadMs: Long = 0L
     private var queueSyncGeneration: Long = 0L
     private var lastAutoAdvancedItemId: Int? = null
     private var dlnaWasPlayingSinceLoad: Boolean = false
@@ -142,21 +145,46 @@ class CastManager(context: Context) {
     private val trackedTrailingRemoteItemIds: MutableSet<Int> =
         Collections.synchronizedSet(LinkedHashSet())
     private var lastKeepAliveAtMs: Long = 0L
+    @Volatile
+    private var lastTvActivityAtMs: Long = 0L
+    private var consecutiveUnreachableChecks: Int = 0
     private var registeredCallbackClient: RemoteMediaClient? = null
     private var currentSongUsingHlsVideo: Boolean = false
     private val hlsFallbackSongIds = HashSet<Long>()
     private var currentTrackStallRetrySongId: Long? = null
     private var currentTrackStallRetryCount: Int = 0
+    private var prematureFinishRetrySongId: Long? = null
+    private var prematureFinishRetryCount: Int = 0
+
+    private data class PrewarmedMediaEntry(
+        val songId: Long,
+        val localIp: String,
+        val lyricsEnabled: Boolean,
+        val useTvVideoHls: Boolean,
+        val urls: CastMediaUrls,
+        val hasLyrics: Boolean,
+        val createdAtMs: Long
+    )
+
+    @Volatile
+    private var prewarmedMediaCache: PrewarmedMediaEntry? = null
 
     // Sync-guard state: prevents stale Cast status callbacks during a track switch or seek from reverting the app
     private var expectedLoadSongId: Long? = null
     private var lastLoadDispatchedAtMs: Long = 0L
     private var lastSeekDispatchedAtMs: Long = 0L
+    private var lastSeekTargetPosMs: Long = -1L
     private var lastPlayPauseDispatchedAtMs: Long = 0L
     private var lastDispatchedPlayState: Boolean? = null
 
     private var castWakeLock: PowerManager.WakeLock? = null
     private var castWifiLock: WifiManager.WifiLock? = null
+
+    init {
+        mediaServer.onClientHttpActivity = {
+            lastTvActivityAtMs = SystemClock.elapsedRealtime()
+        }
+    }
 
     // Captures notification Media Player slider drags on OEM ROMs (ColorOS/OxygenOS/MIUI/OneUI) that route to STREAM_MUSIC
     private var isSystemVolumeReceiverRegistered = false
@@ -250,6 +278,17 @@ class CastManager(context: Context) {
         return fromMedia.takeIf { it >= 0 }
     }
 
+    private fun extractRemoteLoadGen(status: MediaStatus?): Long? {
+        if (status == null) return null
+        status.mediaInfo?.customData?.optLong("loadGen", -1L)?.takeIf { it > 0L }?.let { return it }
+        try {
+            val curItem = status.getQueueItemById(status.currentItemId)
+            curItem?.customData?.optLong("loadGen", -1L)?.takeIf { it > 0L }?.let { return it }
+            curItem?.media?.customData?.optLong("loadGen", -1L)?.takeIf { it > 0L }?.let { return it }
+        } catch (_: Throwable) {}
+        return null
+    }
+
     private fun resolveUpcomingTrack(): CastUpcomingTrack? {
         val provided = try { upcomingTrackProvider?.invoke() } catch (_: Throwable) { null }
         if (provided != null) return provided
@@ -266,8 +305,22 @@ class CastManager(context: Context) {
         try {
             val status = client.mediaStatus
             val nowElapsed = SystemClock.elapsedRealtime()
-            val inLoadGraceWindow = expectedLoadSongId != null && (nowElapsed - lastLoadDispatchedAtMs) < 4_000L
-            val inSeekGraceWindow = (nowElapsed - lastSeekDispatchedAtMs) < 1_800L
+            if (status != null) {
+                lastTvActivityAtMs = nowElapsed
+                consecutiveUnreachableChecks = 0
+            }
+            val remoteLoadGen = extractRemoteLoadGen(status)
+            val isStaleLoadGen = remoteLoadGen != null &&
+                (remoteLoadGen != currentCastLoadGeneration || remoteLoadGen == lastFinishedLoadGeneration)
+
+            // Strictly ignore leftover MEDIA_STATUS frames belonging to a previous/finished load
+            // while we are loading the next song — prevents stale IDLE_REASON_FINISHED from skipping it!
+            if (expectedLoadSongId != null && isStaleLoadGen) {
+                return
+            }
+
+            val inLoadGraceWindow = expectedLoadSongId != null && (nowElapsed - lastLoadDispatchedAtMs) < 10_000L
+            val inSeekGraceWindow = (nowElapsed - lastSeekDispatchedAtMs) < 2_500L
             val inPlayPauseGraceWindow = (nowElapsed - lastPlayPauseDispatchedAtMs) < 1_500L
 
             val playerState = status?.playerState ?: MediaStatus.PLAYER_STATE_UNKNOWN
@@ -277,13 +330,20 @@ class CastManager(context: Context) {
             val stateBefore = _sessionState.value
             val currentCastingId = stateBefore.castingSong?.id
 
-            // If we just requested a new song load and TV is still emitting status for the PREVIOUS song, ignore stale status!
-            if (inLoadGraceWindow && remoteSongId != null && remoteSongId != expectedLoadSongId) {
-                return
+            // While loading a newly dispatched song, ignore stale status from the previous song OR
+            // transient IDLE status (where mediaInfo is null) so remotePositionMs is never polluted.
+            if (inLoadGraceWindow) {
+                if (remoteSongId != null && remoteSongId != expectedLoadSongId) {
+                    return
+                }
+                if (playerState == MediaStatus.PLAYER_STATE_IDLE) {
+                    return
+                }
             }
 
             val rawIsPlaying = client.isPlaying || playerState == MediaStatus.PLAYER_STATE_PLAYING
-            if (remoteSongId != null && remoteSongId == expectedLoadSongId && rawIsPlaying) {
+            val matchesCurrentLoadGen = remoteLoadGen == null || remoteLoadGen == currentCastLoadGeneration
+            if (remoteSongId != null && remoteSongId == expectedLoadSongId && rawIsPlaying && matchesCurrentLoadGen) {
                 expectedLoadSongId = null
             }
             val isBufferingOrLoading = playerState == MediaStatus.PLAYER_STATE_BUFFERING ||
@@ -293,22 +353,45 @@ class CastManager(context: Context) {
                 inLoadGraceWindow && isBufferingOrLoading -> true
                 else -> rawIsPlaying
             }
-            if (rawIsPlaying) {
+            if (rawIsPlaying && (!inLoadGraceWindow || (remoteSongId == expectedLoadSongId && matchesCurrentLoadGen))) {
                 googleCastWasPlayingSinceLoad = true
                 loadStallWatchdogJob?.cancel()
                 loadStallWatchdogJob = null
                 currentTrackStallRetryCount = 0
                 currentTrackStallRetrySongId = null
             }
+
             val rawPos = client.approximateStreamPosition.coerceAtLeast(0L)
-            val pos = if (inSeekGraceWindow || (inLoadGraceWindow && rawPos == 0L && stateBefore.remotePositionMs > 0L)) {
-                stateBefore.remotePositionMs
-            } else {
-                rawPos
+            // Clear seek grace window early as soon as TV catches up near the requested seek position
+            if (inSeekGraceWindow &&
+                lastSeekTargetPosMs >= 0L &&
+                rawPos > 0L &&
+                kotlin.math.abs(rawPos - lastSeekTargetPosMs) <= 3_500L
+            ) {
+                lastSeekDispatchedAtMs = 0L
+                lastSeekTargetPosMs = -1L
+            }
+            val activeSeekGrace = (nowElapsed - lastSeekDispatchedAtMs) < 2_500L
+            val pos = when {
+                activeSeekGrace -> stateBefore.remotePositionMs
+                inLoadGraceWindow && rawPos == 0L && stateBefore.remotePositionMs > 0L -> stateBefore.remotePositionMs
+                playerState == MediaStatus.PLAYER_STATE_IDLE -> stateBefore.remotePositionMs
+                else -> rawPos
             }
             val dur = client.streamDuration.takeIf { it > 0L }
                 ?: stateBefore.castingSong?.durationMs
                 ?: stateBefore.remoteDurationMs
+
+            // Record confirmed playback progress ONLY for the active track while actively playing/paused/buffering
+            if (!inLoadGraceWindow &&
+                !activeSeekGrace &&
+                playerState != MediaStatus.PLAYER_STATE_IDLE &&
+                (remoteSongId == null || remoteSongId == currentCastingId)
+            ) {
+                if (pos > maxConfirmedPosForCurrentLoadMs) {
+                    maxConfirmedPosForCurrentLoadMs = pos
+                }
+            }
 
             // Sync remote volume if changed on TV remote or Google Home
             try {
@@ -333,6 +416,7 @@ class CastManager(context: Context) {
                 lastAutoAdvancedItemId = remoteItemId
                 currentCastLoadGeneration++
                 lastFinishedLoadGeneration = -1L
+                maxConfirmedPosForCurrentLoadMs = 0L
                 lastPreQueuedNextSongId = null
                 lastPreQueuedNextQueueIndex = null
                 trackedTrailingRemoteItemIds.clear()
@@ -370,42 +454,54 @@ class CastManager(context: Context) {
             val songId = activeSong?.id
             if (status != null && playerState == MediaStatus.PLAYER_STATE_IDLE && songId != null) {
                 val idleReason = status.idleReason
-                // Only consider IDLE valid for the currently active track (never a stale outgoing track)
-                if (remoteSongId != null && remoteSongId != songId) {
-                    return
-                }
-                val furthestPosMs = maxOf(pos, stateBefore.remotePositionMs)
-                val isNearTrackEnd = googleCastWasPlayingSinceLoad &&
-                    dur > 4_000L &&
-                    furthestPosMs >= (dur - 4_500L)
-
-                // If HLS video failed at start or mid-song (NOT at natural EOF), immediately fall back
-                // to direct audio at the current position instead of skipping the track!
-                if (idleReason == MediaStatus.IDLE_REASON_ERROR &&
-                    currentSongUsingHlsVideo &&
-                    songId !in hlsFallbackSongIds &&
-                    !isNearTrackEnd
-                ) {
-                    hlsFallbackSongIds.add(songId)
-                    currentSongUsingHlsVideo = false
-                    castSong(activeSong, furthestPosMs.coerceAtLeast(0L))
-                    return
-                }
-
-                if (inLoadGraceWindow) {
-                    return
-                }
-
-                val finishedNormally = idleReason == MediaStatus.IDLE_REASON_FINISHED &&
-                    (googleCastWasPlayingSinceLoad || furthestPosMs >= (dur - 4_500L).coerceAtLeast(1_000L))
-                val reachedNaturalEnd = isNearTrackEnd &&
-                    idleReason != MediaStatus.IDLE_REASON_CANCELED &&
-                    idleReason != MediaStatus.IDLE_REASON_INTERRUPTED
-
-                if ((finishedNormally || reachedNaturalEnd) && lastFinishedLoadGeneration != currentCastLoadGeneration) {
-                    lastFinishedLoadGeneration = currentCastLoadGeneration
-                    googleCastWasPlayingSinceLoad = false
-                    onRemoteTrackFinished?.invoke()
+                val confirmedPosMs = maxOf(maxConfirmedPosForCurrentLoadMs, pos, stateBefore.remotePositionMs)
+                val decision = evaluateTrackFinishDecision(
+                    activeSongId = songId,
+                    remoteSongId = remoteSongId,
+                    idleReason = idleReason,
+                    inLoadGraceWindow = inLoadGraceWindow,
+                    isStaleMediaSession = isStaleLoadGen,
+                    wasPlayingSinceLoad = googleCastWasPlayingSinceLoad,
+                    confirmedPosMs = confirmedPosMs,
+                    durationMs = dur,
+                    usingHlsVideo = currentSongUsingHlsVideo,
+                    alreadyFellBackFromHls = songId in hlsFallbackSongIds
+                )
+                when (decision) {
+                    TrackFinishDecision.IGNORE -> return
+                    TrackFinishDecision.RECOVER_ERROR_FALLBACK -> {
+                        hlsFallbackSongIds.add(songId)
+                        currentSongUsingHlsVideo = false
+                        castSong(activeSong, confirmedPosMs.coerceAtLeast(0L))
+                        return
+                    }
+                    TrackFinishDecision.RECOVER_PREMATURE_FINISH -> {
+                        // Track dropped prematurely (e.g. right after rendering frame 0 on TV):
+                        // NEVER skip the user's queued track — retry cleanly, then fall back to direct audio!
+                        if (prematureFinishRetrySongId != songId) {
+                            prematureFinishRetrySongId = songId
+                            prematureFinishRetryCount = 0
+                        }
+                        if (prematureFinishRetryCount == 0) {
+                            prematureFinishRetryCount = 1
+                            castSong(activeSong, confirmedPosMs.coerceAtLeast(0L))
+                        } else if (currentSongUsingHlsVideo && songId !in hlsFallbackSongIds) {
+                            prematureFinishRetryCount = 2
+                            hlsFallbackSongIds.add(songId)
+                            currentSongUsingHlsVideo = false
+                            castSong(activeSong, confirmedPosMs.coerceAtLeast(0L))
+                        }
+                        return
+                    }
+                    TrackFinishDecision.ADVANCE_TO_NEXT -> {
+                        if (lastFinishedLoadGeneration != currentCastLoadGeneration) {
+                            lastFinishedLoadGeneration = currentCastLoadGeneration
+                            googleCastWasPlayingSinceLoad = false
+                            prematureFinishRetryCount = 0
+                            prematureFinishRetrySongId = null
+                            onRemoteTrackFinished?.invoke()
+                        }
+                    }
                 }
             }
         } catch (_: Throwable) {
@@ -431,7 +527,11 @@ class CastManager(context: Context) {
         override fun onSessionStarted(session: CastSession, sessionId: String) {
             googleCastConnectTimeoutJob?.cancel()
             googleCastConnectTimeoutJob = null
+            suspendTimeoutJob?.cancel()
+            suspendTimeoutJob = null
             googleCastRetryCount = 0
+            consecutiveUnreachableChecks = 0
+            lastTvActivityAtMs = SystemClock.elapsedRealtime()
             onEnsureLocalPlaybackSilenced?.invoke()
             // Immediately stop active MediaRouter scanning once connected to eliminate phone lag
             unregisterMediaRouterDiscovery()
@@ -492,7 +592,7 @@ class CastManager(context: Context) {
                     try {
                         mediaRouter?.let { r -> r.selectRoute(r.defaultRoute) }
                     } catch (_: Throwable) {}
-                    delay(550L)
+                    delay(250L)
                     if (_sessionState.value.connectionState == CastConnectionState.CONNECTING &&
                         pendingGoogleCastDevice?.id == retryDevice.id
                     ) {
@@ -505,6 +605,8 @@ class CastManager(context: Context) {
             googleCastRetryCount = 0
             pendingGoogleCastDevice = null
             pendingGoogleCastSong = null
+            prewarmConnectJob?.cancel()
+            prewarmedMediaCache = null
             unregisterSystemVolumeReceiver()
             releaseCastLocks()
             mediaServer.stop()
@@ -531,6 +633,11 @@ class CastManager(context: Context) {
         override fun onSessionEnded(session: CastSession, error: Int) {
             googleCastConnectTimeoutJob?.cancel()
             googleCastConnectTimeoutJob = null
+            suspendTimeoutJob?.cancel()
+            suspendTimeoutJob = null
+            prewarmConnectJob?.cancel()
+            prewarmedMediaCache = null
+            onEnsureLocalPlaybackSilenced?.invoke()
             val lastPos = _sessionState.value.remotePositionMs
             stopProgressPolling()
             castLoadJob?.cancel()
@@ -539,6 +646,9 @@ class CastManager(context: Context) {
             loadStallWatchdogJob = null
             currentTrackStallRetryCount = 0
             currentTrackStallRetrySongId = null
+            prematureFinishRetryCount = 0
+            prematureFinishRetrySongId = null
+            consecutiveUnreachableChecks = 0
             unregisterSystemVolumeReceiver()
             releaseCastLocks()
             mediaServer.stop()
@@ -547,7 +657,9 @@ class CastManager(context: Context) {
             lastAutoAdvancedItemId = null
             currentCastLoadGeneration++
             lastFinishedLoadGeneration = -1L
+            maxConfirmedPosForCurrentLoadMs = 0L
             expectedLoadSongId = null
+            lastSeekTargetPosMs = -1L
             googleCastWasPlayingSinceLoad = false
             currentSongUsingHlsVideo = false
             hlsFallbackSongIds.clear()
@@ -568,12 +680,15 @@ class CastManager(context: Context) {
         }
 
         override fun onSessionResuming(session: CastSession, sessionId: String) {
+            suspendTimeoutJob?.cancel()
+            suspendTimeoutJob = null
             onEnsureLocalPlaybackSilenced?.invoke()
             val device = buildDeviceFromCastSession(session)
             _sessionState.update {
                 it.copy(
                     connectionState = CastConnectionState.CONNECTING,
                     connectedDevice = device,
+                    isRemotePlaying = false,
                     statusMessage = "Reconnecting to ${device.name}…"
                 )
             }
@@ -583,6 +698,10 @@ class CastManager(context: Context) {
         override fun onSessionResumed(session: CastSession, wasSuspended: Boolean) {
             googleCastConnectTimeoutJob?.cancel()
             googleCastConnectTimeoutJob = null
+            suspendTimeoutJob?.cancel()
+            suspendTimeoutJob = null
+            consecutiveUnreachableChecks = 0
+            lastTvActivityAtMs = SystemClock.elapsedRealtime()
             onEnsureLocalPlaybackSilenced?.invoke()
             unregisterMediaRouterDiscovery()
             acquireCastLocks()
@@ -602,6 +721,10 @@ class CastManager(context: Context) {
         }
 
         override fun onSessionResumeFailed(session: CastSession, error: Int) {
+            suspendTimeoutJob?.cancel()
+            suspendTimeoutJob = null
+            onEnsureLocalPlaybackSilenced?.invoke()
+            val lastPos = _sessionState.value.remotePositionMs
             unregisterSystemVolumeReceiver()
             releaseCastLocks()
             mediaServer.stop()
@@ -610,15 +733,31 @@ class CastManager(context: Context) {
                     connectionState = CastConnectionState.IDLE,
                     connectedDevice = null,
                     isRemotePlaying = false,
+                    castingSong = null,
                     hasSyncedLyricsOnTv = false
                 )
             }
             onCastConnectionChanged?.invoke(false, null)
+            onCastDisconnected?.invoke(lastPos)
         }
 
         override fun onSessionSuspended(session: CastSession, reason: Int) {
+            // Immediately freeze playback UI when TV connection drops (e.g. TV powered off)
+            // so the app never appears to keep playing for 20+ seconds!
+            val lastPos = _sessionState.value.remotePositionMs
             _sessionState.update {
-                it.copy(statusMessage = "Connection interrupted, reconnecting…")
+                it.copy(
+                    isRemotePlaying = false,
+                    statusMessage = "TV connection interrupted…"
+                )
+            }
+            onRemotePlaybackTick?.invoke(lastPos, false)
+            suspendTimeoutJob?.cancel()
+            suspendTimeoutJob = scope.launch {
+                delay(5_000L)
+                if (_sessionState.value.isActiveSession) {
+                    handleUnexpectedTvDisconnect("TV turned off or disconnected")
+                }
             }
         }
     }
@@ -668,7 +807,7 @@ class CastManager(context: Context) {
 
         dlnaScanJob = scope.launch {
             try {
-                val foundDlna = dlnaEngine.discoverRenderers(timeoutMs = 2600L)
+                val foundDlna = dlnaEngine.discoverRenderers(timeoutMs = 1800L)
                 dlnaDevices.clear()
                 foundDlna.forEach { dlnaDevices[it.id] = it }
                 publishCombinedDevices()
@@ -716,6 +855,44 @@ class CastManager(context: Context) {
                 disconnectInternal(notifyCallback = false)
             }
 
+            // Pipeline HTTP server startup + artwork/lyrics + initial HLS segment encoding IN PARALLEL
+            // with the TV's Cast receiver launch handshake so playback starts almost instantly!
+            prewarmConnectJob?.cancel()
+            prewarmedMediaCache = null
+            if (song != null && device.protocol == CastProtocol.GOOGLE_CAST) {
+                val lyricsEnabled = _sessionState.value.tvLyricsEnabled
+                val useTvVideoHls = device.kind != CastDeviceKind.SPEAKER && song.id !in hlsFallbackSongIds
+                val safeStartPos = startPositionMs.coerceAtLeast(0L)
+                prewarmConnectJob = scope.launch(Dispatchers.IO) {
+                    try {
+                        mediaServer.setProtectedSongId(song.id)
+                        val resolvedLyrics = resolveSyncedLyricsForSong(song)
+                        val preparedUrls = mediaServer.prepareMediaForSong(
+                            song = song,
+                            localIp = localIp,
+                            syncedLyricsLines = resolvedLyrics.lines,
+                            syncOffsetMs = resolvedLyrics.offsetMs,
+                            tvLyricsEnabled = lyricsEnabled,
+                            enableTvVideoHls = useTvVideoHls
+                        )
+                        if (preparedUrls != null) {
+                            prewarmedMediaCache = PrewarmedMediaEntry(
+                                songId = song.id,
+                                localIp = localIp,
+                                lyricsEnabled = lyricsEnabled,
+                                useTvVideoHls = useTvVideoHls,
+                                urls = preparedUrls,
+                                hasLyrics = resolvedLyrics.lines.isNotEmpty(),
+                                createdAtMs = SystemClock.elapsedRealtime()
+                            )
+                            if (useTvVideoHls && !preparedUrls.hlsVideoUrl.isNullOrBlank()) {
+                                mediaServer.prewarmHlsSegment(song.id, safeStartPos)
+                            }
+                        }
+                    } catch (_: Throwable) {}
+                }
+            }
+
             when (device.protocol) {
                 CastProtocol.GOOGLE_CAST -> {
                     googleCastRetryCount = 0
@@ -734,7 +911,7 @@ class CastManager(context: Context) {
     ) {
         ensureCastSdkInitialized()
         // Wait briefly for async CastContext + SessionManagerListener registration BEFORE selecting route!
-        withTimeoutOrNull(2_500L) { castContextDeferred.await() }
+        withTimeoutOrNull(2_000L) { castContextDeferred.await() }
         registerMediaRouterDiscovery()
 
         val router = mediaRouter
@@ -742,14 +919,15 @@ class CastManager(context: Context) {
             it.id == device.mediaRouteId ||
                 (!it.isDefault && it.isEnabled && it.name.equals(device.name, ignoreCase = true))
         }
-        if (router != null && targetRoute == null) {
-            // Brief discovery wait in case routes just refreshed
-            delay(350L)
+        var lookupAttempt = 0
+        while (router != null && targetRoute == null && lookupAttempt < 3) {
+            delay(180L)
             refreshGoogleCastRoutes(router)
             targetRoute = router.routes.firstOrNull {
                 it.id == device.mediaRouteId ||
                     (!it.isDefault && it.isEnabled && it.name.equals(device.name, ignoreCase = true))
             }
+            lookupAttempt++
         }
         if (router == null || targetRoute == null) {
             _sessionState.update {
@@ -780,6 +958,8 @@ class CastManager(context: Context) {
         val existingSession = currentGoogleCastSession()
         if (existingSession != null && existingSession.isConnected && targetRoute.isSelected) {
             googleCastConnectTimeoutJob?.cancel()
+            consecutiveUnreachableChecks = 0
+            lastTvActivityAtMs = SystemClock.elapsedRealtime()
             unregisterMediaRouterDiscovery()
             acquireCastLocks()
             registerSystemVolumeReceiver()
@@ -805,30 +985,36 @@ class CastManager(context: Context) {
             try {
                 castContext?.sessionManager?.endCurrentSession(true)
             } catch (_: Throwable) {}
-            delay(180L)
+            delay(140L)
         } else if (targetRoute.isSelected && existingSession == null) {
             // Route was left selected without a CastSession — bounce via default route cleanly
             try {
                 router.selectRoute(router.defaultRoute)
             } catch (_: Throwable) {}
-            delay(180L)
+            delay(140L)
         }
 
-        // Connection timeout guard so UI never hangs indefinitely on CONNECTING
+        // Faster connection timeout guard (7s first attempt) with automatic clean retry
         googleCastConnectTimeoutJob?.cancel()
         googleCastConnectTimeoutJob = scope.launch {
-            delay(13_000L)
+            delay(if (isRetry) 9_000L else 7_000L)
             if (_sessionState.value.connectionState == CastConnectionState.CONNECTING &&
                 pendingGoogleCastDevice?.id == device.id
             ) {
-                if (googleCastRetryCount < 1) {
+                if (googleCastRetryCount < 2) {
                     googleCastRetryCount++
                     try { router.selectRoute(router.defaultRoute) } catch (_: Throwable) {}
-                    delay(450L)
-                    connectGoogleCast(device, pendingGoogleCastSong, pendingGoogleCastStartPosMs, isRetry = true)
+                    delay(250L)
+                    if (_sessionState.value.connectionState == CastConnectionState.CONNECTING &&
+                        pendingGoogleCastDevice?.id == device.id
+                    ) {
+                        connectGoogleCast(device, pendingGoogleCastSong, pendingGoogleCastStartPosMs, isRetry = true)
+                    }
                 } else {
                     pendingGoogleCastDevice = null
                     pendingGoogleCastSong = null
+                    prewarmConnectJob?.cancel()
+                    prewarmedMediaCache = null
                     unregisterMediaRouterDiscovery()
                     _sessionState.update {
                         it.copy(
@@ -956,19 +1142,36 @@ class CastManager(context: Context) {
             return
         }
 
+        val safeStartPos = startPositionMs.coerceAtLeast(0L)
         currentCastLoadGeneration++
         lastFinishedLoadGeneration = -1L
         lastAutoAdvancedItemId = null
         dlnaWasPlayingSinceLoad = false
         googleCastWasPlayingSinceLoad = false
+        maxConfirmedPosForCurrentLoadMs = safeStartPos
         lastPreQueuedNextSongId = null
         lastPreQueuedNextQueueIndex = null
         trackedTrailingRemoteItemIds.clear()
         mediaServer.setProtectedSongId(song.id)
         expectedLoadSongId = song.id
         lastLoadDispatchedAtMs = SystemClock.elapsedRealtime()
+        lastSeekTargetPosMs = -1L
         lastDispatchedPlayState = true
         lastPlayPauseDispatchedAtMs = lastLoadDispatchedAtMs
+
+        // Synchronously reset castingSong & remotePositionMs BEFORE async IO prep so no
+        // status callback or poll tick can ever read the outgoing track's end-of-song position!
+        _sessionState.update {
+            it.copy(
+                castingSong = song,
+                isRemotePlaying = true,
+                remotePositionMs = safeStartPos,
+                remoteDurationMs = song.durationMs,
+                statusMessage = "Casting to ${device.name}",
+                errorMessage = null
+            )
+        }
+        onRemotePlaybackTick?.invoke(safeStartPos, true)
 
         castLoadJob?.cancel()
         preQueueJob?.cancel()
@@ -977,6 +1180,10 @@ class CastManager(context: Context) {
         if (currentTrackStallRetrySongId != song.id) {
             currentTrackStallRetrySongId = song.id
             currentTrackStallRetryCount = 0
+        }
+        if (prematureFinishRetrySongId != song.id) {
+            prematureFinishRetrySongId = song.id
+            prematureFinishRetryCount = 0
         }
         val activeLoadGen = currentCastLoadGeneration
         castLoadJob = scope.launch {
@@ -993,20 +1200,35 @@ class CastManager(context: Context) {
                     val lyricsEnabled = _sessionState.value.tvLyricsEnabled
                     val useTvVideoHls = device.kind != CastDeviceKind.SPEAKER && song.id !in hlsFallbackSongIds
 
-                    // Prepare ONLY the current song first so TV starts playing immediately without waiting on next-song prep!
-                    val (urls, hasLyrics) = withContext(Dispatchers.IO) {
-                        val resolvedLyrics = resolveSyncedLyricsForSong(song)
-                        val preparedUrls = mediaServer.prepareMediaForSong(
-                            song = song,
-                            localIp = localIp,
-                            syncedLyricsLines = resolvedLyrics.lines,
-                            syncOffsetMs = resolvedLyrics.offsetMs,
-                            tvLyricsEnabled = lyricsEnabled,
-                            enableTvVideoHls = useTvVideoHls
-                        )
-                        preparedUrls to resolvedLyrics.lines.isNotEmpty()
+                    // Reuse pre-warmed media prepared during the Cast handshake if fresh (<15s) for 0ms startup!
+                    val cachedPrewarm = prewarmedMediaCache?.takeIf {
+                        it.songId == song.id &&
+                            it.localIp == localIp &&
+                            it.lyricsEnabled == lyricsEnabled &&
+                            it.useTvVideoHls == useTvVideoHls &&
+                            (SystemClock.elapsedRealtime() - it.createdAtMs) < 15_000L &&
+                            mediaServer.isRunning
+                    }
+                    prewarmedMediaCache = null
+
+                    val (urls, hasLyrics) = if (cachedPrewarm != null) {
+                        cachedPrewarm.urls to cachedPrewarm.hasLyrics
+                    } else {
+                        withContext(Dispatchers.IO) {
+                            val resolvedLyrics = resolveSyncedLyricsForSong(song)
+                            val preparedUrls = mediaServer.prepareMediaForSong(
+                                song = song,
+                                localIp = localIp,
+                                syncedLyricsLines = resolvedLyrics.lines,
+                                syncOffsetMs = resolvedLyrics.offsetMs,
+                                tvLyricsEnabled = lyricsEnabled,
+                                enableTvVideoHls = useTvVideoHls
+                            )
+                            preparedUrls to resolvedLyrics.lines.isNotEmpty()
+                        }
                     }
 
+                    if (activeLoadGen != currentCastLoadGeneration) return@launch
                     if (urls == null) {
                         _sessionState.update { it.copy(errorMessage = "Could not prepare local stream for ${song.displayTitle}") }
                         return@launch
@@ -1028,7 +1250,9 @@ class CastManager(context: Context) {
                             song = song,
                             urls = urls,
                             style = style,
-                            preferHlsVideo = usingHls
+                            preferHlsVideo = usingHls,
+                            queueIndex = queueIndex,
+                            loadGeneration = activeLoadGen
                         )
                         val activeTrackIds = if (!usingHls && lyricsEnabled && urls.hasSyncedLyrics) {
                             longArrayOf(LYRICS_TRACK_ID)
@@ -1036,28 +1260,40 @@ class CastManager(context: Context) {
                             longArrayOf()
                         }
 
-                        val customData = JSONObject().put("songId", song.id).apply {
-                            if (queueIndex >= 0) put("queueIndex", queueIndex)
-                        }
-                        val currentItem = MediaQueueItem.Builder(currentMediaInfo)
-                            .setAutoplay(true)
-                            .setCustomData(customData)
-                            .apply {
-                                if (activeTrackIds.isNotEmpty()) setActiveTrackIds(activeTrackIds)
-                            }
-                            .build()
-
                         expectedLoadSongId = song.id
                         lastLoadDispatchedAtMs = SystemClock.elapsedRealtime()
-                        client.queueLoad(
-                            arrayOf(currentItem),
-                            0,
-                            MediaStatus.REPEAT_MODE_REPEAT_OFF,
-                            startPositionMs.coerceAtLeast(0L),
-                            null
-                        )
 
-                        if (!usingHls) {
+                        if (usingHls) {
+                            // Pre-encode the starting 2s segment in parallel with the LOAD IPC round-trip!
+                            mediaServer.prewarmHlsSegment(song.id, safeStartPos)
+                            // Direct LOAD resets CAF's HLS/MSE player cleanly, avoiding CAF
+                            // queueLoad stale-item transition skips after natural EOF!
+                            val loadRequest = MediaLoadRequestData.Builder()
+                                .setMediaInfo(currentMediaInfo)
+                                .setAutoplay(true)
+                                .setCurrentTime(safeStartPos)
+                                .build()
+                            client.load(loadRequest)
+                        } else {
+                            val customData = JSONObject().put("songId", song.id)
+                                .put("loadGen", activeLoadGen)
+                                .apply {
+                                    if (queueIndex >= 0) put("queueIndex", queueIndex)
+                                }
+                            val currentItem = MediaQueueItem.Builder(currentMediaInfo)
+                                .setAutoplay(true)
+                                .setCustomData(customData)
+                                .apply {
+                                    if (activeTrackIds.isNotEmpty()) setActiveTrackIds(activeTrackIds)
+                                }
+                                .build()
+                            client.queueLoad(
+                                arrayOf(currentItem),
+                                0,
+                                MediaStatus.REPEAT_MODE_REPEAT_OFF,
+                                safeStartPos,
+                                null
+                            )
                             try {
                                 client.setTextTrackStyle(style)
                                 if (activeTrackIds.isNotEmpty()) {
@@ -1071,18 +1307,18 @@ class CastManager(context: Context) {
                                 castingSong = song,
                                 isRemotePlaying = true,
                                 hasSyncedLyricsOnTv = hasLyrics,
-                                remotePositionMs = startPositionMs.coerceAtLeast(0L),
+                                remotePositionMs = safeStartPos,
                                 remoteDurationMs = song.durationMs,
                                 statusMessage = "Casting to ${device.name}",
                                 errorMessage = null
                             )
                         }
-                        onRemotePlaybackTick?.invoke(startPositionMs.coerceAtLeast(0L), true)
+                        onRemotePlaybackTick?.invoke(safeStartPos, true)
                         startProgressPolling()
                         scheduleLoadStallWatchdog(
                             expectedGen = activeLoadGen,
                             song = song,
-                            startPositionMs = startPositionMs.coerceAtLeast(0L),
+                            startPositionMs = safeStartPos,
                             queueIndex = queueIndex
                         )
 
@@ -1096,20 +1332,20 @@ class CastManager(context: Context) {
                 }
 
                 CastProtocol.DLNA_UPNP -> {
-                    val result = pushSongToDlna(device, song, startPositionMs)
+                    val result = pushSongToDlna(device, song, safeStartPos)
                     if (result.isSuccess) {
                         _sessionState.update {
                             it.copy(
                                 castingSong = song,
                                 isRemotePlaying = true,
                                 hasSyncedLyricsOnTv = false,
-                                remotePositionMs = startPositionMs.coerceAtLeast(0L),
+                                remotePositionMs = safeStartPos,
                                 remoteDurationMs = song.durationMs,
                                 statusMessage = "Casting to ${device.name}",
                                 errorMessage = null
                             )
                         }
-                        onRemotePlaybackTick?.invoke(startPositionMs.coerceAtLeast(0L), true)
+                        onRemotePlaybackTick?.invoke(safeStartPos, true)
                         startProgressPolling()
                     } else {
                         _sessionState.update {
@@ -1132,7 +1368,7 @@ class CastManager(context: Context) {
     ) {
         loadStallWatchdogJob?.cancel()
         loadStallWatchdogJob = scope.launch {
-            delay(7_500L)
+            delay(6_500L)
             if (currentCastLoadGeneration != expectedGen) return@launch
             val st = _sessionState.value
             if (!st.isConnected || st.connectedDevice?.protocol != CastProtocol.GOOGLE_CAST) return@launch
@@ -1601,8 +1837,14 @@ class CastManager(context: Context) {
         song: Song,
         urls: CastMediaUrls,
         style: TextTrackStyle,
-        preferHlsVideo: Boolean
+        preferHlsVideo: Boolean,
+        queueIndex: Int = -1,
+        loadGeneration: Long = -1L
     ): MediaInfo {
+        val mediaCustomData = JSONObject().put("songId", song.id).apply {
+            if (queueIndex >= 0) put("queueIndex", queueIndex)
+            if (loadGeneration > 0L) put("loadGen", loadGeneration)
+        }
         if (preferHlsVideo && !urls.hlsVideoUrl.isNullOrBlank()) {
             val videoMetadata = MediaMetadata(MediaMetadata.MEDIA_TYPE_GENERIC).apply {
                 putString(MediaMetadata.KEY_TITLE, song.displayTitle)
@@ -1617,7 +1859,7 @@ class CastManager(context: Context) {
                 .setHlsSegmentFormat(HlsSegmentFormat.TS)
                 .setHlsVideoSegmentFormat(HlsVideoSegmentFormat.MPEG2_TS)
                 .setMetadata(videoMetadata)
-                .setCustomData(JSONObject().put("songId", song.id))
+                .setCustomData(mediaCustomData)
                 .apply {
                     if (song.durationMs > 0L) setStreamDuration(song.durationMs)
                 }
@@ -1649,7 +1891,7 @@ class CastManager(context: Context) {
             .setStreamType(MediaInfo.STREAM_TYPE_BUFFERED)
             .setContentType(urls.mimeType)
             .setMetadata(metadata)
-            .setCustomData(JSONObject().put("songId", song.id))
+            .setCustomData(mediaCustomData)
             .apply {
                 if (song.durationMs > 0L) setStreamDuration(song.durationMs)
                 if (tracks.isNotEmpty()) {
@@ -1832,6 +2074,19 @@ class CastManager(context: Context) {
         val device = state.connectedDevice ?: return
         val safePos = positionMs.coerceAtLeast(0L)
         lastSeekDispatchedAtMs = SystemClock.elapsedRealtime()
+        lastSeekTargetPosMs = safePos
+        if (safePos < maxConfirmedPosForCurrentLoadMs) {
+            // Seeking backward lowers confirmed position so a subsequent premature drop can't look like EOF
+            maxConfirmedPosForCurrentLoadMs = safePos
+        }
+
+        // Immediately preempt stale HLS prefetch and start encoding the seek target segment
+        // in parallel with Chromecast's Wi-Fi seek IPC round-trip!
+        state.castingSong?.id?.let { songId ->
+            if (currentSongUsingHlsVideo) {
+                mediaServer.onSeekHint(songId, safePos)
+            }
+        }
 
         _sessionState.update { it.copy(remotePositionMs = safePos) }
         onRemotePlaybackTick?.invoke(safePos, state.isRemotePlaying)
@@ -1883,12 +2138,23 @@ class CastManager(context: Context) {
         disconnectInternal(notifyCallback = true)
     }
 
-    private fun disconnectInternal(notifyCallback: Boolean) {
+    private fun handleUnexpectedTvDisconnect(reasonMessage: String) {
+        if (!_sessionState.value.isActiveSession) return
+        onEnsureLocalPlaybackSilenced?.invoke()
+        disconnectInternal(notifyCallback = true, statusHint = reasonMessage)
+    }
+
+    private fun disconnectInternal(notifyCallback: Boolean, statusHint: String? = null) {
         val lastPos = _sessionState.value.remotePositionMs
         val device = _sessionState.value.connectedDevice
         googleCastConnectTimeoutJob?.cancel()
         googleCastConnectTimeoutJob = null
+        suspendTimeoutJob?.cancel()
+        suspendTimeoutJob = null
+        prewarmConnectJob?.cancel()
+        prewarmedMediaCache = null
         googleCastRetryCount = 0
+        consecutiveUnreachableChecks = 0
         stopProgressPolling()
         castLoadJob?.cancel()
         preQueueJob?.cancel()
@@ -1896,6 +2162,8 @@ class CastManager(context: Context) {
         loadStallWatchdogJob = null
         currentTrackStallRetryCount = 0
         currentTrackStallRetrySongId = null
+        prematureFinishRetryCount = 0
+        prematureFinishRetrySongId = null
         unregisterSystemVolumeReceiver()
         unregisterMediaRouterDiscovery()
         releaseCastLocks()
@@ -1919,8 +2187,10 @@ class CastManager(context: Context) {
         pendingGoogleCastSong = null
         currentCastLoadGeneration++
         lastFinishedLoadGeneration = -1L
+        maxConfirmedPosForCurrentLoadMs = 0L
         lastAutoAdvancedItemId = null
         expectedLoadSongId = null
+        lastSeekTargetPosMs = -1L
         lastDispatchedPlayState = null
         dlnaWasPlayingSinceLoad = false
         googleCastWasPlayingSinceLoad = false
@@ -1938,7 +2208,7 @@ class CastManager(context: Context) {
                 isRemotePlaying = false,
                 castingSong = null,
                 hasSyncedLyricsOnTv = false,
-                statusMessage = null,
+                statusMessage = statusHint,
                 errorMessage = null
             )
         }
@@ -2034,9 +2304,36 @@ class CastManager(context: Context) {
         } catch (_: Throwable) {}
     }
 
+    private suspend fun isTvReachableOnLan(session: CastSession): Boolean {
+        val castDev = session.castDevice ?: return true
+        val hostAddress = try {
+            @Suppress("DEPRECATION")
+            castDev.inetAddress?.hostAddress
+        } catch (_: Throwable) {
+            null
+        } ?: return true
+        val port = try {
+            castDev.servicePort.takeIf { it > 0 } ?: 8009
+        } catch (_: Throwable) {
+            8009
+        }
+        return withContext(Dispatchers.IO) {
+            try {
+                java.net.Socket().use { sock ->
+                    sock.connect(java.net.InetSocketAddress(hostAddress, port), 1_200)
+                    true
+                }
+            } catch (_: Throwable) {
+                false
+            }
+        }
+    }
+
     private fun startProgressPolling() {
         progressPollJob?.cancel()
         lastKeepAliveAtMs = SystemClock.elapsedRealtime()
+        lastTvActivityAtMs = lastKeepAliveAtMs
+        consecutiveUnreachableChecks = 0
         progressPollJob = scope.launch {
             while (isActive) {
                 val state = _sessionState.value
@@ -2049,26 +2346,57 @@ class CastManager(context: Context) {
                         try {
                             val session = currentGoogleCastSession()
                             val client = session?.remoteMediaClient
-                            if (session != null && client != null) {
-                                ensureRemoteMediaCallbackRegistered(session)
-                                processGoogleCastStatus(session, client)
+                            if (session == null || !session.isConnected || client == null) {
+                                consecutiveUnreachableChecks++
+                                if (consecutiveUnreachableChecks >= 2) {
+                                    handleUnexpectedTvDisconnect("TV turned off or disconnected")
+                                    break
+                                }
+                                continue
+                            }
 
-                                // Periodic 20s status keepalive keeps Cast channel & TV session warm indefinitely
-                                val nowMs = SystemClock.elapsedRealtime()
-                                if (nowMs - lastKeepAliveAtMs >= 20_000L) {
-                                    lastKeepAliveAtMs = nowMs
-                                    try {
-                                        client.requestStatus()
-                                    } catch (_: Throwable) {}
+                            ensureRemoteMediaCallbackRegistered(session)
+                            processGoogleCastStatus(session, client)
+
+                            // Fast TV liveness probe (every 4s, or sooner if TV stops pulling HTTP/status)
+                            // Detects TV power-off in ~4-5s instead of hanging 25-35s with fake local ticks!
+                            val nowMs = SystemClock.elapsedRealtime()
+                            val sinceLastHealth = nowMs - lastKeepAliveAtMs
+                            val sinceLastActivity = nowMs - lastTvActivityAtMs
+                            val needsHealthProbe = sinceLastHealth >= 4_000L ||
+                                (_sessionState.value.isRemotePlaying && sinceLastActivity >= 4_500L && sinceLastHealth >= 2_500L)
+
+                            if (needsHealthProbe) {
+                                lastKeepAliveAtMs = nowMs
+                                val res = try {
+                                    awaitCastPendingResult(client.requestStatus(), timeoutMs = 2_200L)
+                                } catch (_: Throwable) {
+                                    null
+                                }
+                                if (res != null && res.status.isSuccess) {
+                                    consecutiveUnreachableChecks = 0
+                                    lastTvActivityAtMs = SystemClock.elapsedRealtime()
+                                } else {
+                                    consecutiveUnreachableChecks++
+                                    val lanAlive = isTvReachableOnLan(session)
+                                    if (!lanAlive || consecutiveUnreachableChecks >= 2) {
+                                        handleUnexpectedTvDisconnect("TV turned off or disconnected")
+                                        break
+                                    }
                                 }
                             }
                         } catch (_: Throwable) {
-                            // Ignore transient polling errors when remote device disconnects
+                            consecutiveUnreachableChecks++
+                            if (consecutiveUnreachableChecks >= 3) {
+                                handleUnexpectedTvDisconnect("TV turned off or disconnected")
+                                break
+                            }
                         }
                     }
                     CastProtocol.DLNA_UPNP -> {
                         val status = dlnaEngine.queryPlaybackStatus(device)
                         if (status != null) {
+                            consecutiveUnreachableChecks = 0
                             val playing = status.transportState == "PLAYING" || status.transportState == "TRANSITIONING"
                             if (status.transportState == "PLAYING") {
                                 dlnaWasPlayingSinceLoad = true
@@ -2095,6 +2423,12 @@ class CastManager(context: Context) {
                                 lastFinishedLoadGeneration = currentCastLoadGeneration
                                 dlnaWasPlayingSinceLoad = false
                                 onRemoteTrackFinished?.invoke()
+                            }
+                        } else {
+                            consecutiveUnreachableChecks++
+                            if (consecutiveUnreachableChecks >= 3) {
+                                handleUnexpectedTvDisconnect("TV turned off or disconnected")
+                                break
                             }
                         }
                     }
@@ -2276,6 +2610,9 @@ class CastManager(context: Context) {
 
     fun release() {
         googleCastConnectTimeoutJob?.cancel()
+        suspendTimeoutJob?.cancel()
+        prewarmConnectJob?.cancel()
+        prewarmedMediaCache = null
         stopDiscovery()
         stopProgressPolling()
         castLoadJob?.cancel()
@@ -2295,8 +2632,82 @@ class CastManager(context: Context) {
         scope.cancel()
     }
 
+    internal enum class TrackFinishDecision {
+        IGNORE,
+        ADVANCE_TO_NEXT,
+        RECOVER_ERROR_FALLBACK,
+        RECOVER_PREMATURE_FINISH
+    }
+
     companion object {
         const val LYRICS_TRACK_ID = 1L
+
+        /**
+         * Pure decision logic for Chromecast `PLAYER_STATE_IDLE` transitions.
+         * Guarantees:
+         * 1. Stale outgoing track statuses (mismatched songId, stale mediaSessionId, or inside load grace window)
+         *    NEVER skip the newly queued track.
+         * 2. Premature `IDLE_REASON_FINISHED` (e.g. right after rendering frame 0 at 0:00 of a full song)
+         *    triggers in-place recovery/retry instead of skipping the user's queued song!
+         * 3. Genuine natural track endings near EOF deterministically advance to the latest queue next track.
+         */
+        internal fun evaluateTrackFinishDecision(
+            activeSongId: Long,
+            remoteSongId: Long?,
+            idleReason: Int,
+            inLoadGraceWindow: Boolean,
+            isStaleMediaSession: Boolean,
+            wasPlayingSinceLoad: Boolean,
+            confirmedPosMs: Long,
+            durationMs: Long,
+            usingHlsVideo: Boolean,
+            alreadyFellBackFromHls: Boolean
+        ): TrackFinishDecision {
+            if (isStaleMediaSession) return TrackFinishDecision.IGNORE
+            if (remoteSongId != null && remoteSongId != activeSongId) return TrackFinishDecision.IGNORE
+
+            val isShortTrack = durationMs in 1L..15_000L
+            val nearEndThresholdMs = when {
+                durationMs <= 0L -> Long.MAX_VALUE
+                isShortTrack -> (durationMs - 3_500L).coerceAtLeast(0L)
+                else -> (durationMs - 12_000L).coerceAtLeast((durationMs * 75L) / 100L)
+            }
+            val reachedNearEnd = when {
+                durationMs <= 0L -> false
+                isShortTrack -> wasPlayingSinceLoad || confirmedPosMs >= nearEndThresholdMs
+                else -> confirmedPosMs >= nearEndThresholdMs
+            }
+
+            if (idleReason == MediaStatus.IDLE_REASON_ERROR &&
+                usingHlsVideo &&
+                !alreadyFellBackFromHls &&
+                !reachedNearEnd
+            ) {
+                return TrackFinishDecision.RECOVER_ERROR_FALLBACK
+            }
+
+            if (inLoadGraceWindow) return TrackFinishDecision.IGNORE
+
+            if (idleReason == MediaStatus.IDLE_REASON_CANCELED ||
+                idleReason == MediaStatus.IDLE_REASON_INTERRUPTED
+            ) {
+                return TrackFinishDecision.IGNORE
+            }
+
+            if (idleReason == MediaStatus.IDLE_REASON_FINISHED) {
+                return if (reachedNearEnd) {
+                    TrackFinishDecision.ADVANCE_TO_NEXT
+                } else {
+                    TrackFinishDecision.RECOVER_PREMATURE_FINISH
+                }
+            }
+
+            if (wasPlayingSinceLoad && reachedNearEnd) {
+                return TrackFinishDecision.ADVANCE_TO_NEXT
+            }
+
+            return TrackFinishDecision.IGNORE
+        }
 
         @Volatile
         var activeInstance: CastManager? = null
