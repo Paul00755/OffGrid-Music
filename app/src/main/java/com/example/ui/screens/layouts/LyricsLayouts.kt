@@ -22,9 +22,14 @@ import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.HelpOutline
+import androidx.compose.material.icons.automirrored.filled.InsertDriveFile
+import androidx.compose.material.icons.automirrored.filled.KeyboardArrowRight
 import androidx.compose.material.icons.filled.*
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
@@ -52,6 +57,7 @@ import com.example.service.transcription.AudioTranscribeMode
 import com.example.service.transcription.TranscribeLanguage
 import com.example.service.transcription.TranscribeLyricsPreview
 import com.example.ui.components.AlbumArtView
+import com.example.ui.components.GeminiApiKeyGuideDialog
 import com.example.ui.components.LyricsOffsetDialog
 import com.example.ui.components.TranscribeLanguageDialog
 import com.example.ui.components.TranscribePreviewDialog
@@ -123,6 +129,7 @@ fun AlternateLyricsPanel(
     }
     var showOffsetDialog by remember { mutableStateOf(false) }
     var showTranscribeDialog by remember { mutableStateOf(false) }
+    var showApiKeyGuideDialog by remember { mutableStateOf(false) }
     var transcribeDialogInitialMode by remember { mutableStateOf(AudioTranscribeMode.TRANSLATE) }
 
     val syncedLines = remember(currentLyrics) {
@@ -818,7 +825,7 @@ fun AlternateLyricsPanel(
                                 onClick = onPickLrcFile,
                                 border = BorderStroke(1.dp, BentoPrimary.copy(alpha = 0.6f))
                             ) {
-                                Icon(Icons.Default.InsertDriveFile, contentDescription = null, tint = BentoPrimary, modifier = Modifier.size(16.dp))
+                                Icon(Icons.AutoMirrored.Filled.InsertDriveFile, contentDescription = null, tint = BentoPrimary, modifier = Modifier.size(16.dp))
                                 Spacer(modifier = Modifier.width(6.dp))
                                 Text("Pick .LRC", fontSize = 12.sp, color = BentoPrimary)
                             }
@@ -837,7 +844,10 @@ fun AlternateLyricsPanel(
             } else {
                 // Loading / Empty state
                 Column(
-                    modifier = Modifier.fillMaxSize(),
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .verticalScroll(rememberScrollState())
+                        .padding(horizontal = 12.dp, vertical = 12.dp),
                     horizontalAlignment = Alignment.CenterHorizontally,
                     verticalArrangement = Arrangement.Center
                 ) {
@@ -862,14 +872,26 @@ fun AlternateLyricsPanel(
                         )
                         Spacer(modifier = Modifier.height(8.dp))
                         Text(
-                            text = "No lyrics available for this track.",
-                            fontSize = 13.sp,
-                            fontWeight = FontWeight.Medium,
+                            text = "No lyrics found for this track",
+                            fontSize = 14.5.sp,
+                            fontWeight = FontWeight.SemiBold,
+                            color = primaryInk,
+                            textAlign = TextAlign.Center,
+                            modifier = Modifier.padding(horizontal = 12.dp)
+                        )
+                        Spacer(modifier = Modifier.height(6.dp))
+                        Text(
+                            text = "Try searching manually with the exact song name spelling, or add your Gemini API key in Settings → Audio & Sound to transcribe the audio and get lyrics in your desired language.",
+                            fontSize = 12.5.sp,
+                            lineHeight = 18.sp,
+                            fontWeight = FontWeight.Normal,
                             color = secondaryInk,
                             textAlign = TextAlign.Center,
-                            modifier = Modifier.padding(horizontal = 16.dp)
+                            modifier = Modifier
+                                .widthIn(max = 360.dp)
+                                .padding(horizontal = 10.dp)
                         )
-                        Spacer(modifier = Modifier.height(12.dp))
+                        Spacer(modifier = Modifier.height(14.dp))
                         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                             Button(
                                 onClick = onForceFetchLyrics,
@@ -885,7 +907,7 @@ fun AlternateLyricsPanel(
                                 colors = ButtonDefaults.buttonColors(containerColor = surfaceBg),
                                 border = BorderStroke(1.dp, borderStrokeColor)
                             ) {
-                                Icon(Icons.Default.InsertDriveFile, contentDescription = null, tint = primaryInk, modifier = Modifier.size(16.dp))
+                                Icon(Icons.AutoMirrored.Filled.InsertDriveFile, contentDescription = null, tint = primaryInk, modifier = Modifier.size(16.dp))
                                 Spacer(modifier = Modifier.width(6.dp))
                                 Text("Local .LRC", fontSize = 12.sp, color = primaryInk)
                             }
@@ -915,9 +937,63 @@ fun AlternateLyricsPanel(
                                 Text("Transcribe Audio (♪)", fontSize = 12.sp, color = BentoPrimary, fontWeight = FontWeight.Bold)
                             }
                         }
+                        Spacer(modifier = Modifier.height(12.dp))
+                        Surface(
+                            onClick = {
+                                HapticUtils.performClickHaptic(context)
+                                showApiKeyGuideDialog = true
+                            },
+                            shape = RoundedCornerShape(12.dp),
+                            color = BentoPrimary.copy(alpha = if (isDarkTheme) 0.14f else 0.09f),
+                            border = BorderStroke(1.dp, BentoPrimary.copy(alpha = 0.34f)),
+                            modifier = Modifier
+                                .widthIn(max = 340.dp)
+                                .fillMaxWidth()
+                                .defaultMinSize(minHeight = 48.dp)
+                                .testTag("lyrics_how_to_find_api_key_button")
+                        ) {
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(horizontal = 12.dp, vertical = 10.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.SpaceBetween
+                            ) {
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                    modifier = Modifier.weight(1f)
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.AutoMirrored.Filled.HelpOutline,
+                                        contentDescription = null,
+                                        tint = BentoPrimary,
+                                        modifier = Modifier.size(17.dp)
+                                    )
+                                    Text(
+                                        text = "How do I add / find my Gemini API key?",
+                                        fontSize = 12.5.sp,
+                                        fontWeight = FontWeight.SemiBold,
+                                        color = BentoPrimary
+                                    )
+                                }
+                                Icon(
+                                    imageVector = Icons.AutoMirrored.Filled.KeyboardArrowRight,
+                                    contentDescription = "Open API key instructions",
+                                    tint = BentoPrimary,
+                                    modifier = Modifier.size(18.dp)
+                                )
+                            }
+                        }
                     }
                 }
             }
+        }
+
+        if (showApiKeyGuideDialog) {
+            GeminiApiKeyGuideDialog(
+                onDismiss = { showApiKeyGuideDialog = false }
+            )
         }
 
         if (showTranscribeDialog) {

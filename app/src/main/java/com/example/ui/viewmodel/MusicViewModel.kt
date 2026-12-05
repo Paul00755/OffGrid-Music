@@ -789,6 +789,7 @@ class MusicViewModel(application: Application) : AndroidViewModel(application) {
     val miniPlayerCircularArt: StateFlow<Boolean> = preferences.miniPlayerCircularArt.stateIn(viewModelScope, SharingStarted.Eagerly, preferences.getMiniPlayerCircularArtSync())
     val gaplessPlayback: StateFlow<Boolean> = preferences.gaplessPlayback.stateIn(viewModelScope, SharingStarted.Eagerly, preferences.getGaplessPlaybackSync())
     val normalizeAudio: StateFlow<Boolean> = preferences.normalizeAudio.stateIn(viewModelScope, SharingStarted.Eagerly, preferences.getNormalizeAudioSync())
+    val voiceBoost: StateFlow<Boolean> = preferences.voiceBoost.stateIn(viewModelScope, SharingStarted.Eagerly, preferences.getVoiceBoostSync())
     val autoPlayOnHeadphoneConnection: StateFlow<Boolean> = preferences.autoPlayOnHeadphoneConnection.stateIn(viewModelScope, SharingStarted.Eagerly, preferences.getAutoPlayOnHeadphoneConnectionSync())
     val autoPlayOnAppStartup: StateFlow<Boolean> = preferences.autoPlayOnAppStartup.stateIn(viewModelScope, SharingStarted.Eagerly, preferences.getAutoPlayOnAppStartupSync())
     val addToQueuePosition: StateFlow<String> = preferences.addToQueuePosition.stateIn(viewModelScope, SharingStarted.Eagerly, preferences.getAddToQueuePositionSync())
@@ -1168,6 +1169,7 @@ class MusicViewModel(application: Application) : AndroidViewModel(application) {
                     homeLayout.equals("STUDIO_DASHBOARD", ignoreCase = true)
             }.distinctUntilChanged()
 
+            @OptIn(kotlinx.coroutines.ExperimentalCoroutinesApi::class)
             val targetSongWithArtSignalFlow = targetSongFlow.flatMapLatest { song ->
                 if (song == null) {
                     kotlinx.coroutines.flow.flowOf(Pair<Song?, Long>(null, 0L))
@@ -1234,6 +1236,11 @@ class MusicViewModel(application: Application) : AndroidViewModel(application) {
         viewModelScope.launch {
             normalizeAudio.collect { enabled ->
                 playbackManager.isNormalizeAudioEnabled = enabled
+            }
+        }
+        viewModelScope.launch {
+            voiceBoost.collect { enabled ->
+                playbackManager.isVoiceBoostEnabled = enabled
             }
         }
         viewModelScope.launch {
@@ -1656,6 +1663,12 @@ class MusicViewModel(application: Application) : AndroidViewModel(application) {
         playbackManager.isNormalizeAudioEnabled = enabled
         viewModelScope.launch {
             withContext(kotlinx.coroutines.NonCancellable) { preferences.setNormalizeAudio(enabled) }
+        }
+    }
+    fun setVoiceBoost(enabled: Boolean) {
+        playbackManager.isVoiceBoostEnabled = enabled
+        viewModelScope.launch {
+            withContext(kotlinx.coroutines.NonCancellable) { preferences.setVoiceBoost(enabled) }
         }
     }
     fun setFadeInMs(ms: Int) {

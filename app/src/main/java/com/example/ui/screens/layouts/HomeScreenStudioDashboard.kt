@@ -106,7 +106,7 @@ fun HomeScreenStudioDashboard(
     }
     val dualPalette by produceState(
         initialValue = cachedDual ?: Pair(fallbackPrimary, fallbackSecondary),
-        keys = arrayOf(currentSong?.id, currentSong?.artworkUri, glassConfig.isDynamicArtworkEnabled, fallbackPrimary)
+        keys = arrayOf<Any?>(currentSong?.id, currentSong?.artworkUri, glassConfig.isDynamicArtworkEnabled, fallbackPrimary)
     ) {
         if (!glassConfig.isDynamicArtworkEnabled) {
             value = Pair(fallbackPrimary, fallbackSecondary)

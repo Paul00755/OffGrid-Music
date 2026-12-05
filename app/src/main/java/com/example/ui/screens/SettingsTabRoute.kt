@@ -51,6 +51,7 @@ private data class SettingsCacheAndDbBundle(
 private data class SettingsAudioAndPlaybackBundle(
     val gapless: Boolean,
     val normalize: Boolean,
+    val voiceBoost: Boolean,
     val autoPlayHeadphone: Boolean,
     val autoPlayStartup: Boolean,
     val pauseOnZeroVol: Boolean,
@@ -197,6 +198,7 @@ private fun rememberSettingsAudioAndPlaybackBundle(viewModel: MusicViewModel): S
     return SettingsAudioAndPlaybackBundle(
         gapless = viewModel.gaplessPlayback.collectAsState().value,
         normalize = viewModel.normalizeAudio.collectAsState().value,
+        voiceBoost = viewModel.voiceBoost.collectAsState().value,
         autoPlayHeadphone = viewModel.autoPlayOnHeadphoneConnection.collectAsState().value,
         autoPlayStartup = viewModel.autoPlayOnAppStartup.collectAsState().value,
         pauseOnZeroVol = viewModel.pauseOnZeroVolume.collectAsState().value,
@@ -440,6 +442,8 @@ fun SettingsTabRoute(
         onSetGaplessPlayback = viewModel::setGaplessPlayback,
         normalizeAudio = audio.normalize,
         onSetNormalizeAudio = viewModel::setNormalizeAudio,
+        voiceBoost = audio.voiceBoost,
+        onSetVoiceBoost = viewModel::setVoiceBoost,
         autoPlayOnHeadphoneConnection = audio.autoPlayHeadphone,
         onSetAutoPlayOnHeadphoneConnection = viewModel::setAutoPlayOnHeadphoneConnection,
         autoPlayOnAppStartup = audio.autoPlayStartup,

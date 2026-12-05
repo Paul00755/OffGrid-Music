@@ -252,9 +252,11 @@ class PlaybackManager(
     private var preDuckVolume: Float = 1.0f
     @Volatile
     private var duckTargetVolume: Float = AudioFocusManager.DEFAULT_NOTIFICATION_DUCK_VOLUME
+    val voiceBoostProcessor = VoiceBoostAudioProcessor()
     val stereoBalanceProcessor = StereoBalanceAudioProcessor()
     val audioNormalizerProcessor = AudioNormalizerProcessor()
 
+    val crossfadeVoiceBoostProcessor = VoiceBoostAudioProcessor()
     val crossfadeStereoBalanceProcessor = StereoBalanceAudioProcessor()
     val crossfadeNormalizerProcessor = AudioNormalizerProcessor()
 
@@ -264,6 +266,13 @@ class PlaybackManager(
 
     private var postCallResumeJob: Job? = null
 
+    var isVoiceBoostEnabled: Boolean = false
+        set(value) {
+            field = value
+            voiceBoostProcessor.isEnabled = value
+            crossfadeVoiceBoostProcessor.isEnabled = value
+        }
+
     var isNormalizeAudioEnabled: Boolean = false
         set(value) {
             field = value
@@ -271,6 +280,10 @@ class PlaybackManager(
             crossfadeNormalizerProcessor.isEnabled = value
             if (value) {
                 val st = _playbackState.value
+                st.currentSong?.let { active ->
+                    audioNormalizerProcessor.setTrack(active.id, active.path)
+                    crossfadeNormalizerProcessor.setTrack(active.id, active.path)
+                }
                 triggerQueueLoudnessAnalysis(st.queue, st.queueIndex)
             } else {
                 queueLoudnessAnalyzer.cancel()
@@ -291,8 +304,10 @@ class PlaybackManager(
             enableFloatOutput: Boolean,
             enableAudioTrackPlaybackParams: Boolean
         ): androidx.media3.exoplayer.audio.AudioSink {
+            // VoiceBoost runs BEFORE StereoBalance (needs untouched center Mid = (L+R)/2)
+            // and BEFORE AudioNormalizer (so Normalize Audio acts as final loudness & peak-safe stage)
             return androidx.media3.exoplayer.audio.DefaultAudioSink.Builder(context)
-                .setAudioProcessors(arrayOf(stereoBalanceProcessor, audioNormalizerProcessor))
+                .setAudioProcessors(arrayOf(voiceBoostProcessor, stereoBalanceProcessor, audioNormalizerProcessor))
                 .build()
         }
     }
@@ -341,7 +356,7 @@ class PlaybackManager(
             enableAudioTrackPlaybackParams: Boolean
         ): androidx.media3.exoplayer.audio.AudioSink {
             return androidx.media3.exoplayer.audio.DefaultAudioSink.Builder(context)
-                .setAudioProcessors(arrayOf(crossfadeStereoBalanceProcessor, crossfadeNormalizerProcessor))
+                .setAudioProcessors(arrayOf(crossfadeVoiceBoostProcessor, crossfadeStereoBalanceProcessor, crossfadeNormalizerProcessor))
                 .build()
         }
     }
@@ -1150,6 +1165,7 @@ class PlaybackManager(
                         player.prepare()
                     }
                 }
+                @Suppress("DEPRECATION")
                 return super.onPlayerCommandRequest(session, controller, playerCommand)
             }
 
@@ -3578,6 +3594,11 @@ class PlaybackManager(
         scope.launch {
             userPreferences.normalizeAudio.collect { enabled ->
                 isNormalizeAudioEnabled = enabled
+            }
+        }
+        scope.launch {
+            userPreferences.voiceBoost.collect { enabled ->
+                isVoiceBoostEnabled = enabled
             }
         }
         scope.launch {

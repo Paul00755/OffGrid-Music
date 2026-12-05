@@ -17,6 +17,10 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.automirrored.filled.FormatListBulleted
 import androidx.compose.material.icons.automirrored.filled.QueueMusic
+import androidx.compose.material.icons.automirrored.filled.TrendingUp
+import androidx.compose.material.icons.automirrored.filled.ViewList
+import androidx.compose.material.icons.automirrored.filled.VolumeDown
+import androidx.compose.material.icons.automirrored.filled.VolumeUp
 import androidx.compose.material.icons.filled.*
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
@@ -26,6 +30,7 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.graphicsLayer
@@ -53,7 +58,10 @@ import com.example.ui.theme.*
 import com.example.util.HapticUtils
 import kotlinx.coroutines.launch
 import java.util.Locale
+import kotlin.math.PI
 import kotlin.math.absoluteValue
+import kotlin.math.cos
+import kotlin.math.sin
 
 enum class LayoutStudioTab(val id: String, val label: String) {
     NOW_PLAYING("NOW_PLAYING", "Now Playing"),
@@ -1170,11 +1178,11 @@ private fun LiveNowPlayingMockup(
 
                     if (showVolumeBar) {
                         Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-                            Icon(Icons.Default.VolumeDown, null, tint = palette.textSecondary, modifier = Modifier.size(9.dp))
+                            Icon(Icons.AutoMirrored.Filled.VolumeDown, null, tint = palette.textSecondary, modifier = Modifier.size(9.dp))
                             Box(modifier = Modifier.weight(1f).height(2.5.dp).clip(CircleShape).background(palette.textPrimary.copy(alpha = 0.22f))) {
                                 Box(modifier = Modifier.fillMaxWidth(0.68f).fillMaxHeight().background(palette.accent))
                             }
-                            Icon(Icons.Default.VolumeUp, null, tint = palette.textSecondary, modifier = Modifier.size(9.dp))
+                            Icon(Icons.AutoMirrored.Filled.VolumeUp, null, tint = palette.textSecondary, modifier = Modifier.size(9.dp))
                         }
                     }
 
@@ -1220,179 +1228,384 @@ private fun LiveNowPlayingMockup(
         }
 
         NowPlayingLayout.VINYL_TURNTABLE -> {
-            // Exact Vinyl Turntable screenshot structure:
-            // Top bar: Circle KeyboardArrowDown | center pill "• VINYL TURNTABLE • 33⅓ RPM" + "Phone speaker" | circles (QueueMusic, MoreVert)
-            // Turntable Plinth card with 4 corner screws, spinning platter + tonearm + bottom-left red dot "QUARTZ LOCK"
-            // Console card: Title + "Artist • Album" + circle Favorite + waveform + timestamps
-            // Transport: Shuffle, circle SkipPrevious, accent circle Play/Pause, circle SkipNext, Repeat
-            // Bottom 3 equal labeled pill buttons: Lyrics, Output, Sleep
-            Column(
-                modifier = Modifier.fillMaxSize().padding(horizontal = 10.dp, vertical = 6.dp),
-                horizontalAlignment = Alignment.CenterHorizontally,
-                verticalArrangement = Arrangement.SpaceBetween
+            // Current Audiophile Vinyl Turntable design:
+            // Deep obsidian stage with soft studio-lit radial accent aura behind floating vinyl disc
+            // Top bar: Circle KeyboardArrowDown | centered frosted pill (dot + "33⅓ RPM · STANDBY/SPINNING" + "Phone speaker") | circles (QueueMusic, MoreVert)
+            // Floating grooved vinyl platter with strobe rim dots, circular center artwork label, spindle hole, and curved silver tonearm
+            // Clean unboxed metadata row (Title, Artist • Album, MP3 • 44.1 kHz • 320 kbps) + circular Favorite orb
+            // Expressive wavy progress line + timestamps
+            // Clean unboxed transport row (accent Shuffle, Previous, large circular accent Play/Pause, Next, Repeat)
+            // Unified frosted bottom utility dock pill: Lyrics | Output | Sleep
+            val vinylStageBase = Color(0xFF0A0A0E)
+            val vinylInk = Color(0xFFF6F6FA)
+            val vinylSubInk = vinylInk.copy(alpha = 0.68f)
+            val vinylSubtleInk = vinylInk.copy(alpha = 0.48f)
+            val vinylFrostedBg = Color.White.copy(alpha = 0.08f)
+            val vinylFrostedBorder = Color.White.copy(alpha = 0.14f)
+            val vinylAccent = lerp(palette.accent, Color.White, 0.18f)
+            val vinylOnAccent = if (vinylAccent.luminance() > 0.52f) Color(0xFF0E0E12) else Color.White
+
+            Box(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .background(vinylStageBase)
             ) {
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    Box(modifier = Modifier.size(18.dp).clip(CircleShape).background(palette.cardBg).border(0.5.dp, palette.cardBorder, CircleShape), contentAlignment = Alignment.Center) {
-                        Icon(Icons.Default.KeyboardArrowDown, null, tint = palette.textPrimary, modifier = Modifier.size(11.dp))
-                    }
-                    Column(horizontalAlignment = Alignment.CenterHorizontally) {
-                        Surface(shape = RoundedCornerShape(999.dp), color = palette.cardBg, border = BorderStroke(0.5.dp, palette.cardBorder)) {
-                            Text("• VINYL TURNTABLE • 33⅓ RPM", fontSize = 5.5.sp, fontWeight = FontWeight.Bold, fontFamily = FontFamily.Monospace, color = palette.accent, modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp))
-                        }
-                        Text("Phone speaker", fontSize = 6.sp, color = palette.textSecondary)
-                    }
-                    Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-                        Box(modifier = Modifier.size(18.dp).clip(CircleShape).background(palette.cardBg).border(0.5.dp, palette.cardBorder, CircleShape), contentAlignment = Alignment.Center) {
-                            Icon(Icons.AutoMirrored.Filled.QueueMusic, null, tint = palette.textPrimary, modifier = Modifier.size(10.dp))
-                        }
-                        Box(modifier = Modifier.size(18.dp).clip(CircleShape).background(palette.cardBg).border(0.5.dp, palette.cardBorder, CircleShape), contentAlignment = Alignment.Center) {
-                            Icon(Icons.Default.MoreVert, null, tint = palette.textPrimary, modifier = Modifier.size(10.dp))
-                        }
-                    }
+                Canvas(modifier = Modifier.fillMaxSize()) {
+                    val auraCenter = Offset(size.width * 0.5f, size.height * 0.34f)
+                    drawCircle(
+                        brush = Brush.radialGradient(
+                            colors = listOf(
+                                palette.accent.copy(alpha = 0.34f),
+                                palette.accent.copy(alpha = 0.14f),
+                                Color.Transparent
+                            ),
+                            center = auraCenter,
+                            radius = size.maxDimension * 0.62f
+                        ),
+                        radius = size.maxDimension * 0.62f,
+                        center = auraCenter
+                    )
                 }
 
-                // Turntable Plinth Card with corner screws, platter, tonearm, QUARTZ LOCK
-                Surface(
-                    shape = RoundedCornerShape(14.dp),
-                    color = palette.cardBg,
-                    border = BorderStroke(0.7.dp, palette.cardBorder),
-                    modifier = Modifier.fillMaxWidth().height(120.dp)
+                Column(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .padding(horizontal = 10.dp, vertical = 7.dp),
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                    verticalArrangement = Arrangement.SpaceBetween
                 ) {
-                    Box(modifier = Modifier.fillMaxSize().padding(6.dp)) {
-                        // Corner screws + tonearm
-                        Canvas(modifier = Modifier.fillMaxSize()) {
-                            val pad = 3.dp.toPx()
-                            val screwColor = palette.textSecondary.copy(alpha = 0.45f)
-                            listOf(
-                                Offset(pad, pad),
-                                Offset(size.width - pad, pad),
-                                Offset(pad, size.height - pad),
-                                Offset(size.width - pad, size.height - pad)
-                            ).forEach { drawCircle(screwColor, radius = 1.6.dp.toPx(), center = it) }
-
-                            val pivot = Offset(size.width * 0.86f, size.height * 0.18f)
-                            val tip = Offset(size.width * 0.64f, size.height * 0.62f)
-                            drawCircle(color = Color(0xFFB8C0D0), radius = 4.dp.toPx(), center = pivot)
-                            drawLine(color = Color(0xFFD5DCE8), start = pivot, end = tip, strokeWidth = 2.dp.toPx(), cap = StrokeCap.Round)
-                        }
-
-                        // Spinning Vinyl Platter
+                    // 1. Minimal Audiophile Header
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
                         Box(
                             modifier = Modifier
-                                .align(Alignment.Center)
-                                .size(98.dp)
+                                .size(20.dp)
                                 .clip(CircleShape)
-                                .background(Brush.radialGradient(listOf(Color(0xFF282C38), Color(0xFF0A0B10))))
-                                .border(1.5.dp, palette.accent.copy(alpha = 0.45f), CircleShape),
+                                .background(vinylFrostedBg)
+                                .border(0.6.dp, vinylFrostedBorder, CircleShape),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Icon(Icons.Default.KeyboardArrowDown, null, tint = vinylInk, modifier = Modifier.size(11.dp))
+                        }
+
+                        Surface(
+                            shape = RoundedCornerShape(999.dp),
+                            color = vinylFrostedBg,
+                            border = BorderStroke(0.6.dp, vinylFrostedBorder)
+                        ) {
+                            Row(
+                                modifier = Modifier.padding(horizontal = 7.dp, vertical = 3.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(4.dp)
+                            ) {
+                                Box(
+                                    modifier = Modifier
+                                        .size(3.5.dp)
+                                        .clip(CircleShape)
+                                        .background(if (liveCtx.isPlaying) vinylAccent else vinylSubtleInk)
+                                )
+                                Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                                    Text(
+                                        text = if (liveCtx.isPlaying) "33⅓ RPM · SPINNING" else "33⅓ RPM · STANDBY",
+                                        fontSize = 4.6.sp,
+                                        fontWeight = FontWeight.Bold,
+                                        fontFamily = FontFamily.Monospace,
+                                        letterSpacing = 0.5.sp,
+                                        color = vinylSubtleInk,
+                                        maxLines = 1
+                                    )
+                                    Text(
+                                        text = "Phone speaker",
+                                        fontSize = 6.2.sp,
+                                        fontWeight = FontWeight.Medium,
+                                        color = vinylInk,
+                                        maxLines = 1
+                                    )
+                                }
+                            }
+                        }
+
+                        Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                            Box(
+                                modifier = Modifier
+                                    .size(20.dp)
+                                    .clip(CircleShape)
+                                    .background(vinylFrostedBg)
+                                    .border(0.6.dp, vinylFrostedBorder, CircleShape),
+                                contentAlignment = Alignment.Center
+                            ) {
+                                Icon(Icons.AutoMirrored.Filled.QueueMusic, null, tint = vinylInk, modifier = Modifier.size(10.dp))
+                            }
+                            Box(
+                                modifier = Modifier
+                                    .size(20.dp)
+                                    .clip(CircleShape)
+                                    .background(vinylFrostedBg)
+                                    .border(0.6.dp, vinylFrostedBorder, CircleShape),
+                                contentAlignment = Alignment.Center
+                            ) {
+                                Icon(Icons.Default.MoreVert, null, tint = vinylInk, modifier = Modifier.size(10.dp))
+                            }
+                        }
+                    }
+
+                    // 2. Floating Vinyl Platter + Curved Metallic Tonearm (no boxy plinth)
+                    Box(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(132.dp),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        // Grooved Vinyl Disc with outer strobe dots + circular artwork center label
+                        Box(
+                            modifier = Modifier
+                                .size(116.dp)
+                                .clip(CircleShape)
+                                .background(
+                                    Brush.radialGradient(
+                                        colors = listOf(Color(0xFF1F222A), Color(0xFF0A0B0F), Color(0xFF151820))
+                                    )
+                                )
+                                .border(1.2.dp, Color.White.copy(alpha = 0.14f), CircleShape),
                             contentAlignment = Alignment.Center
                         ) {
                             Canvas(modifier = Modifier.fillMaxSize()) {
                                 val cx = size.width / 2f
                                 val cy = size.height / 2f
-                                listOf(0.42f, 0.35f, 0.28f).forEach { rFrac ->
-                                    drawCircle(Color.White.copy(alpha = 0.09f), radius = size.minDimension * rFrac, center = Offset(cx, cy), style = Stroke(width = 0.7.dp.toPx()))
+                                val r = size.minDimension / 2f
+                                // Subtle strobe dots along outer bezel rim
+                                val dotRadius = r * 0.945f
+                                val dotCount = 36
+                                for (i in 0 until dotCount) {
+                                    val angle = (2.0 * PI * i / dotCount)
+                                    val dx = cx + (cos(angle) * dotRadius).toFloat()
+                                    val dy = cy + (sin(angle) * dotRadius).toFloat()
+                                    drawCircle(
+                                        color = Color.White.copy(alpha = 0.22f),
+                                        radius = 0.85.dp.toPx(),
+                                        center = Offset(dx, dy)
+                                    )
+                                }
+                                // Concentric micro-grooves
+                                listOf(0.86f, 0.78f, 0.70f, 0.62f, 0.54f).forEach { frac ->
+                                    drawCircle(
+                                        color = Color.White.copy(alpha = 0.08f),
+                                        radius = r * frac,
+                                        center = Offset(cx, cy),
+                                        style = Stroke(width = 0.55.dp.toPx())
+                                    )
                                 }
                             }
+                            // Circular center album label with spindle hole
                             Box(
-                                modifier = Modifier.size(42.dp).clip(CircleShape).border(1.dp, Color.White.copy(alpha = 0.25f), CircleShape),
+                                modifier = Modifier
+                                    .size(46.dp)
+                                    .clip(CircleShape)
+                                    .border(1.dp, Color.White.copy(alpha = 0.22f), CircleShape),
                                 contentAlignment = Alignment.Center
                             ) {
                                 MockArtworkSurface(song, !useLive, palette, 999, Modifier.fillMaxSize(), 16.dp)
-                                Box(modifier = Modifier.size(7.dp).clip(CircleShape).background(Color(0xFF0A0B10)))
+                                Box(
+                                    modifier = Modifier
+                                        .size(8.dp)
+                                        .clip(CircleShape)
+                                        .background(Color(0xFF0C0D12))
+                                        .border(1.dp, Color(0xFFD6DCE8), CircleShape)
+                                )
                             }
                         }
 
-                        // Bottom-left red dot QUARTZ LOCK
-                        Row(
-                            modifier = Modifier.align(Alignment.BottomStart).padding(start = 5.dp, bottom = 3.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(3.dp)
-                        ) {
-                            Box(modifier = Modifier.size(4.dp).clip(CircleShape).background(Color(0xFFFF4D4F)))
-                            Text("QUARTZ LOCK", fontSize = 5.sp, fontWeight = FontWeight.Bold, fontFamily = FontFamily.Monospace, color = palette.textSecondary)
+                        // Curved Metallic Tonearm + Gimbal Pivot on top-right
+                        Canvas(modifier = Modifier.fillMaxSize()) {
+                            val pivot = Offset(size.width * 0.80f, size.height * 0.19f)
+                            // Outer gimbal housing
+                            drawCircle(
+                                color = Color(0xFF2B2F3A),
+                                radius = 11.dp.toPx(),
+                                center = pivot
+                            )
+                            drawCircle(
+                                color = Color.White.copy(alpha = 0.16f),
+                                radius = 11.dp.toPx(),
+                                center = pivot,
+                                style = Stroke(width = 0.8.dp.toPx())
+                            )
+                            // Counterweight top cap
+                            drawLine(
+                                color = Color(0xFF9EA6B6),
+                                start = Offset(pivot.x, pivot.y - 10.dp.toPx()),
+                                end = Offset(pivot.x, pivot.y - 4.dp.toPx()),
+                                strokeWidth = 3.2.dp.toPx(),
+                                cap = StrokeCap.Butt
+                            )
+                            // Inner chrome pivot ring
+                            drawCircle(
+                                color = Color(0xFFD5DCE8),
+                                radius = 4.2.dp.toPx(),
+                                center = pivot
+                            )
+                            drawCircle(
+                                color = Color(0xFF14161D),
+                                radius = 2.dp.toPx(),
+                                center = pivot
+                            )
+                            // Curved S-style tonearm tube reaching onto outer groove
+                            val elbow = Offset(size.width * 0.80f, size.height * 0.56f)
+                            val tip = Offset(size.width * 0.69f, size.height * 0.77f)
+                            val armPath = Path().apply {
+                                moveTo(pivot.x, pivot.y + 3.dp.toPx())
+                                quadraticTo(elbow.x, elbow.y, tip.x, tip.y)
+                            }
+                            drawPath(
+                                path = armPath,
+                                color = Color(0xFFDCE2EE),
+                                style = Stroke(width = 2.dp.toPx(), cap = StrokeCap.Round)
+                            )
+                            // Headshell cartridge tip
+                            drawLine(
+                                color = Color(0xFF8F98A8),
+                                start = tip,
+                                end = Offset(tip.x - 4.dp.toPx(), tip.y + 4.dp.toPx()),
+                                strokeWidth = 2.6.dp.toPx(),
+                                cap = StrokeCap.Round
+                            )
                         }
                     }
-                }
 
-                // Console Card: Title + Artist•Album + Favorite circle + waveform + timestamps
-                Surface(
-                    shape = RoundedCornerShape(12.dp),
-                    color = palette.cardBg,
-                    border = BorderStroke(0.6.dp, palette.cardBorder),
-                    modifier = Modifier.fillMaxWidth()
-                ) {
-                    Column(modifier = Modifier.padding(horizontal = 9.dp, vertical = 7.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                        Row(modifier = Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-                            Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(1.5.dp)) {
+                    // 3. Clean Unboxed Track Metadata + Favorite Orb + Wavy Progress + Timestamps
+                    Column(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalArrangement = Arrangement.spacedBy(5.dp)
+                    ) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Column(
+                                modifier = Modifier.weight(1f),
+                                verticalArrangement = Arrangement.spacedBy(1.5.dp)
+                            ) {
                                 if (useLive && song != null) {
-                                    Text(song.displayTitle, fontSize = 10.sp, fontWeight = FontWeight.Bold, color = palette.textPrimary, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                                    Text("${song.displayArtist} • ${song.displayAlbum}", fontSize = 7.sp, color = palette.textSecondary, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                    Text(
+                                        text = song.displayTitle,
+                                        fontSize = 11.sp,
+                                        fontWeight = FontWeight.Bold,
+                                        color = vinylInk,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                    Text(
+                                        text = "${song.displayArtist} · ${song.displayAlbum}",
+                                        fontSize = 7.sp,
+                                        color = vinylSubInk,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
                                 } else {
-                                    ShadowBar(0.72f, 6.5.dp, palette.textPrimary.copy(alpha = 0.72f))
-                                    ShadowBar(0.50f, 4.5.dp, palette.textSecondary.copy(alpha = 0.45f))
+                                    ShadowBar(0.72f, 7.dp, vinylInk.copy(alpha = 0.78f))
+                                    ShadowBar(0.52f, 4.5.dp, vinylSubInk.copy(alpha = 0.50f))
                                 }
+                                Text(
+                                    text = "MP3 · 44.1 kHz · 320 kbps",
+                                    fontSize = 5.5.sp,
+                                    fontFamily = FontFamily.Monospace,
+                                    color = vinylSubtleInk,
+                                    maxLines = 1
+                                )
                             }
-                            Box(modifier = Modifier.size(18.dp).clip(CircleShape).background(palette.textPrimary.copy(alpha = 0.1f)), contentAlignment = Alignment.Center) {
-                                Icon(if (isFav) Icons.Default.Favorite else Icons.Default.FavoriteBorder, null, tint = if (isFav) BentoAccentPinkText else palette.textPrimary, modifier = Modifier.size(10.dp))
+                            Box(
+                                modifier = Modifier
+                                    .size(20.dp)
+                                    .clip(CircleShape)
+                                    .background(vinylFrostedBg)
+                                    .border(0.6.dp, vinylFrostedBorder, CircleShape),
+                                contentAlignment = Alignment.Center
+                            ) {
+                                Icon(
+                                    imageVector = if (isFav) Icons.Default.Favorite else Icons.Default.FavoriteBorder,
+                                    contentDescription = null,
+                                    tint = if (isFav) BentoAccentPinkText else vinylInk,
+                                    modifier = Modifier.size(10.dp)
+                                )
                             }
                         }
+
                         WaveformMiniPreviewCanvas(
                             styleId = waveformStyle,
-                            accentColor = palette.accent,
-                            trackColor = palette.textPrimary.copy(alpha = 0.22f),
-                            modifier = Modifier.fillMaxWidth().height(13.dp)
+                            accentColor = vinylAccent,
+                            trackColor = vinylInk.copy(alpha = 0.22f),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .height(13.dp)
                         )
-                        Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
-                            Text("1:24", fontSize = 6.sp, fontFamily = FontFamily.Monospace, color = palette.textSecondary)
-                            Text(durationLabel, fontSize = 6.sp, fontFamily = FontFamily.Monospace, color = palette.textSecondary)
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween
+                        ) {
+                            Text("2:15", fontSize = 6.sp, fontFamily = FontFamily.Monospace, color = vinylSubtleInk)
+                            Text("-$durationLabel", fontSize = 6.sp, fontFamily = FontFamily.Monospace, color = vinylSubtleInk)
                         }
                     }
-                }
 
-                // Transport: Shuffle, circle SkipPrevious, accent circle Play/Pause, circle SkipNext, Repeat
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.SpaceEvenly,
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    Icon(Icons.Default.Shuffle, null, tint = palette.textSecondary, modifier = Modifier.size(11.dp))
-                    Box(modifier = Modifier.size(22.dp).clip(CircleShape).background(palette.cardBg).border(0.5.dp, palette.cardBorder, CircleShape), contentAlignment = Alignment.Center) {
-                        Icon(Icons.Default.SkipPrevious, null, tint = palette.textPrimary, modifier = Modifier.size(13.dp))
-                    }
-                    Box(modifier = Modifier.size(30.dp).clip(CircleShape).background(palette.accent), contentAlignment = Alignment.Center) {
-                        Icon(playIcon, null, tint = palette.onAccent, modifier = Modifier.size(16.dp))
-                    }
-                    Box(modifier = Modifier.size(22.dp).clip(CircleShape).background(palette.cardBg).border(0.5.dp, palette.cardBorder, CircleShape), contentAlignment = Alignment.Center) {
-                        Icon(Icons.Default.SkipNext, null, tint = palette.textPrimary, modifier = Modifier.size(13.dp))
-                    }
-                    Icon(Icons.Default.Repeat, null, tint = palette.textSecondary, modifier = Modifier.size(11.dp))
-                }
-
-                // Bottom 3 equal labeled buttons: Lyrics, Output, Sleep
-                Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(5.dp)) {
-                    listOf(
-                        Icons.Default.Lyrics to "Lyrics",
-                        Icons.Default.SpeakerGroup to "Output",
-                        Icons.Default.Bedtime to "Sleep"
-                    ).forEach { (icon, lbl) ->
-                        Surface(
-                            shape = RoundedCornerShape(9.dp),
-                            color = palette.cardBg,
-                            border = BorderStroke(0.5.dp, palette.cardBorder),
-                            modifier = Modifier.weight(1f)
+                    // 4. Clean Unboxed Transport Row
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceEvenly,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Icon(Icons.Default.Shuffle, null, tint = vinylAccent, modifier = Modifier.size(11.dp))
+                        Icon(Icons.Default.SkipPrevious, null, tint = vinylInk, modifier = Modifier.size(15.dp))
+                        Box(
+                            modifier = Modifier
+                                .size(31.dp)
+                                .clip(CircleShape)
+                                .background(vinylAccent),
+                            contentAlignment = Alignment.Center
                         ) {
-                            Row(
-                                modifier = Modifier.padding(vertical = 4.dp),
-                                horizontalArrangement = Arrangement.Center,
-                                verticalAlignment = Alignment.CenterVertically
-                            ) {
-                                Icon(icon, null, tint = palette.textSecondary, modifier = Modifier.size(9.dp))
-                                Spacer(Modifier.width(3.dp))
-                                Text(lbl, fontSize = 6.5.sp, fontWeight = FontWeight.Medium, color = palette.textPrimary)
+                            Icon(playIcon, null, tint = vinylOnAccent, modifier = Modifier.size(17.dp))
+                        }
+                        Icon(Icons.Default.SkipNext, null, tint = vinylInk, modifier = Modifier.size(15.dp))
+                        Icon(Icons.Default.Repeat, null, tint = vinylInk.copy(alpha = 0.85f), modifier = Modifier.size(11.dp))
+                    }
+
+                    // 5. Unified Frosted Bottom Utility Dock Pill: Lyrics | Output | Sleep
+                    Surface(
+                        shape = RoundedCornerShape(999.dp),
+                        color = vinylFrostedBg,
+                        border = BorderStroke(0.6.dp, vinylFrostedBorder),
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(vertical = 5.dp, horizontal = 6.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            listOf(
+                                Icons.Default.Lyrics to "Lyrics",
+                                Icons.AutoMirrored.Filled.VolumeUp to "Output",
+                                Icons.Default.Bedtime to "Sleep"
+                            ).forEachIndexed { idx, (icon, lbl) ->
+                                if (idx > 0) {
+                                    Box(
+                                        modifier = Modifier
+                                            .width(0.6.dp)
+                                            .height(10.dp)
+                                            .background(vinylFrostedBorder)
+                                    )
+                                }
+                                Row(
+                                    modifier = Modifier.weight(1f),
+                                    horizontalArrangement = Arrangement.Center,
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    Icon(icon, null, tint = vinylInk, modifier = Modifier.size(8.5.dp))
+                                    Spacer(Modifier.width(3.dp))
+                                    Text(lbl, fontSize = 6.5.sp, fontWeight = FontWeight.Medium, color = vinylInk, maxLines = 1)
+                                }
                             }
                         }
                     }
@@ -2016,7 +2229,7 @@ private fun LiveHomeMockup(
                                 Column(modifier = Modifier.padding(5.dp), verticalArrangement = Arrangement.SpaceBetween) {
                                     Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
                                         Text(lbl, fontSize = 4.8.sp, fontWeight = FontWeight.Bold, color = palette.accent)
-                                        Icon(if (idx == 0) Icons.Default.CalendarToday else Icons.Default.TrendingUp, null, tint = palette.accent, modifier = Modifier.size(7.dp))
+                                        Icon(if (idx == 0) Icons.Default.CalendarToday else Icons.AutoMirrored.Filled.TrendingUp, null, tint = palette.accent, modifier = Modifier.size(7.dp))
                                     }
                                     if (isLiveStats) {
                                         Text(dur, fontSize = 8.5.sp, fontWeight = FontWeight.ExtraBold, color = palette.textPrimary, maxLines = 1)
@@ -2501,48 +2714,121 @@ private fun LivePlaylistsMockup(
     ) {
         when (layout) {
             PlaylistsLayout.BENTO_GRID -> {
-                // Exact Bento Grid header: rounded-square ArrowBack + "BENTO COLLECTIONS" / "Playlists" + 3 circles (Search, Favorite, ViewList)
-                Row(modifier = Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.SpaceBetween) {
+                // Current Bento Collections design:
+                // Header: rounded-square ArrowBack + "BENTO COLLECTIONS" / "Playlists" + 3 circles (Search, Favorite, ViewList)
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween
+                ) {
                     Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(5.dp)) {
-                        Box(modifier = Modifier.size(16.dp).clip(RoundedCornerShape(5.dp)).background(palette.cardBg).border(0.5.dp, palette.cardBorder, RoundedCornerShape(5.dp)), contentAlignment = Alignment.Center) {
+                        Box(
+                            modifier = Modifier
+                                .size(17.dp)
+                                .clip(RoundedCornerShape(6.dp))
+                                .background(palette.cardBg)
+                                .border(0.5.dp, palette.cardBorder, RoundedCornerShape(6.dp)),
+                            contentAlignment = Alignment.Center
+                        ) {
                             Icon(Icons.AutoMirrored.Filled.ArrowBack, null, tint = palette.textPrimary, modifier = Modifier.size(9.dp))
                         }
                         Column {
-                            Text("BENTO COLLECTIONS", fontSize = 5.5.sp, fontWeight = FontWeight.Bold, letterSpacing = 0.6.sp, color = palette.accent)
+                            Text("BENTO COLLECTIONS", fontSize = 5.2.sp, fontWeight = FontWeight.ExtraBold, letterSpacing = 0.6.sp, color = palette.accent)
                             Text("Playlists", fontSize = 11.sp, fontWeight = FontWeight.Bold, color = palette.textPrimary)
                         }
                     }
-                    Row(horizontalArrangement = Arrangement.spacedBy(3.dp)) {
-                        listOf(Icons.Default.Search, Icons.Default.Favorite, Icons.Default.ViewList).forEach { ic ->
-                            Box(modifier = Modifier.size(16.dp).clip(CircleShape).background(palette.cardBg).border(0.5.dp, palette.cardBorder, CircleShape), contentAlignment = Alignment.Center) {
-                                Icon(ic, null, tint = palette.textPrimary, modifier = Modifier.size(8.5.dp))
+                    Row(horizontalArrangement = Arrangement.spacedBy(3.5.dp)) {
+                        listOf(
+                            Icons.Default.Search to palette.textPrimary,
+                            Icons.Default.Favorite to palette.accent,
+                            Icons.AutoMirrored.Filled.ViewList to palette.textPrimary
+                        ).forEach { (ic, tint) ->
+                            Box(
+                                modifier = Modifier
+                                    .size(17.dp)
+                                    .clip(CircleShape)
+                                    .background(palette.cardBg)
+                                    .border(0.5.dp, palette.cardBorder, CircleShape),
+                                contentAlignment = Alignment.Center
+                            ) {
+                                Icon(ic, null, tint = tint, modifier = Modifier.size(8.5.dp))
                             }
                         }
                     }
                 }
 
-                // Asymmetric action dock: New Mix accent pill + Smart pill + FileDownload orb
-                Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(5.dp), verticalAlignment = Alignment.CenterVertically) {
-                    Surface(shape = RoundedCornerShape(999.dp), color = palette.accent, modifier = Modifier.weight(1.2f).height(20.dp)) {
-                        Row(horizontalArrangement = Arrangement.Center, verticalAlignment = Alignment.CenterVertically) {
-                            Icon(Icons.Default.Add, null, tint = palette.onAccent, modifier = Modifier.size(9.dp))
-                            Spacer(Modifier.width(2.dp))
-                            Text("New Mix", fontSize = 7.sp, fontWeight = FontWeight.Bold, color = palette.onAccent)
+                // Asymmetric Bento Action Pills: Gradient "New Mix / X curated" + Frosted "Smart / 0 rules" + Circular Import orb
+                val curatedLabel = "${livePlaylists.size.coerceAtLeast(4)} curated"
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(5.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Box(
+                        modifier = Modifier
+                            .weight(1.25f)
+                            .height(24.dp)
+                            .clip(RoundedCornerShape(999.dp))
+                            .background(
+                                Brush.horizontalGradient(
+                                    listOf(palette.accent, palette.accent.copy(alpha = 0.78f))
+                                )
+                            )
+                            .padding(horizontal = 6.dp),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                            Box(
+                                modifier = Modifier
+                                    .size(13.dp)
+                                    .clip(CircleShape)
+                                    .background(palette.onAccent.copy(alpha = 0.18f)),
+                                contentAlignment = Alignment.Center
+                            ) {
+                                Icon(Icons.Default.Add, null, tint = palette.onAccent, modifier = Modifier.size(8.dp))
+                            }
+                            Column {
+                                Text("New Mix", fontSize = 6.5.sp, fontWeight = FontWeight.ExtraBold, color = palette.onAccent, maxLines = 1, lineHeight = 7.sp)
+                                Text(curatedLabel, fontSize = 4.8.sp, color = palette.onAccent.copy(alpha = 0.82f), maxLines = 1, lineHeight = 5.5.sp)
+                            }
                         }
                     }
-                    Surface(shape = RoundedCornerShape(999.dp), color = palette.cardBg, border = BorderStroke(0.6.dp, palette.cardBorder), modifier = Modifier.weight(1f).height(20.dp)) {
-                        Row(horizontalArrangement = Arrangement.Center, verticalAlignment = Alignment.CenterVertically) {
-                            Icon(Icons.Default.AutoAwesome, null, tint = palette.accent, modifier = Modifier.size(9.dp))
-                            Spacer(Modifier.width(2.dp))
-                            Text("Smart", fontSize = 7.sp, fontWeight = FontWeight.SemiBold, color = palette.textPrimary)
+
+                    Surface(
+                        shape = RoundedCornerShape(999.dp),
+                        color = palette.cardBg.copy(alpha = 0.88f),
+                        border = BorderStroke(0.6.dp, palette.accent.copy(alpha = 0.35f)),
+                        modifier = Modifier
+                            .weight(1f)
+                            .height(24.dp)
+                    ) {
+                        Row(
+                            modifier = Modifier.padding(horizontal = 6.dp),
+                            horizontalArrangement = Arrangement.Center,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Icon(Icons.Default.AutoAwesome, null, tint = palette.accent, modifier = Modifier.size(8.5.dp))
+                            Spacer(Modifier.width(3.5.dp))
+                            Column {
+                                Text("Smart", fontSize = 6.5.sp, fontWeight = FontWeight.Bold, color = palette.textPrimary, maxLines = 1, lineHeight = 7.sp)
+                                Text("0 rules", fontSize = 4.8.sp, color = palette.textSecondary, maxLines = 1, lineHeight = 5.5.sp)
+                            }
                         }
                     }
-                    Box(modifier = Modifier.size(20.dp).clip(CircleShape).background(palette.cardBg).border(0.6.dp, palette.cardBorder, CircleShape), contentAlignment = Alignment.Center) {
-                        Icon(Icons.Default.FileDownload, null, tint = palette.textPrimary, modifier = Modifier.size(10.dp))
+
+                    Box(
+                        modifier = Modifier
+                            .size(24.dp)
+                            .clip(CircleShape)
+                            .background(palette.cardBg.copy(alpha = 0.88f))
+                            .border(0.6.dp, palette.cardBorder, CircleShape),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Icon(Icons.Default.FileDownload, null, tint = palette.accent, modifier = Modifier.size(10.dp))
                     }
                 }
 
-                // 2-column Bento playlist cards — real custom cover or real 4-grid fallback cover (never random recentSongs)
+                // 2-column Full-Bleed Bento Mosaic Tiles (artwork fills entire squircle with dark scrim, top count pill, top-end menu, bottom title + play orb)
                 Column(verticalArrangement = Arrangement.spacedBy(6.dp), modifier = Modifier.weight(1f)) {
                     repeat(2) { r ->
                         Row(horizontalArrangement = Arrangement.spacedBy(6.dp), modifier = Modifier.weight(1f)) {
@@ -2550,34 +2836,121 @@ private fun LivePlaylistsMockup(
                                 val idx = r * 2 + c
                                 val pl = livePlaylists.getOrNull(idx)
                                 val plName = pl?.name ?: names.getOrNull(idx)
-                                Surface(
-                                    shape = RoundedCornerShape(12.dp),
-                                    color = palette.cardBg,
-                                    border = BorderStroke(0.6.dp, palette.cardBorder),
-                                    modifier = Modifier.weight(1f).fillMaxHeight()
+                                val countNum = pl?.songCount ?: listOf(96, 26, 48, 32).getOrElse(idx) { 18 }
+                                val durationHrs = pl?.let {
+                                    val mins = it.totalDurationMs / 60_000L
+                                    if (mins >= 60L) "${String.format(Locale.US, "%.1f", mins / 60.0)} hrs" else "${mins}m"
+                                } ?: listOf("7.6 hrs", "1.6 hrs", "3.2 hrs", "2.1 hrs").getOrElse(idx) { "1.2 hrs" }
+
+                                Box(
+                                    modifier = Modifier
+                                        .weight(1f)
+                                        .fillMaxHeight()
+                                        .clip(RoundedCornerShape(14.dp))
+                                        .background(palette.cardBg)
+                                        .border(0.6.dp, Color.White.copy(alpha = 0.16f), RoundedCornerShape(14.dp))
                                 ) {
-                                    Column(modifier = Modifier.padding(6.dp), verticalArrangement = Arrangement.SpaceBetween) {
-                                        Box(modifier = Modifier.fillMaxWidth().weight(1f).clip(RoundedCornerShape(8.dp))) {
-                                            MockPlaylistCoverSurface(
-                                                playlist = pl,
-                                                isShadow = liveCtx.isShadowMode || pl == null,
-                                                palette = palette,
-                                                cornerRadius = 8,
-                                                modifier = Modifier.fillMaxSize()
+                                    // Full-bleed cover art
+                                    MockPlaylistCoverSurface(
+                                        playlist = pl,
+                                        isShadow = liveCtx.isShadowMode || pl == null,
+                                        palette = palette,
+                                        cornerRadius = 14,
+                                        modifier = Modifier.fillMaxSize()
+                                    )
+
+                                    // Multi-stop dark gradient scrim
+                                    Box(
+                                        modifier = Modifier
+                                            .fillMaxSize()
+                                            .background(
+                                                Brush.verticalGradient(
+                                                    colorStops = arrayOf(
+                                                        0.0f to Color.Black.copy(alpha = 0.25f),
+                                                        0.42f to Color.Transparent,
+                                                        0.70f to Color.Black.copy(alpha = 0.68f),
+                                                        1.0f to Color.Black.copy(alpha = 0.92f)
+                                                    )
+                                                )
                                             )
+                                    )
+
+                                    // Top-left frosted track count capsule
+                                    Surface(
+                                        shape = RoundedCornerShape(999.dp),
+                                        color = Color.Black.copy(alpha = 0.56f),
+                                        border = BorderStroke(0.4.dp, Color.White.copy(alpha = 0.22f)),
+                                        modifier = Modifier
+                                            .align(Alignment.TopStart)
+                                            .padding(4.5.dp)
+                                    ) {
+                                        Row(
+                                            modifier = Modifier.padding(horizontal = 4.dp, vertical = 1.5.dp),
+                                            verticalAlignment = Alignment.CenterVertically,
+                                            horizontalArrangement = Arrangement.spacedBy(2.dp)
+                                        ) {
+                                            Icon(Icons.Default.GraphicEq, null, tint = palette.accent, modifier = Modifier.size(6.dp))
+                                            Text("$countNum", fontSize = 5.2.sp, fontWeight = FontWeight.ExtraBold, color = Color.White)
                                         }
-                                        Spacer(Modifier.height(4.dp))
-                                        if (useLive && plName != null) {
-                                            Text(plName, fontSize = 8.sp, fontWeight = FontWeight.Bold, color = palette.textPrimary, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                                            Text(
-                                                pl?.let { "${it.songCount} track${if (it.songCount == 1) "" else "s"}" } ?: "Playlist",
-                                                fontSize = 6.5.sp,
-                                                color = palette.textSecondary
-                                            )
-                                        } else {
-                                            ShadowBar(0.78f, 5.dp, palette.textPrimary.copy(alpha = 0.68f))
-                                            Spacer(Modifier.height(2.5.dp))
-                                            ShadowBar(0.45f, 3.5.dp, palette.textSecondary.copy(alpha = 0.42f))
+                                    }
+
+                                    // Top-right frosted options circle
+                                    Box(
+                                        modifier = Modifier
+                                            .align(Alignment.TopEnd)
+                                            .padding(4.5.dp)
+                                            .size(14.dp)
+                                            .clip(CircleShape)
+                                            .background(Color.Black.copy(alpha = 0.48f)),
+                                        contentAlignment = Alignment.Center
+                                    ) {
+                                        Icon(Icons.Default.MoreVert, null, tint = Color.White, modifier = Modifier.size(8.dp))
+                                    }
+
+                                    // Bottom overlay: Title + tracks • hrs on left, floating accent Play orb on right
+                                    Row(
+                                        modifier = Modifier
+                                            .align(Alignment.BottomStart)
+                                            .fillMaxWidth()
+                                            .padding(horizontal = 5.5.dp, vertical = 5.dp),
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.SpaceBetween
+                                    ) {
+                                        Column(
+                                            modifier = Modifier
+                                                .weight(1f)
+                                                .padding(end = 3.dp),
+                                            verticalArrangement = Arrangement.spacedBy(1.dp)
+                                        ) {
+                                            if (useLive && plName != null) {
+                                                Text(
+                                                    text = plName,
+                                                    fontSize = 7.5.sp,
+                                                    fontWeight = FontWeight.ExtraBold,
+                                                    color = Color.White,
+                                                    maxLines = 1,
+                                                    overflow = TextOverflow.Ellipsis
+                                                )
+                                                Text(
+                                                    text = "$countNum tracks · $durationHrs",
+                                                    fontSize = 5.2.sp,
+                                                    color = Color.White.copy(alpha = 0.78f),
+                                                    maxLines = 1,
+                                                    overflow = TextOverflow.Ellipsis
+                                                )
+                                            } else {
+                                                ShadowBar(0.76f, 4.5.dp, Color.White.copy(alpha = 0.78f))
+                                                ShadowBar(0.54f, 3.dp, Color.White.copy(alpha = 0.45f))
+                                            }
+                                        }
+                                        Box(
+                                            modifier = Modifier
+                                                .size(16.dp)
+                                                .clip(CircleShape)
+                                                .background(palette.accent),
+                                            contentAlignment = Alignment.Center
+                                        ) {
+                                            Icon(Icons.Default.PlayArrow, null, tint = palette.onAccent, modifier = Modifier.size(9.5.dp))
                                         }
                                     }
                                 }

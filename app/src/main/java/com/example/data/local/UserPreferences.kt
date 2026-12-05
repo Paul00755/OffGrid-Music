@@ -235,8 +235,9 @@ class UserPreferencesRepository(private val context: Context) {
         val BOTTOM_NAV_ORDER = stringPreferencesKey("bottom_nav_order")
         val AUTO_OPEN_SEARCH_KEYBOARD = booleanPreferencesKey("auto_open_search_keyboard")
 
-        // Normalize Audio
+        // Normalize Audio & Voice Boost
         val NORMALIZE_AUDIO = booleanPreferencesKey("normalize_audio")
+        val VOICE_BOOST = booleanPreferencesKey("voice_boost")
 
         // Auto Play on Headphone Connection
         val AUTO_PLAY_ON_HEADPHONE_CONNECTION = booleanPreferencesKey("auto_play_on_headphone_connection")
@@ -489,6 +490,7 @@ class UserPreferencesRepository(private val context: Context) {
             gaplessPlayback = prefs[PreferenceKeys.GAPLESS_PLAYBACK] ?: readBoolCached("gapless_playback", true),
             crossfadeDurationSec = prefs[PreferenceKeys.CROSSFADE_DURATION_SEC] ?: readIntCached("crossfade_duration_sec", 0),
             normalizeAudio = prefs[PreferenceKeys.NORMALIZE_AUDIO] ?: readBoolCached("normalize_audio", false),
+            voiceBoost = prefs[PreferenceKeys.VOICE_BOOST] ?: readBoolCached("voice_boost", false),
             autoPlayOnHeadphoneConnection = prefs[PreferenceKeys.AUTO_PLAY_ON_HEADPHONE_CONNECTION] ?: readBoolCached("auto_play_on_headphone_connection", false),
             pauseOnZeroVolume = prefs[PreferenceKeys.PAUSE_ON_ZERO_VOLUME] ?: readBoolCached("pause_on_zero_volume", true),
             autoResumeOnVolumeIncrease = prefs[PreferenceKeys.AUTO_RESUME_ON_VOLUME_INCREASE] ?: readBoolCached("auto_resume_on_volume_increase", true),
@@ -596,6 +598,7 @@ class UserPreferencesRepository(private val context: Context) {
                 prefs[PreferenceKeys.GAPLESS_PLAYBACK] = cloud.gaplessPlayback
                 prefs[PreferenceKeys.CROSSFADE_DURATION_SEC] = cloud.crossfadeDurationSec
                 prefs[PreferenceKeys.NORMALIZE_AUDIO] = cloud.normalizeAudio
+                prefs[PreferenceKeys.VOICE_BOOST] = cloud.voiceBoost
                 prefs[PreferenceKeys.AUTO_PLAY_ON_HEADPHONE_CONNECTION] = cloud.autoPlayOnHeadphoneConnection
                 prefs[PreferenceKeys.PAUSE_ON_ZERO_VOLUME] = cloud.pauseOnZeroVolume
                 prefs[PreferenceKeys.AUTO_RESUME_ON_VOLUME_INCREASE] = cloud.autoResumeOnVolumeIncrease
@@ -710,6 +713,7 @@ class UserPreferencesRepository(private val context: Context) {
                         .putBoolean("pref_gapless_playback", cloud.gaplessPlayback)
                         .putInt("pref_crossfade_duration_sec", cloud.crossfadeDurationSec)
                         .putBoolean("pref_normalize_audio", cloud.normalizeAudio)
+                        .putBoolean("pref_voice_boost", cloud.voiceBoost)
                         .putBoolean("pref_auto_play_on_headphone_connection", cloud.autoPlayOnHeadphoneConnection)
                         .putBoolean("pref_pause_on_zero_volume", cloud.pauseOnZeroVolume)
                         .putBoolean("pref_auto_resume_on_volume_increase", cloud.autoResumeOnVolumeIncrease)
@@ -1285,14 +1289,19 @@ class UserPreferencesRepository(private val context: Context) {
 
     val isGlassEffect: Flow<Boolean> = safeData.map { prefs ->
         prefs[PreferenceKeys.GLASS_EFFECT]
-            ?: prefs[PreferenceKeys.GRADIENT_GLASS_EFFECT]
-            ?: readBoolCached("glass_effect", readBoolCached("gradient_glass_effect", true))
+            ?: readBoolCached("glass_effect", false)
     }
     fun getGlassEffectSync(): Boolean =
-        readBoolCached("glass_effect", readBoolCached("gradient_glass_effect", true))
+        readBoolCached("glass_effect", false)
 
     suspend fun setGlassEffect(enabled: Boolean) {
         val now = System.currentTimeMillis()
+        try {
+            bootCachePrefs.edit()
+                .putBoolean("pref_glass_effect_explicit_v1", true)
+                .putBoolean("migrated_glass_effect_default_off_v1", true)
+                .apply()
+        } catch (_: Exception) {}
         writeBoolCached("glass_effect", enabled, now)
         context.dataStore.edit { prefs ->
             prefs[PreferenceKeys.GLASS_EFFECT] = enabled
@@ -1305,8 +1314,7 @@ class UserPreferencesRepository(private val context: Context) {
             ?: prefs[PreferenceKeys.GRADIENT_GLASS_EFFECT]
             ?: readBoolCached("gradient_effect", readBoolCached("gradient_glass_effect", true))
         val glass = prefs[PreferenceKeys.GLASS_EFFECT]
-            ?: prefs[PreferenceKeys.GRADIENT_GLASS_EFFECT]
-            ?: readBoolCached("glass_effect", readBoolCached("gradient_glass_effect", true))
+            ?: readBoolCached("glass_effect", false)
         grad || glass
     }
     fun getGradientGlassEffectSync(): Boolean = getGradientEffectSync() || getGlassEffectSync()
@@ -1583,6 +1591,11 @@ class UserPreferencesRepository(private val context: Context) {
         prefs[PreferenceKeys.NORMALIZE_AUDIO] ?: readBoolCached("normalize_audio", false)
     }
     fun getNormalizeAudioSync(): Boolean = readBoolCached("normalize_audio", false)
+
+    val voiceBoost: Flow<Boolean> = safeData.map { prefs ->
+        prefs[PreferenceKeys.VOICE_BOOST] ?: readBoolCached("voice_boost", false)
+    }
+    fun getVoiceBoostSync(): Boolean = readBoolCached("voice_boost", false)
 
     val autoPlayOnHeadphoneConnection: Flow<Boolean> = safeData.map { prefs ->
         prefs[PreferenceKeys.AUTO_PLAY_ON_HEADPHONE_CONNECTION] ?: readBoolCached("auto_play_on_headphone_connection", false)
@@ -2096,6 +2109,15 @@ class UserPreferencesRepository(private val context: Context) {
         writeBoolCached("normalize_audio", enabled, now)
         context.dataStore.edit { prefs ->
             prefs[PreferenceKeys.NORMALIZE_AUDIO] = enabled
+            prefs[PreferenceKeys.SETTINGS_LAST_UPDATED_AT] = now
+        }
+    }
+
+    suspend fun setVoiceBoost(enabled: Boolean) {
+        val now = System.currentTimeMillis()
+        writeBoolCached("voice_boost", enabled, now)
+        context.dataStore.edit { prefs ->
+            prefs[PreferenceKeys.VOICE_BOOST] = enabled
             prefs[PreferenceKeys.SETTINGS_LAST_UPDATED_AT] = now
         }
     }
@@ -2820,6 +2842,28 @@ class UserPreferencesRepository(private val context: Context) {
         } catch (_: Exception) {
             false
         }
+        val needsGlassDefaultOffMigration = try {
+            val alreadyMigrated = bootCachePrefs.getBoolean("migrated_glass_effect_default_off_v1", false)
+            val explicitlySet = bootCachePrefs.getBoolean("pref_glass_effect_explicit_v1", false)
+            if (!alreadyMigrated) {
+                if (!explicitlySet) {
+                    bootCachePrefs.edit()
+                        .putBoolean("pref_glass_effect", false)
+                        .putBoolean("migrated_glass_effect_default_off_v1", true)
+                        .apply()
+                    true
+                } else {
+                    bootCachePrefs.edit()
+                        .putBoolean("migrated_glass_effect_default_off_v1", true)
+                        .apply()
+                    false
+                }
+            } else {
+                false
+            }
+        } catch (_: Exception) {
+            false
+        }
         kotlinx.coroutines.CoroutineScope(kotlinx.coroutines.Dispatchers.IO).launch {
             try {
                 if (needsHiResDefaultOffMigration && !bootCachePrefs.getBoolean("pref_fetch_online_artwork_high_res_explicit_v3", false)) {
@@ -2829,6 +2873,11 @@ class UserPreferencesRepository(private val context: Context) {
                         if (wasTrue) {
                             prefs[PreferenceKeys.SETTINGS_LAST_UPDATED_AT] = System.currentTimeMillis()
                         }
+                    }
+                }
+                if (needsGlassDefaultOffMigration && !bootCachePrefs.getBoolean("pref_glass_effect_explicit_v1", false)) {
+                    context.dataStore.edit { prefs ->
+                        prefs[PreferenceKeys.GLASS_EFFECT] = false
                     }
                 }
                 if (needsAddToQueueBottomDefaultMigration && !bootCachePrefs.getBoolean("pref_add_to_queue_position_explicit_v1", false)) {
@@ -3008,7 +3057,8 @@ class UserPreferencesRepository(private val context: Context) {
                 .putBoolean("pref_dynamic_artwork_theme", true)
                 .putBoolean("pref_use_dark_colors", false)
                 .putBoolean("pref_gradient_effect", true)
-                .putBoolean("pref_glass_effect", true)
+                .putBoolean("pref_glass_effect", false)
+                .putBoolean("pref_glass_effect_explicit_v1", false)
                 .putBoolean("pref_gradient_glass_effect", true)
                 .putInt("pref_corner_radius_dp", 16)
                 .putString("pref_font_size_scale", "MEDIUM")
@@ -3028,6 +3078,7 @@ class UserPreferencesRepository(private val context: Context) {
                 .putBoolean("pref_gapless_playback", true)
                 .putInt("pref_crossfade_duration_sec", 0)
                 .putBoolean("pref_normalize_audio", false)
+                .putBoolean("pref_voice_boost", false)
                 .putBoolean("pref_auto_play_on_headphone_connection", false)
                 .putBoolean("pref_autoplay_on_app_startup", false)
                 .putBoolean("pref_resume_on_bluetooth", false)
@@ -3108,7 +3159,7 @@ class UserPreferencesRepository(private val context: Context) {
             prefs[PreferenceKeys.USE_DARK_COLORS] = false
             prefs[PreferenceKeys.GRADIENT_EFFECT] = true
             prefs[PreferenceKeys.DOUBLE_TONE_GRADIENT] = false
-            prefs[PreferenceKeys.GLASS_EFFECT] = true
+            prefs[PreferenceKeys.GLASS_EFFECT] = false
             prefs[PreferenceKeys.GRADIENT_GLASS_EFFECT] = true
             prefs[PreferenceKeys.CORNER_RADIUS_DP] = 16
             prefs[PreferenceKeys.FONT_SIZE_SCALE] = "MEDIUM"
@@ -3128,6 +3179,7 @@ class UserPreferencesRepository(private val context: Context) {
             prefs[PreferenceKeys.GAPLESS_PLAYBACK] = true
             prefs[PreferenceKeys.CROSSFADE_DURATION_SEC] = 0
             prefs[PreferenceKeys.NORMALIZE_AUDIO] = false
+            prefs[PreferenceKeys.VOICE_BOOST] = false
             prefs[PreferenceKeys.AUTO_PLAY_ON_HEADPHONE_CONNECTION] = false
             prefs[PreferenceKeys.AUTOPLAY_ON_APP_STARTUP] = false
             prefs[PreferenceKeys.RESUME_ON_BLUETOOTH] = false

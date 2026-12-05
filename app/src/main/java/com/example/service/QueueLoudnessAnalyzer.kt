@@ -54,22 +54,25 @@ class QueueLoudnessAnalyzer(private val context: Context) {
     companion object {
         private const val TAG = "QueueLoudnessAnalyzer"
 
-        /** Modern streaming loudness reference (-14.0 LUFS). */
-        const val TARGET_LUFS = -14.0f
+        /** Studio-calibrated streaming loudness reference (-15.0 LUFS) balancing hot & dynamic masters cleanly. */
+        const val TARGET_LUFS = -15.0f
 
-        /** Headroom ceiling (-0.54 dBFS) so musical peaks never clip or hit the limiter. */
+        /** Pure-linear headroom ceiling (-0.54 dBFS) so 99.5%+ of musical peaks stay 100% linear PCM. */
         const val TRUE_PEAK_CEILING = 0.94f
 
-        /** Clean linear gain bounds: -11 dB attenuation for hot masters, +7 dB lift for quiet masters. */
-        const val MIN_LINEAR_GAIN = 0.28f
-        const val MAX_LINEAR_GAIN = 2.25f
+        /** Maximum transient crest allowance (+3.8 dB) above single-sample peak into the smooth soft-knee guard. */
+        private const val MAX_TRANSIENT_ALLOWANCE = 1.55f
+
+        /** Clean linear gain bounds: -12 dB attenuation for hot masters, +8 dB lift for quiet masters. */
+        const val MIN_LINEAR_GAIN = 0.25f
+        const val MAX_LINEAR_GAIN = 2.50f
 
         /** ITU-R BS.1770 absolute silence gate (-70 LUFS) and relative gate (-10 LU). */
         private const val ABSOLUTE_GATE_LUFS = -70.0
         private const val RELATIVE_GATE_OFFSET_LU = 10.0
 
-        private val SAMPLE_POSITIONS_FRACTION = floatArrayOf(0.15f, 0.32f, 0.50f, 0.68f, 0.83f)
-        private const val WINDOW_DURATION_US = 800_000L // 0.80s per window (~4.0s total decoded per track)
+        private val SAMPLE_POSITIONS_FRACTION = floatArrayOf(0.10f, 0.23f, 0.36f, 0.50f, 0.64f, 0.77f, 0.89f)
+        private const val WINDOW_DURATION_US = 850_000L // 0.85s per window (~5.95s representative coverage)
         private const val MAX_WINDOW_DECODE_MS = 1_200L
 
         fun trackKeyFor(songId: Long, trackPath: String? = null): String {
@@ -78,18 +81,31 @@ class QueueLoudnessAnalyzer(private val context: Context) {
 
         /**
          * Pure audiophile gain calculation:
-         * Computes the constant linear gain needed to bring [integratedLufs] to [TARGET_LUFS]
-         * while strictly capping gain so `truePeakLinear * gain <= TRUE_PEAK_CEILING`.
+         * Computes the constant linear gain needed to bring [integratedLufs] to [TARGET_LUFS].
+         * Uses [p995PeakLinear] (99.5th-percentile peak) alongside [truePeakLinear] so a single
+         * isolated drum hit on a quiet dynamic track does not starve the entire song of loudness
+         * matching, while keeping 99.5%+ of the waveform strictly bit-linear below [TRUE_PEAK_CEILING]
+         * and capping any rare transient strictly within [MAX_TRANSIENT_ALLOWANCE].
          */
-        fun computeOptimalLinearGain(integratedLufs: Float, truePeakLinear: Float): Float {
+        fun computeOptimalLinearGain(
+            integratedLufs: Float,
+            truePeakLinear: Float,
+            p995PeakLinear: Float = truePeakLinear
+        ): Float {
             if (!integratedLufs.isFinite() || integratedLufs < -65f || integratedLufs > 0f) {
                 return 1.0f
             }
             val gainDb = (TARGET_LUFS - integratedLufs).toDouble()
             val rawLinearGain = 10.0.pow(gainDb / 20.0).toFloat()
-            val safePeak = truePeakLinear.takeIf { it.isFinite() && it > 0.005f } ?: 0.5f
-            val peakProtectedCap = TRUE_PEAK_CEILING / safePeak
-            return minOf(rawLinearGain, peakProtectedCap).coerceIn(MIN_LINEAR_GAIN, MAX_LINEAR_GAIN)
+            val safeTruePeak = truePeakLinear.takeIf { it.isFinite() && it > 0.005f } ?: 0.5f
+            val safeP995Peak = p995PeakLinear.takeIf { it.isFinite() && it > 0.005f }
+                ?.coerceAtMost(safeTruePeak)
+                ?: safeTruePeak
+
+            val p995Cap = TRUE_PEAK_CEILING / safeP995Peak
+            val absolutePeakCap = (TRUE_PEAK_CEILING * MAX_TRANSIENT_ALLOWANCE) / safeTruePeak
+            val effectiveCap = minOf(p995Cap, absolutePeakCap)
+            return minOf(rawLinearGain, effectiveCap).coerceIn(MIN_LINEAR_GAIN, MAX_LINEAR_GAIN)
         }
     }
 
@@ -217,11 +233,18 @@ class QueueLoudnessAnalyzer(private val context: Context) {
             }
 
             val kFilter = KWeightingFilter(sampleRate, channelCount)
-            val blockMeanSquares = ArrayList<Double>(64)
-            val blockFrameTarget = (sampleRate * 0.40).toInt().coerceAtLeast(1024) // 400ms BS.1770 blocks
-            var blockEnergyAcc = 0.0
-            var blockFrameCount = 0
+            val blockMeanSquares = ArrayList<Double>(128)
+            // ITU-R BS.1770-4 standard 400 ms gating blocks with 75% overlap (100 ms sub-blocks)
+            val subBlockFrameTarget = (sampleRate * 0.10).toInt().coerceAtLeast(256)
+            val ringSubEnergies = DoubleArray(4)
+            var ringPos = 0
+            var ringFilled = 0
+            var subEnergyAcc = 0.0
+            var subFrameCount = 0
             var truePeakLinear = 0f
+            // 256-bin sample magnitude histogram for exact 99.5th-percentile peak with zero allocations
+            val peakHistogram = LongArray(256)
+            var totalPeakSamples = 0L
 
             val bufferInfo = MediaCodec.BufferInfo()
             var activeChannelCount = channelCount
@@ -233,8 +256,11 @@ class QueueLoudnessAnalyzer(private val context: Context) {
                     codec.flush()
                 } catch (_: Throwable) {}
                 kFilter.reset()
-                blockEnergyAcc = 0.0
-                blockFrameCount = 0
+                ringSubEnergies.fill(0.0)
+                ringPos = 0
+                ringFilled = 0
+                subEnergyAcc = 0.0
+                subFrameCount = 0
 
                 val windowEndUs = windowStartUs + WINDOW_DURATION_US
                 var inputDone = false
@@ -284,19 +310,27 @@ class QueueLoudnessAnalyzer(private val context: Context) {
                                         }
                                         val absSample = abs(normalized)
                                         if (absSample > truePeakLinear) truePeakLinear = absSample
+                                        val histBin = (absSample * 255f).toInt().coerceIn(0, 255)
+                                        peakHistogram[histBin]++
+                                        totalPeakSamples++
 
                                         val weighted = kFilter.processSample(ch, normalized)
                                         frameWeightedSum += (weighted * weighted)
                                     }
                                     // ITU-R BS.1770 sums channel mean squares (stereo sum directly maps to -0.691 dB offset)
-                                    blockEnergyAcc += frameWeightedSum
-                                    blockFrameCount++
+                                    subEnergyAcc += frameWeightedSum
+                                    subFrameCount++
 
-                                    if (blockFrameCount >= blockFrameTarget) {
-                                        val meanSq = blockEnergyAcc / blockFrameCount.toDouble()
-                                        blockMeanSquares.add(meanSq)
-                                        blockEnergyAcc = 0.0
-                                        blockFrameCount = 0
+                                    if (subFrameCount >= subBlockFrameTarget) {
+                                        ringSubEnergies[ringPos] = subEnergyAcc / subFrameCount.toDouble()
+                                        ringPos = (ringPos + 1) and 3
+                                        if (ringFilled < 4) ringFilled++
+                                        if (ringFilled == 4) {
+                                            val blockMean = (ringSubEnergies[0] + ringSubEnergies[1] + ringSubEnergies[2] + ringSubEnergies[3]) * 0.25
+                                            blockMeanSquares.add(blockMean)
+                                        }
+                                        subEnergyAcc = 0.0
+                                        subFrameCount = 0
                                     }
                                 }
                             }
@@ -329,9 +363,13 @@ class QueueLoudnessAnalyzer(private val context: Context) {
                     }
                 }
 
-                // Flush partial trailing block if substantial (>= 150ms)
-                if (blockFrameCount >= (blockFrameTarget / 3)) {
-                    blockMeanSquares.add(blockEnergyAcc / blockFrameCount.toDouble())
+                // Flush partial trailing window if shorter than 400ms
+                if (ringFilled in 1..3) {
+                    var sum = 0.0
+                    for (idx in 0 until ringFilled) sum += ringSubEnergies[idx]
+                    blockMeanSquares.add(sum / ringFilled.toDouble())
+                } else if (ringFilled == 0 && subFrameCount >= (subBlockFrameTarget / 2)) {
+                    blockMeanSquares.add(subEnergyAcc / subFrameCount.toDouble())
                 }
             }
 
@@ -354,7 +392,21 @@ class QueueLoudnessAnalyzer(private val context: Context) {
             val finalMean = if (aboveRelative.isNotEmpty()) aboveRelative.average() else ungatedMean
             val integratedLufs = (-0.691 + 10.0 * log10(finalMean.coerceAtLeast(1e-12))).toFloat()
 
-            val optimalGain = computeOptimalLinearGain(integratedLufs, truePeakLinear)
+            // Compute exact 99.5th-percentile sample magnitude from histogram
+            var p995PeakLinear = truePeakLinear
+            if (totalPeakSamples > 200L) {
+                val targetRank = (totalPeakSamples * 995L) / 1000L
+                var cumulative = 0L
+                for (bin in 0..255) {
+                    cumulative += peakHistogram[bin]
+                    if (cumulative >= targetRank) {
+                        p995PeakLinear = ((bin + 1) / 255f).coerceAtMost(truePeakLinear)
+                        break
+                    }
+                }
+            }
+
+            val optimalGain = computeOptimalLinearGain(integratedLufs, truePeakLinear, p995PeakLinear)
             return TrackLoudnessProfile(
                 integratedLufs = integratedLufs,
                 truePeakLinear = truePeakLinear,

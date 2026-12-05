@@ -350,8 +350,7 @@ class CastFeatureTest {
                 durationMs = song.durationMs,
                 currentLyricLine = "மினுக்கி மீனுக்குட்டி தலுக்கி ஒய்யாரி",
                 nextLyricLine = "அவ ஒத்த ஜடை பின்னழகு எத்தனை கோடி",
-                showLyrics = true,
-                frameTickIndex = 0
+                showLyrics = true
             )
             assertEquals(CastTvFrameRenderer.VIDEO_WIDTH * CastTvFrameRenderer.VIDEO_HEIGHT, renderer.yPlane.size)
             assertEquals((CastTvFrameRenderer.VIDEO_WIDTH / 2) * (CastTvFrameRenderer.VIDEO_HEIGHT / 2), renderer.uPlane.size)
@@ -362,8 +361,7 @@ class CastFeatureTest {
                 durationMs = song.durationMs,
                 currentLyricLine = "மினுக்கி மீனுக்குட்டி தலுக்கி ஒய்யாரி",
                 nextLyricLine = "அவ ஒத்த ஜடை பின்னழகு எத்தனை கோடி",
-                showLyrics = true,
-                frameTickIndex = 2
+                showLyrics = true
             )
             // Verify toggling lyrics off succeeds cleanly
             renderer.renderFrameToYuv(
@@ -371,8 +369,7 @@ class CastFeatureTest {
                 durationMs = song.durationMs,
                 currentLyricLine = "மினுக்கி மீனுக்குட்டி தலுக்கி ஒய்யாரி",
                 nextLyricLine = "அவ ஒத்த ஜடை பின்னழகு எத்தனை கோடி",
-                showLyrics = false,
-                frameTickIndex = 4
+                showLyrics = false
             )
         } finally {
             renderer.close()

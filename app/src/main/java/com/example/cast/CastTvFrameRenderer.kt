@@ -39,7 +39,8 @@ import kotlin.math.sin
  */
 class CastTvFrameRenderer(
     private val song: Song,
-    artworkBytes: ByteArray?
+    artworkBytes: ByteArray?,
+    appLogoBitmap: Bitmap? = null
 ) {
     val width: Int = VIDEO_WIDTH
     val height: Int = VIDEO_HEIGHT
@@ -116,7 +117,7 @@ class CastTvFrameRenderer(
         trackFillPaint.color = accentColor
         waveBarPaint.color = accentColor
 
-        renderStaticBase(decodedArt)
+        renderStaticBase(decodedArt, appLogoBitmap)
         frameCanvas.drawBitmap(baseBitmap, 0f, 0f, null)
         decodedArt?.recycle()
     }
@@ -130,8 +131,7 @@ class CastTvFrameRenderer(
         durationMs: Long,
         currentLyricLine: String?,
         nextLyricLine: String?,
-        showLyrics: Boolean,
-        frameTickIndex: Int
+        showLyrics: Boolean
     ) {
         val safePos = positionMs.coerceAtLeast(0L)
         val safeDur = durationMs.takeIf { it > 0L } ?: song.durationMs.coerceAtLeast(1L)
@@ -196,7 +196,7 @@ class CastTvFrameRenderer(
         } catch (_: Throwable) {}
     }
 
-    private fun renderStaticBase(artBitmap: Bitmap?) {
+    private fun renderStaticBase(artBitmap: Bitmap?, appLogoBitmap: Bitmap?) {
         val canvas = Canvas(baseBitmap)
 
         // 1. Blurred full-bleed artwork background (or rich dark gradient fallback)
@@ -247,14 +247,49 @@ class CastTvFrameRenderer(
             canvas.drawRect(0f, 0f, width.toFloat(), height.toFloat(), fallbackBg)
         }
 
-        // 2. Subtle top-left app header
+        // 2. Subtle top-left app logo + brand header
         val brandPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-            color = Color.argb(185, 255, 255, 255)
-            textSize = 20f
+            color = Color.argb(205, 255, 255, 255)
+            textSize = 21f
             typeface = Typeface.create(Typeface.SANS_SERIF, Typeface.BOLD)
             letterSpacing = 0.04f
         }
-        canvas.drawText("OffGrid Music", LEFT_MARGIN.toFloat(), 74f, brandPaint)
+        val logo = appLogoBitmap?.takeIf { !it.isRecycled && it.width > 0 && it.height > 0 }
+        if (logo != null) {
+            val logoSize = 36f
+            val logoTop = 48f
+            val logoRect = RectF(
+                LEFT_MARGIN.toFloat(),
+                logoTop,
+                LEFT_MARGIN + logoSize,
+                logoTop + logoSize
+            )
+            val logoShadowPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+                color = Color.argb(110, 0, 0, 0)
+                setShadowLayer(10f, 0f, 3f, Color.argb(150, 0, 0, 0))
+            }
+            canvas.drawRoundRect(logoRect, 9f, 9f, logoShadowPaint)
+
+            val logoClip = Path().apply { addRoundRect(logoRect, 9f, 9f, Path.Direction.CW) }
+            canvas.save()
+            canvas.clipPath(logoClip)
+            val logoCrop = centerCropRect(logo.width, logo.height, logoSize.toInt(), logoSize.toInt())
+            canvas.drawBitmap(logo, logoCrop, logoRect, Paint(Paint.ANTI_ALIAS_FLAG or Paint.FILTER_BITMAP_FLAG))
+            canvas.restore()
+
+            val logoBorder = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+                style = Paint.Style.STROKE
+                strokeWidth = 1.5f
+                color = Color.argb(70, 255, 255, 255)
+            }
+            canvas.drawRoundRect(logoRect, 9f, 9f, logoBorder)
+
+            val fm = brandPaint.fontMetrics
+            val textBaselineY = logoRect.centerY() - (fm.ascent + fm.descent) / 2f
+            canvas.drawText("OffGrid Music", logoRect.right + 12f, textBaselineY, brandPaint)
+        } else {
+            canvas.drawText("OffGrid Music", LEFT_MARGIN.toFloat(), 74f, brandPaint)
+        }
 
         // 3. Album Art card on the right half (matching the beloved TV layout)
         val artRect = RectF(786f, 136f, 1196f, 546f)

@@ -688,7 +688,7 @@ object StatsCardImageGenerator {
         return@withContext bitmap
     }
 
-    private fun loadAppLogoBitmap(context: Context): Bitmap? {
+    internal fun loadAppLogoBitmap(context: Context): Bitmap? {
         return try {
             BitmapFactory.decodeResource(context.resources, R.drawable.app_logo)
         } catch (_: Exception) {
@@ -696,7 +696,7 @@ object StatsCardImageGenerator {
         }
     }
 
-    private fun drawStylizedArtworkPlaceholder(
+    internal fun drawStylizedArtworkPlaceholder(
         canvas: Canvas,
         rect: RectF,
         cornerRadius: Float,
@@ -772,7 +772,7 @@ object StatsCardImageGenerator {
         return Bitmap.createScaledBitmap(decoded, targetSize, targetSize, true)
     }
 
-    private suspend fun loadAlbumArtBitmap(context: Context, song: Song, targetSize: Int): Bitmap? {
+    internal suspend fun loadAlbumArtBitmap(context: Context, song: Song, targetSize: Int): Bitmap? {
         try {
             // 1. Prefer authoritative/cached high-res artwork (manual, hashed disk cache, embedded)
             val authoritativeUri = try {
@@ -852,7 +852,7 @@ object StatsCardImageGenerator {
         return null
     }
 
-    private fun drawRoundedBitmap(canvas: Canvas, bitmap: Bitmap, rect: RectF, cornerRadius: Float) {
+    internal fun drawRoundedBitmap(canvas: Canvas, bitmap: Bitmap, rect: RectF, cornerRadius: Float) {
         val output = Bitmap.createBitmap(bitmap.width, bitmap.height, Bitmap.Config.ARGB_8888)
         val clipCanvas = Canvas(output)
         val clipPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = Color.BLACK }

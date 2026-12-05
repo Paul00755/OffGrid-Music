@@ -41,6 +41,8 @@ import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
+import androidx.compose.material.icons.automirrored.filled.PlaylistAdd
+import androidx.compose.material.icons.automirrored.filled.QueueMusic
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.Close
@@ -56,10 +58,8 @@ import androidx.compose.material.icons.filled.MusicNote
 import androidx.compose.material.icons.filled.Pause
 import androidx.compose.material.icons.filled.PersonAdd
 import androidx.compose.material.icons.filled.PlayArrow
-import androidx.compose.material.icons.filled.PlaylistAdd
 import androidx.compose.material.icons.filled.QrCode2
 import androidx.compose.material.icons.filled.QrCodeScanner
-import androidx.compose.material.icons.filled.QueueMusic
 import androidx.compose.material.icons.filled.RemoveCircleOutline
 import androidx.compose.material.icons.filled.Reorder
 import androidx.compose.material.icons.filled.Search
@@ -854,12 +854,12 @@ private val JAM_HOW_IT_WORKS_STEPS = listOf(
     JamHowItWorksStep(
         "Find music you can all play",
         "Add a track from your library. Jam checks each device locally; if a listener doesn’t have that audio, optional local-song sharing can send it after everyone approves.",
-        listOf(Icons.Default.LibraryMusic, Icons.Default.QueueMusic, Icons.Default.MusicNote)
+        listOf(Icons.Default.LibraryMusic, Icons.AutoMirrored.Filled.QueueMusic, Icons.Default.MusicNote)
     ),
     JamHowItWorksStep(
         "Listen together",
         "Jam keeps one shared queue and synchronizes play, pause, seek, and track changes. Join everyone before playback starts; late joins are blocked for that session.",
-        listOf(Icons.Default.QueueMusic, Icons.Default.PlayArrow, Icons.Default.Groups)
+        listOf(Icons.AutoMirrored.Filled.QueueMusic, Icons.Default.PlayArrow, Icons.Default.Groups)
     ),
     JamHowItWorksStep(
         "Share audio directly",
@@ -1651,7 +1651,7 @@ private fun ActivePage(
                             modifier = Modifier.size(48.dp).testTag("jam_queue_shortcut_button")
                         ) {
                             Icon(
-                                imageVector = Icons.Default.QueueMusic,
+                                imageVector = Icons.AutoMirrored.Filled.QueueMusic,
                                 contentDescription = "Open shared queue",
                                 tint = if (selectedRoomTab == 0) BentoPrimary else BentoTextSecondary
                             )
@@ -1756,7 +1756,7 @@ private fun ActivePage(
 
         // Room Navigation Segmented Pill Bar: Queue | Suggest | Local Share (adapts cleanly to any screen width)
         item {
-            val tabIcons = listOf(Icons.Default.QueueMusic, Icons.Default.HowToVote, Icons.Default.UploadFile)
+            val tabIcons = listOf(Icons.AutoMirrored.Filled.QueueMusic, Icons.Default.HowToVote, Icons.Default.UploadFile)
             val tabItems = listOf(
                 Triple("Queue", if (queue.isNotEmpty()) "${queue.size}" else null, "jam_tab_queue"),
                 Triple(if (isCompactWidth) "Suggest" else "Recommendations", if (activeVotesBadgeCount > 0) "$activeVotesBadgeCount" else null, "jam_tab_recommendations"),
@@ -1833,7 +1833,7 @@ private fun ActivePage(
             JamAccordion(
                 title = "Shared Queue",
                 summary = "${queue.size} tracks${if (canManageQueue && queue.size > 1) " · Drag ≡ to reorder" else ""}",
-                icon = Icons.Default.QueueMusic,
+                icon = Icons.AutoMirrored.Filled.QueueMusic,
                 expanded = queueExpanded,
                 onToggle = { queueExpanded = !queueExpanded }
             ) {
@@ -1849,7 +1849,7 @@ private fun ActivePage(
                             border = BorderStroke(1.dp, BentoPrimary),
                             contentPadding = androidx.compose.foundation.layout.PaddingValues(horizontal = 10.dp, vertical = 8.dp)
                         ) {
-                            Icon(Icons.Default.PlaylistAdd, contentDescription = null, tint = BentoPrimary, modifier = Modifier.size(16.dp))
+                            Icon(Icons.AutoMirrored.Filled.PlaylistAdd, contentDescription = null, tint = BentoPrimary, modifier = Modifier.size(16.dp))
                             Spacer(Modifier.width(6.dp))
                             Text(
                                 text = "Include All (${sharedLibraryMatches.size})",
@@ -2092,7 +2092,7 @@ private fun ActivePage(
                                     colors = ButtonDefaults.buttonColors(containerColor = BentoPrimary, contentColor = BentoOnPrimary),
                                     contentPadding = androidx.compose.foundation.layout.PaddingValues(horizontal = 10.dp, vertical = 6.dp)
                                 ) {
-                                    Icon(Icons.Default.PlaylistAdd, contentDescription = null, modifier = Modifier.size(16.dp))
+                                    Icon(Icons.AutoMirrored.Filled.PlaylistAdd, contentDescription = null, modifier = Modifier.size(16.dp))
                                     Spacer(Modifier.width(6.dp))
                                     Text(
                                         text = "Include All in Queue",

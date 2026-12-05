@@ -27,7 +27,13 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.automirrored.filled.HelpOutline
 import androidx.compose.material.icons.automirrored.filled.KeyboardArrowRight
+import androidx.compose.material.icons.automirrored.filled.Logout
+import androidx.compose.material.icons.automirrored.filled.OpenInNew
+import androidx.compose.material.icons.automirrored.filled.PlaylistAdd
 import androidx.compose.material.icons.automirrored.filled.QueueMusic
+import androidx.compose.material.icons.automirrored.filled.VolumeDown
+import androidx.compose.material.icons.automirrored.filled.VolumeMute
+import androidx.compose.material.icons.automirrored.filled.VolumeUp
 import androidx.compose.material.icons.filled.*
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
@@ -823,6 +829,8 @@ fun SettingsScreen(
     onSetGaplessPlayback: (Boolean) -> Unit = {},
     normalizeAudio: Boolean = false,
     onSetNormalizeAudio: (Boolean) -> Unit = {},
+    voiceBoost: Boolean = false,
+    onSetVoiceBoost: (Boolean) -> Unit = {},
     autoPlayOnHeadphoneConnection: Boolean = false,
     onSetAutoPlayOnHeadphoneConnection: (Boolean) -> Unit = {},
     autoPlayOnAppStartup: Boolean = false,
@@ -1551,7 +1559,7 @@ fun SettingsScreen(
                     horizontalArrangement = Arrangement.spacedBy(10.dp)
                 ) {
                     Icon(
-                        imageVector = Icons.Default.QueueMusic,
+                        imageVector = Icons.AutoMirrored.Filled.QueueMusic,
                         contentDescription = null,
                         tint = BentoPrimary,
                         modifier = Modifier.size(22.dp)
@@ -1643,7 +1651,7 @@ fun SettingsScreen(
                     horizontalArrangement = Arrangement.spacedBy(10.dp)
                 ) {
                     Icon(
-                        imageVector = Icons.Default.PlaylistAdd,
+                        imageVector = Icons.AutoMirrored.Filled.PlaylistAdd,
                         contentDescription = null,
                         tint = BentoPrimary,
                         modifier = Modifier.size(22.dp)
@@ -1819,6 +1827,10 @@ fun SettingsScreen(
                 searchTokens,
                 "normalize", "normalization", "normalize audio", "loudness", "balance volume levels", "replaygain", "gain"
             )
+            val matchAudioVoiceBoost = matchesSettingsTokens(
+                searchTokens,
+                "voice boost", "voice", "vocal", "vocals", "singer", "speech", "bgm", "reduce music", "enhance voice", "clarity"
+            )
             val matchAudioDucking = matchesSettingsTokens(
                 searchTokens,
                 "duck", "ducking", "duck volume for notifications", "notification chimes", "lower volume"
@@ -1838,7 +1850,7 @@ fun SettingsScreen(
                 "preset", "rock", "pop", "classical", "jazz", "dance", "electronic", "acoustic", "flat", "decibel", "hz"
             )
             val anyAudioItemMatches = matchAudioCrossfade || matchAudioFadeIn || matchAudioFadeOut ||
-                matchAudioGapless || matchAudioNormalize ||
+                matchAudioGapless || matchAudioNormalize || matchAudioVoiceBoost ||
                 matchAudioDucking ||
                 matchAudioTranscribe || matchAudioBalance || matchAudioEqualizer
 
@@ -2547,7 +2559,7 @@ fun SettingsScreen(
                                             valueRange = 0f..5000f,
                                             steps = 9,
                                             valueDisplay = if (fadeInMs == 0) "Instant" else "${fadeInMs}ms",
-                                            icon = Icons.Default.VolumeUp,
+                                            icon = Icons.AutoMirrored.Filled.VolumeUp,
                                             accentColor = BentoPrimary
                                         )
                                         if (!isSearching || broadAudioMatch) SettingsDivider()
@@ -2562,7 +2574,7 @@ fun SettingsScreen(
                                             valueRange = 0f..5000f,
                                             steps = 9,
                                             valueDisplay = if (fadeOutMs == 0) "Instant" else "${fadeOutMs}ms",
-                                            icon = Icons.Default.VolumeDown,
+                                            icon = Icons.AutoMirrored.Filled.VolumeDown,
                                             accentColor = BentoPrimary
                                         )
                                         if (!isSearching || broadAudioMatch) SettingsDivider()
@@ -2585,7 +2597,7 @@ fun SettingsScreen(
                 }
 
                 // Group 1B: Volume & Audio Focus
-                val showAudioVolume = !isSearching || broadAudioMatch || matchAudioNormalize || matchAudioDucking
+                val showAudioVolume = !isSearching || broadAudioMatch || matchAudioNormalize || matchAudioVoiceBoost || matchAudioDucking
                 if (showAudioVolume) {
                     item(key = "settings_audio_volume_card") {
                         Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -2594,10 +2606,22 @@ fun SettingsScreen(
                                 if (!isSearching || matchAudioNormalize || broadAudioMatch) {
                                     SettingsToggleRow(
                                         title = "Normalize Audio",
-                                        subtitle = "Balance volume levels across tracks to prevent sudden loudness differences",
+                                        subtitle = "Keep every song in the queue at a steady, consistent volume without affecting audio quality",
                                         checked = normalizeAudio,
                                         onCheckedChange = onSetNormalizeAudio,
                                         icon = Icons.Default.GraphicEq,
+                                        accentColor = BentoPrimary
+                                    )
+                                    if (!isSearching || broadAudioMatch) SettingsDivider()
+                                }
+
+                                if (!isSearching || matchAudioVoiceBoost || broadAudioMatch) {
+                                    SettingsToggleRow(
+                                        title = "Voice Boost",
+                                        subtitle = "Gently reduce background music & BGM while enhancing the singer's vocals cleanly",
+                                        checked = voiceBoost,
+                                        onCheckedChange = onSetVoiceBoost,
+                                        icon = Icons.Default.RecordVoiceOver,
                                         accentColor = BentoPrimary
                                     )
                                     if (!isSearching || broadAudioMatch) SettingsDivider()
@@ -3631,7 +3655,7 @@ fun SettingsScreen(
                                         subtitle = "Display a sleek media volume slider across all 4 Now Playing screen styles",
                                         checked = showNowPlayingVolumeBar,
                                         onCheckedChange = onSetShowNowPlayingVolumeBar,
-                                        icon = Icons.Default.VolumeUp,
+                                        icon = Icons.AutoMirrored.Filled.VolumeUp,
                                         accentColor = BentoPrimary
                                     )
                                     if (!isSearching || broadUiMatch) SettingsDivider()
@@ -4526,7 +4550,7 @@ fun SettingsScreen(
                                         subtitle = "Automatically pause media playback when device volume drops to 0%",
                                         checked = pauseOnZeroVolume,
                                         onCheckedChange = onSetPauseOnZeroVolume,
-                                        icon = Icons.Default.VolumeMute,
+                                        icon = Icons.AutoMirrored.Filled.VolumeMute,
                                         accentColor = BentoPrimary
                                     )
                                     if (!isSearching || broadPlaybackMatch) SettingsDivider()
@@ -4659,7 +4683,7 @@ fun SettingsScreen(
                                                 contentAlignment = Alignment.Center
                                             ) {
                                                 Icon(
-                                                    imageVector = Icons.Default.QueueMusic,
+                                                    imageVector = Icons.AutoMirrored.Filled.QueueMusic,
                                                     contentDescription = null,
                                                     tint = BentoPrimary,
                                                     modifier = Modifier.size(18.dp)
@@ -4729,7 +4753,7 @@ fun SettingsScreen(
                                                 contentAlignment = Alignment.Center
                                             ) {
                                                 Icon(
-                                                    imageVector = Icons.Default.PlaylistAdd,
+                                                    imageVector = Icons.AutoMirrored.Filled.PlaylistAdd,
                                                     contentDescription = null,
                                                     tint = BentoPrimary,
                                                     modifier = Modifier.size(18.dp)
@@ -5929,7 +5953,7 @@ fun SettingsScreen(
                                             border = BorderStroke(1.dp, BentoBorder.copy(alpha = 0.65f)),
                                             contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp)
                                         ) {
-                                            Icon(Icons.Default.OpenInNew, contentDescription = null, modifier = Modifier.size(14.dp))
+                                            Icon(Icons.AutoMirrored.Filled.OpenInNew, contentDescription = null, modifier = Modifier.size(14.dp))
                                             Spacer(modifier = Modifier.width(5.dp))
                                             Text("GitHub Repo", fontSize = 11.5.sp, fontWeight = FontWeight.Medium)
                                         }
@@ -6271,7 +6295,7 @@ fun SettingsScreen(
                                         colors = ButtonDefaults.outlinedButtonColors(contentColor = BentoError),
                                         modifier = Modifier.weight(1f).heightIn(min = 42.dp)
                                     ) {
-                                        Icon(Icons.Default.Logout, contentDescription = null, modifier = Modifier.size(16.dp))
+                                        Icon(Icons.AutoMirrored.Filled.Logout, contentDescription = null, modifier = Modifier.size(16.dp))
                                         Spacer(modifier = Modifier.width(6.dp))
                                         Text("Sign Out", fontSize = 12.sp, fontWeight = FontWeight.SemiBold, maxLines = 1)
                                     }

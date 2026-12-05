@@ -112,6 +112,7 @@ class MusicApplication : Application(), ImageLoaderFactory, androidx.work.Config
     override fun onTrimMemory(level: Int) {
         super.onTrimMemory(level)
         try {
+            @Suppress("DEPRECATION")
             if (level >= android.content.ComponentCallbacks2.TRIM_MEMORY_COMPLETE) {
                 coil.Coil.imageLoader(this).memoryCache?.clear()
                 com.example.ui.components.ArtworkResolutionCache.clearMemory()

@@ -26,9 +26,16 @@ import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import android.graphics.Bitmap
+import android.widget.Toast
+import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.lerp
 import androidx.compose.ui.graphics.luminance
+import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.TextStyle
@@ -43,6 +50,10 @@ import com.example.R
 import com.example.data.model.Song
 import com.example.data.model.WrappedData
 import com.example.ui.theme.*
+import com.example.util.StatsCardImageGenerator
+import com.example.util.StorySlideImageGenerator
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
 import java.util.Locale
 
 private data class WrappedStoryPalette(
@@ -151,7 +162,10 @@ fun WrappedStoryDialog(
     var progressRestartOwner by remember { mutableIntStateOf(-1) }
     val totalSlides = 6
     var isPaused by remember { mutableStateOf(false) }
+    var isHoldingPointer by remember { mutableStateOf(false) }
+    var isHoldUiHidden by remember { mutableStateOf(false) }
     val slideProgress = remember { Animatable(0f) }
+    var showSlideShareDialog by remember { mutableStateOf(false) }
     var showSharePeriodDialog by remember { mutableStateOf(false) }
     var showShareCardDialog by remember { mutableStateOf(false) }
 
@@ -194,6 +208,24 @@ fun WrappedStoryDialog(
 
     val resolvedData = activeWrappedData ?: wrappedData
 
+    val palette = rememberWrappedStoryPalette()
+    val accentColorInt = BentoPrimary.toArgb()
+
+    if (showSlideShareDialog) {
+        StorySlideShareDialog(
+            slideIndex = currentSlide,
+            wrappedData = resolvedData,
+            timePeriodTitle = timePeriodTitle,
+            accentColorInt = accentColorInt,
+            isDarkTheme = palette.isDark,
+            palette = palette,
+            onDismiss = {
+                showSlideShareDialog = false
+                isPaused = false
+            }
+        )
+    }
+
     if (showSharePeriodDialog) {
         SharePeriodSelectionDialog(
             selectedRange = selectedShareRange,
@@ -223,6 +255,22 @@ fun WrappedStoryDialog(
         )
     }
 
+    // Hide story top/bottom overlays when user presses and holds (Instagram Stories / WhatsApp Status feel)
+    LaunchedEffect(isHoldingPointer, showSlideShareDialog, showShareCardDialog, showSharePeriodDialog) {
+        if (isHoldingPointer && !showSlideShareDialog && !showShareCardDialog && !showSharePeriodDialog) {
+            delay(130L)
+            isHoldUiHidden = true
+        } else {
+            isHoldUiHidden = false
+        }
+    }
+
+    val storyChromeAlpha by animateFloatAsState(
+        targetValue = if (isHoldUiHidden) 0f else 1f,
+        animationSpec = tween(durationMillis = if (isHoldUiHidden) 180 else 150),
+        label = "story_chrome_alpha"
+    )
+
     // Reset slide progress ONLY when navigating to a different slide or explicitly restarting slide 0
     LaunchedEffect(currentSlide, restartSlideNonce) {
         if (progressSlideOwner != currentSlide || progressRestartOwner != restartSlideNonce) {
@@ -238,10 +286,11 @@ fun WrappedStoryDialog(
         restartSlideNonce,
         isPaused,
         isLoadingPeriodData,
+        showSlideShareDialog,
         showShareCardDialog,
         showSharePeriodDialog
     ) {
-        if (!isPaused && !isLoadingPeriodData && !showShareCardDialog && !showSharePeriodDialog) {
+        if (!isPaused && !isLoadingPeriodData && !showSlideShareDialog && !showShareCardDialog && !showSharePeriodDialog) {
             if (progressSlideOwner != currentSlide || progressRestartOwner != restartSlideNonce) {
                 progressSlideOwner = currentSlide
                 progressRestartOwner = restartSlideNonce
@@ -257,8 +306,6 @@ fun WrappedStoryDialog(
             }
         }
     }
-
-    val palette = rememberWrappedStoryPalette()
 
     Dialog(
         onDismissRequest = onDismiss,
@@ -308,6 +355,7 @@ fun WrappedStoryDialog(
                         var releasedCleanly = false
 
                         isPaused = true
+                        isHoldingPointer = true
                         try {
                             while (true) {
                                 val event = awaitPointerEvent()
@@ -330,6 +378,7 @@ fun WrappedStoryDialog(
                                 }
                             }
                         } finally {
+                            isHoldingPointer = false
                             isPaused = false
                         }
 
@@ -373,8 +422,12 @@ fun WrappedStoryDialog(
                     .padding(horizontal = 20.dp, vertical = 12.dp),
                 verticalArrangement = Arrangement.SpaceBetween
             ) {
-                // Top Progress Bar & Editorial Masthead
-                Column {
+                // Top Progress Bar & Editorial Masthead (fades out cleanly while holding for full-screen view)
+                Column(
+                    modifier = Modifier
+                        .graphicsLayer { alpha = storyChromeAlpha }
+                        .testTag("story_top_bar")
+                ) {
                     Row(
                         modifier = Modifier
                             .fillMaxWidth()
@@ -454,16 +507,18 @@ fun WrappedStoryDialog(
                             IconButton(
                                 onClick = {
                                     isPaused = true
-                                    showSharePeriodDialog = true
+                                    showSlideShareDialog = true
                                 },
+                                enabled = !isHoldUiHidden,
                                 modifier = Modifier
                                     .size(34.dp)
                                     .clip(CircleShape)
                                     .background(palette.iconBtnBg)
+                                    .testTag("story_share_slide_button")
                             ) {
                                 Icon(
                                     imageVector = Icons.Default.Share,
-                                    contentDescription = "Share Recap Card",
+                                    contentDescription = "Share This Slide",
                                     tint = palette.ink,
                                     modifier = Modifier.size(16.dp)
                                 )
@@ -471,6 +526,7 @@ fun WrappedStoryDialog(
 
                             IconButton(
                                 onClick = onDismiss,
+                                enabled = !isHoldUiHidden,
                                 modifier = Modifier
                                     .size(34.dp)
                                     .clip(CircleShape)
@@ -549,11 +605,12 @@ fun WrappedStoryDialog(
                     }
                 }
 
-                // Minimal Footer Navigation Hint
+                // Minimal Footer Navigation Hint (fades out cleanly alongside top bar while holding)
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .padding(bottom = 4.dp),
+                        .padding(bottom = 4.dp)
+                        .graphicsLayer { alpha = storyChromeAlpha },
                     horizontalArrangement = Arrangement.SpaceBetween,
                     verticalAlignment = Alignment.CenterVertically
                 ) {
@@ -1640,6 +1697,227 @@ private fun SlideSummaryCard(
                 )
                 Spacer(modifier = Modifier.width(5.dp))
                 Text("Share Recap", fontWeight = FontWeight.Bold, fontSize = 12.5.sp)
+            }
+        }
+    }
+}
+
+@Composable
+private fun StorySlideShareDialog(
+    slideIndex: Int,
+    wrappedData: WrappedData,
+    timePeriodTitle: String,
+    accentColorInt: Int,
+    isDarkTheme: Boolean,
+    palette: WrappedStoryPalette,
+    onDismiss: () -> Unit
+) {
+    val context = LocalContext.current
+    val scope = rememberCoroutineScope()
+    var slideBitmap by remember(slideIndex, wrappedData, timePeriodTitle, isDarkTheme) {
+        mutableStateOf<Bitmap?>(null)
+    }
+    var isGenerating by remember(slideIndex, wrappedData, timePeriodTitle, isDarkTheme) {
+        mutableStateOf(true)
+    }
+    var isSaving by remember { mutableStateOf(false) }
+    var isSharing by remember { mutableStateOf(false) }
+    val slideLabel = remember(slideIndex) { StorySlideImageGenerator.slideTitleFor(slideIndex) }
+
+    LaunchedEffect(slideIndex, wrappedData, timePeriodTitle, accentColorInt, isDarkTheme) {
+        isGenerating = true
+        try {
+            slideBitmap = StorySlideImageGenerator.generateStorySlideBitmap(
+                context = context,
+                slideIndex = slideIndex,
+                wrappedData = wrappedData,
+                timePeriodTitle = timePeriodTitle,
+                accentColorInt = accentColorInt,
+                isDarkTheme = isDarkTheme
+            )
+        } catch (_: Exception) {
+            slideBitmap = null
+        } finally {
+            isGenerating = false
+        }
+    }
+
+    Dialog(
+        onDismissRequest = onDismiss,
+        properties = DialogProperties(
+            usePlatformDefaultWidth = false,
+            dismissOnBackPress = true,
+            dismissOnClickOutside = true
+        )
+    ) {
+        Surface(
+            shape = RoundedCornerShape(24.dp),
+            color = palette.cardElevatedBg,
+            border = BorderStroke(1.dp, palette.hairline),
+            modifier = Modifier
+                .fillMaxWidth(0.92f)
+                .widthIn(max = 420.dp)
+                .padding(vertical = 16.dp)
+                .testTag("story_slide_share_dialog")
+        ) {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .verticalScroll(rememberScrollState())
+                    .padding(18.dp),
+                verticalArrangement = Arrangement.spacedBy(14.dp),
+                horizontalAlignment = Alignment.CenterHorizontally
+            ) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(
+                            text = "Share This Slide",
+                            fontSize = 16.sp,
+                            fontWeight = FontWeight.Bold,
+                            color = palette.ink
+                        )
+                        Text(
+                            text = "$slideLabel • $timePeriodTitle",
+                            fontSize = 12.sp,
+                            color = palette.subInk,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    }
+                    IconButton(
+                        onClick = onDismiss,
+                        modifier = Modifier
+                            .size(34.dp)
+                            .clip(CircleShape)
+                            .background(palette.iconBtnBg)
+                    ) {
+                        Icon(
+                            imageVector = Icons.Default.Close,
+                            contentDescription = "Close share preview",
+                            tint = palette.ink,
+                            modifier = Modifier.size(16.dp)
+                        )
+                    }
+                }
+
+                // 9:16 Slide Preview (bounded cleanly for compact & landscape viewports)
+                Box(
+                    modifier = Modifier
+                        .heightIn(max = 440.dp)
+                        .fillMaxWidth(0.76f)
+                        .aspectRatio(9f / 16f, matchHeightConstraintsFirst = true)
+                        .clip(RoundedCornerShape(16.dp))
+                        .background(palette.canvasDeep)
+                        .border(1.dp, palette.hairline, RoundedCornerShape(16.dp)),
+                    contentAlignment = Alignment.Center
+                ) {
+                    val bmp = slideBitmap
+                    if (isGenerating || bmp == null) {
+                        CircularProgressIndicator(
+                            color = BentoPrimary,
+                            strokeWidth = 2.5.dp,
+                            modifier = Modifier.size(30.dp)
+                        )
+                    } else {
+                        Image(
+                            bitmap = bmp.asImageBitmap(),
+                            contentDescription = "Preview of $slideLabel slide",
+                            contentScale = ContentScale.Crop,
+                            modifier = Modifier.fillMaxSize()
+                        )
+                    }
+                }
+
+                // Save & Share Action Row
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(10.dp)
+                ) {
+                    OutlinedButton(
+                        onClick = {
+                            val bmp = slideBitmap ?: return@OutlinedButton
+                            if (isSaving) return@OutlinedButton
+                            scope.launch {
+                                isSaving = true
+                                val saved = StatsCardImageGenerator.saveImageToGallery(context, bmp)
+                                isSaving = false
+                                Toast.makeText(
+                                    context,
+                                    if (saved) "Saved slide to Gallery" else "Failed to save slide",
+                                    Toast.LENGTH_SHORT
+                                ).show()
+                            }
+                        },
+                        enabled = slideBitmap != null && !isSaving,
+                        shape = RoundedCornerShape(14.dp),
+                        border = BorderStroke(1.dp, palette.hairline),
+                        colors = ButtonDefaults.outlinedButtonColors(contentColor = palette.ink),
+                        modifier = Modifier
+                            .weight(1f)
+                            .height(48.dp)
+                            .testTag("story_slide_save_button")
+                    ) {
+                        Icon(
+                            imageVector = Icons.Default.Download,
+                            contentDescription = null,
+                            modifier = Modifier.size(18.dp)
+                        )
+                        Spacer(modifier = Modifier.width(6.dp))
+                        Text(
+                            text = if (isSaving) "Saving…" else "Save",
+                            fontWeight = FontWeight.SemiBold,
+                            fontSize = 13.5.sp
+                        )
+                    }
+
+                    Button(
+                        onClick = {
+                            val bmp = slideBitmap ?: return@Button
+                            if (isSharing) return@Button
+                            scope.launch {
+                                isSharing = true
+                                val uri = StatsCardImageGenerator.saveBitmapToCache(context, bmp)
+                                isSharing = false
+                                if (uri != null) {
+                                    StatsCardImageGenerator.shareImageCard(
+                                        context = context,
+                                        imageUri = uri,
+                                        captionText = "My $timePeriodTitle $slideLabel on OffGrid Music"
+                                    )
+                                } else {
+                                    Toast.makeText(context, "Could not prepare slide image", Toast.LENGTH_SHORT).show()
+                                }
+                            }
+                        },
+                        enabled = slideBitmap != null && !isSharing,
+                        shape = RoundedCornerShape(14.dp),
+                        colors = ButtonDefaults.buttonColors(
+                            containerColor = BentoPrimary,
+                            contentColor = BentoOnPrimary
+                        ),
+                        modifier = Modifier
+                            .weight(1f)
+                            .height(48.dp)
+                            .testTag("story_slide_share_confirm_button")
+                    ) {
+                        Icon(
+                            imageVector = Icons.Default.Share,
+                            contentDescription = null,
+                            tint = BentoOnPrimary,
+                            modifier = Modifier.size(18.dp)
+                        )
+                        Spacer(modifier = Modifier.width(6.dp))
+                        Text(
+                            text = if (isSharing) "Sharing…" else "Share",
+                            fontWeight = FontWeight.Bold,
+                            fontSize = 13.5.sp
+                        )
+                    }
+                }
             }
         }
     }

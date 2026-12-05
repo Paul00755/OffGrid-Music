@@ -1359,7 +1359,7 @@ class JamRepository(
         val kind = runCatching { JamPermissionKind.valueOf(type) }.getOrNull() ?: throw JamRepositoryException("Playback command is invalid.")
         val requestedQueueItemId = (data["queueItemId"] as? String)?.takeIf(String::isNotBlank)
         val requestedSharedTrackId = (data["sharedTrackId"] as? String)?.takeIf(String::isNotBlank)
-        val resolvedByController = data["resolvedByController"] == true && requestedQueueItemId != null && requestedSharedTrackId != null
+        val resolvedByController = data["resolvedByController"] == true
         val isDirectSelect = data["isDirectSelect"] == true
         val callerPositionMs = (data["positionMs"] as? Number)?.toLong()?.coerceAtLeast(0L)
         val now = System.currentTimeMillis()

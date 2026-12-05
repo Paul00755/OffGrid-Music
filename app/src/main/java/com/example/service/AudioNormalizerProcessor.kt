@@ -7,10 +7,12 @@ import androidx.media3.common.audio.AudioProcessor
 import androidx.media3.common.audio.BaseAudioProcessor
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
+import kotlin.math.PI
 import kotlin.math.abs
 import kotlin.math.pow
 import kotlin.math.sign
 import kotlin.math.sqrt
+import kotlin.math.tan
 import kotlin.math.tanh
 
 /**
@@ -24,9 +26,14 @@ import kotlin.math.tanh
  *    the entire queue stays loudness-synced effortlessly.
  */
 object NormalizationCache {
-    private const val PREFS_NAME = "offgrid_loudness_profiles_v2"
+    private const val PREFS_NAME = "offgrid_loudness_profiles_v3"
+    private const val MAX_MEMORY_ENTRIES = 2_000
     private const val MAX_PERSISTED_ENTRIES = 4_000
-    private val memoryCache = object : android.util.LruCache<String, Float>(2_000) {}
+    private val memoryCache = object : LinkedHashMap<String, Float>(64, 0.75f, true) {
+        override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, Float>?): Boolean {
+            return size > MAX_MEMORY_ENTRIES
+        }
+    }
 
     @Volatile
     private var prefs: SharedPreferences? = null
@@ -44,7 +51,7 @@ object NormalizationCache {
 
     fun getGain(trackKey: String): Float? {
         if (trackKey.isBlank()) return null
-        val memHit = synchronized(memoryCache) { memoryCache.get(trackKey) }
+        val memHit = synchronized(memoryCache) { memoryCache[trackKey] }
         if (memHit != null) return memHit
 
         val diskVal = try {
@@ -59,7 +66,7 @@ object NormalizationCache {
         }
 
         if (diskVal != null) {
-            synchronized(memoryCache) { memoryCache.put(trackKey, diskVal) }
+            synchronized(memoryCache) { memoryCache[trackKey] = diskVal }
         }
         return diskVal
     }
@@ -67,7 +74,7 @@ object NormalizationCache {
     fun putGain(trackKey: String, gain: Float) {
         if (trackKey.isBlank() || !gain.isFinite() || gain <= 0f) return
         synchronized(memoryCache) {
-            memoryCache.put(trackKey, gain)
+            memoryCache[trackKey] = gain
         }
         try {
             val sp = prefs ?: return
@@ -82,7 +89,7 @@ object NormalizationCache {
 
     fun clear() {
         synchronized(memoryCache) {
-            memoryCache.evictAll()
+            memoryCache.clear()
         }
         try {
             prefs?.edit()?.clear()?.apply()
@@ -120,9 +127,9 @@ class AudioNormalizerProcessor : BaseAudioProcessor() {
     var currentTrackKey: String = ""
         private set
 
-    // Target RMS level for unanalyzed real-time fallback (~ -14.0 LUFS perceptual target)
-    private val targetLoudness16Bit = 6550f
-    private val minSilenceLoudness16Bit = 160f
+    // Target RMS level for unanalyzed real-time fallback (~ -15.0 LUFS perceptual target)
+    private val targetLoudness16Bit = 5830f
+    private val minSilenceLoudness16Bit = 150f
 
     @Volatile
     var integratedLoudness = targetLoudness16Bit
@@ -139,9 +146,13 @@ class AudioNormalizerProcessor : BaseAudioProcessor() {
     @Volatile
     private var lockedTargetGain: Float = 1.0f
 
-    // Full queue-leveling linear gain range: -11 dB (0.28x) to +7 dB (2.25x)
+    // Full queue-leveling linear gain range: -12 dB (0.25x) to +8 dB (2.50x)
     private val minGain = QueueLoudnessAnalyzer.MIN_LINEAR_GAIN
     private val maxGain = QueueLoudnessAnalyzer.MAX_LINEAR_GAIN
+
+    // Reusable zero-allocation PCM scratch buffers (eliminates audio-thread GC stalls)
+    private val scratchShort = ShortArray(1024)
+    private val scratchFloat = FloatArray(1024)
 
     // Biquad filter state for K-weighting detection sidechain (left & right channels)
     private var hpX1_0 = 0f; private var hpX2_0 = 0f; private var hpY1_0 = 0f; private var hpY2_0 = 0f
@@ -150,19 +161,12 @@ class AudioNormalizerProcessor : BaseAudioProcessor() {
     private var hsX1_0 = 0f; private var hsX2_0 = 0f; private var hsY1_0 = 0f; private var hsY2_0 = 0f
     private var hsX1_1 = 0f; private var hsX2_1 = 0f; private var hsY1_1 = 0f; private var hsY2_1 = 0f
 
-    // High-pass: 2nd order Butterworth at 50Hz
-    private val hpB0 = 0.9950f
-    private val hpB1 = -1.9900f
-    private val hpB2 = 0.9950f
-    private val hpA1 = -1.9899f
-    private val hpA2 = 0.9901f
+    // Sample-rate-adaptive ITU-R BS.1770-4 K-weighting coefficients (updated in onConfigure)
+    private var hpB0 = 0.9950f; private var hpB1 = -1.9900f; private var hpB2 = 0.9950f
+    private var hpA1 = -1.9899f; private var hpA2 = 0.9901f
 
-    // High-shelf: +4dB at 1.5kHz (ITU-R BS.1770 ear resonance curve)
-    private val hsB0 = 1.3435f
-    private val hsB1 = -2.1893f
-    private val hsB2 = 0.9388f
-    private val hsA1 = -1.6917f
-    private val hsA2 = 0.7289f
+    private var hsB0 = 1.3435f; private var hsB1 = -2.1893f; private var hsB2 = 0.9388f
+    private var hsA1 = -1.6917f; private var hsA2 = 0.7289f
 
     private var processedBlocksCount = 0
 
@@ -251,14 +255,47 @@ class AudioNormalizerProcessor : BaseAudioProcessor() {
         ) {
             return AudioProcessor.AudioFormat.NOT_SET
         }
+        recomputeSidechainCoefficients(inputAudioFormat.sampleRate)
         return inputAudioFormat
+    }
+
+    private fun recomputeSidechainCoefficients(sampleRate: Int) {
+        val fs = sampleRate.toDouble().coerceIn(8_000.0, 192_000.0)
+        // ITU-R BS.1770-4 Stage 1: +4 dB high-shelf at 1681.974 Hz
+        val dbGain = 3.999843853973347
+        val f0Shelf = 1681.974450955533
+        val qShelf = 0.7071752369554196
+        val kShelf = tan(PI * f0Shelf / fs)
+        val vh = 10.0.pow(dbGain / 20.0)
+        val vb = vh.pow(0.4996667741545416)
+        val a0Shelf = 1.0 + kShelf / qShelf + kShelf * kShelf
+        hsB0 = ((vh + vb * kShelf / qShelf + kShelf * kShelf) / a0Shelf).toFloat()
+        hsB1 = (2.0 * (kShelf * kShelf - vh) / a0Shelf).toFloat()
+        hsB2 = ((vh - vb * kShelf / qShelf + kShelf * kShelf) / a0Shelf).toFloat()
+        hsA1 = (2.0 * (kShelf * kShelf - 1.0) / a0Shelf).toFloat()
+        hsA2 = ((1.0 - kShelf / qShelf + kShelf * kShelf) / a0Shelf).toFloat()
+
+        // ITU-R BS.1770-4 Stage 2: RLB high-pass at 38.135 Hz
+        val f0Hp = 38.13547087602444
+        val qHp = 0.5003270373238773
+        val kHp = tan(PI * f0Hp / fs)
+        val a0Hp = 1.0 + kHp / qHp + kHp * kHp
+        hpB0 = (1.0 / a0Hp).toFloat()
+        hpB1 = (-2.0 / a0Hp).toFloat()
+        hpB2 = (1.0 / a0Hp).toFloat()
+        hpA1 = (2.0 * (kHp * kHp - 1.0) / a0Hp).toFloat()
+        hpA2 = ((1.0 - kHp / qHp + kHp * kHp) / a0Hp).toFloat()
+        resetFilterState()
     }
 
     override fun queueInput(inputBuffer: ByteBuffer) {
         val remaining = inputBuffer.remaining()
         if (remaining == 0) return
 
-        if (!isEnabled) {
+        val enabled = isEnabled
+        // True zero-copy pass-through once disabled AND smooth gain ramp has returned to unity (1.0x)
+        if (!enabled && abs(currentGain - 1.0f) < 0.0005f) {
+            currentGain = 1.0f
             val buffer = replaceOutputBuffer(remaining)
             buffer.put(inputBuffer)
             buffer.flip()
@@ -270,27 +307,31 @@ class AudioNormalizerProcessor : BaseAudioProcessor() {
         inputBuffer.order(ByteOrder.LITTLE_ENDIAN)
 
         if (inputAudioFormat.encoding == C.ENCODING_PCM_FLOAT) {
-            processFloatPcm(inputBuffer, buffer, remaining)
+            processFloatPcm(inputBuffer, buffer, remaining, enabled)
         } else {
-            process16BitPcm(inputBuffer, buffer, remaining)
+            process16BitPcm(inputBuffer, buffer, remaining, enabled)
         }
         buffer.flip()
     }
 
-    private fun process16BitPcm(inputBuffer: ByteBuffer, outputBuffer: ByteBuffer, remaining: Int) {
+    private fun process16BitPcm(
+        inputBuffer: ByteBuffer,
+        outputBuffer: ByteBuffer,
+        remaining: Int,
+        enabled: Boolean
+    ) {
         val channelCount = inputAudioFormat.channelCount.coerceAtLeast(1)
         val totalSamples = remaining / 2
-        val blockSamples = 1024.coerceAtMost(totalSamples)
+        val blockSamples = scratchShort.size.coerceAtMost(totalSamples)
 
         while (inputBuffer.remaining() >= 2) {
             val samplesToRead = (inputBuffer.remaining() / 2).coerceAtMost(blockSamples)
-            val block = ShortArray(samplesToRead)
-            val locked = isTrackGainLocked
+            val locked = !enabled || isTrackGainLocked
 
             var weightedSumSquares = 0.0
             for (i in 0 until samplesToRead) {
                 val rawSample = inputBuffer.short
-                block[i] = rawSample
+                scratchShort[i] = rawSample
 
                 if (!locked) {
                     val sFloat = rawSample.toFloat()
@@ -302,6 +343,7 @@ class AudioNormalizerProcessor : BaseAudioProcessor() {
             val startGain = currentGain
             val endGain = computeNextBlockGain(
                 startGain = startGain,
+                enabled = enabled,
                 locked = locked,
                 weightedSumSquares = weightedSumSquares,
                 samplesToRead = samplesToRead
@@ -311,7 +353,7 @@ class AudioNormalizerProcessor : BaseAudioProcessor() {
             val gainStep = if (samplesToRead > 1) (endGain - startGain) / (samplesToRead - 1) else 0f
             for (i in 0 until samplesToRead) {
                 val sampleGain = startGain + (i * gainStep)
-                val scaled = block[i].toFloat() * sampleGain
+                val scaled = scratchShort[i].toFloat() * sampleGain
                 val absScaled = abs(scaled)
 
                 // Purely linear up to 30,570 (-0.6 dBFS); smooth anti-clipping knee above
@@ -327,20 +369,24 @@ class AudioNormalizerProcessor : BaseAudioProcessor() {
         }
     }
 
-    private fun processFloatPcm(inputBuffer: ByteBuffer, outputBuffer: ByteBuffer, remaining: Int) {
+    private fun processFloatPcm(
+        inputBuffer: ByteBuffer,
+        outputBuffer: ByteBuffer,
+        remaining: Int,
+        enabled: Boolean
+    ) {
         val channelCount = inputAudioFormat.channelCount.coerceAtLeast(1)
         val totalSamples = remaining / 4
-        val blockSamples = 1024.coerceAtMost(totalSamples)
+        val blockSamples = scratchFloat.size.coerceAtMost(totalSamples)
 
         while (inputBuffer.remaining() >= 4) {
             val samplesToRead = (inputBuffer.remaining() / 4).coerceAtMost(blockSamples)
-            val block = FloatArray(samplesToRead)
-            val locked = isTrackGainLocked
+            val locked = !enabled || isTrackGainLocked
 
             var weightedSumSquares = 0.0
             for (i in 0 until samplesToRead) {
                 val rawSample = inputBuffer.float
-                block[i] = rawSample
+                scratchFloat[i] = rawSample
 
                 if (!locked) {
                     val s16Equiv = rawSample * 32768f
@@ -352,6 +398,7 @@ class AudioNormalizerProcessor : BaseAudioProcessor() {
             val startGain = currentGain
             val endGain = computeNextBlockGain(
                 startGain = startGain,
+                enabled = enabled,
                 locked = locked,
                 weightedSumSquares = weightedSumSquares,
                 samplesToRead = samplesToRead
@@ -361,7 +408,7 @@ class AudioNormalizerProcessor : BaseAudioProcessor() {
             val gainStep = if (samplesToRead > 1) (endGain - startGain) / (samplesToRead - 1) else 0f
             for (i in 0 until samplesToRead) {
                 val sampleGain = startGain + (i * gainStep)
-                val scaled = block[i] * sampleGain
+                val scaled = scratchFloat[i] * sampleGain
                 val absScaled = abs(scaled)
 
                 // Purely linear up to 0.933f (-0.6 dBFS); smooth anti-clipping knee above
@@ -379,19 +426,24 @@ class AudioNormalizerProcessor : BaseAudioProcessor() {
 
     private fun computeNextBlockGain(
         startGain: Float,
+        enabled: Boolean,
         locked: Boolean,
         weightedSumSquares: Double,
         samplesToRead: Int
     ): Float {
+        if (!enabled) {
+            val diff = 1.0f - startGain
+            return if (abs(diff) < 0.0005f) 1.0f else startGain + diff * 0.28f
+        }
         if (locked) {
             val target = lockedTargetGain.coerceIn(minGain, maxGain)
             val diff = target - startGain
-            // Smooth ~180ms exponential ramp (~12% per 1024-sample block) when gain arrives mid-start,
+            // Smooth ~160ms exponential ramp when gain arrives mid-start or on toggle,
             // then snaps cleanly to exact constant gain with ZERO ongoing fluctuation.
             return if (abs(diff) < 0.0005f) {
                 target
             } else {
-                startGain + diff * 0.14f
+                startGain + diff * 0.16f
             }
         }
 

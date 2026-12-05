@@ -1,6 +1,9 @@
 package com.example.cast
 
 import android.content.Context
+import android.graphics.Bitmap
+import android.graphics.BitmapFactory
+import android.graphics.Canvas
 import android.media.Image
 import android.media.MediaCodec
 import android.media.MediaCodecInfo
@@ -9,6 +12,8 @@ import android.media.MediaExtractor
 import android.media.MediaFormat
 import android.net.Uri
 import android.os.Bundle
+import androidx.core.content.ContextCompat
+import com.example.R
 import com.example.data.model.Song
 import java.io.ByteArrayOutputStream
 import java.io.File
@@ -52,7 +57,38 @@ class CastHlsStreamer(private val context: Context) {
     @Volatile
     private var protectedSongId: Long? = null
 
+    @Volatile
+    private var cachedAppLogoBitmap: Bitmap? = null
+
     private val codecOwnershipLock = Any()
+
+    private fun resolveAppLogoBitmap(): Bitmap? {
+        cachedAppLogoBitmap?.takeIf { !it.isRecycled }?.let { return it }
+        return synchronized(this) {
+            cachedAppLogoBitmap?.takeIf { !it.isRecycled }?.let { return@synchronized it }
+            val loaded = try {
+                val decoded = BitmapFactory.decodeResource(context.resources, R.drawable.app_logo)
+                if (decoded != null) {
+                    val scaled = Bitmap.createScaledBitmap(decoded, 96, 96, true)
+                    if (scaled !== decoded) decoded.recycle()
+                    scaled
+                } else {
+                    val drawable = ContextCompat.getDrawable(context, R.drawable.app_logo)
+                    if (drawable != null) {
+                        val bmp = Bitmap.createBitmap(96, 96, Bitmap.Config.ARGB_8888)
+                        val c = Canvas(bmp)
+                        drawable.setBounds(0, 0, 96, 96)
+                        drawable.draw(c)
+                        bmp
+                    } else null
+                }
+            } catch (_: Throwable) {
+                null
+            }
+            cachedAppLogoBitmap = loaded
+            loaded
+        }
+    }
 
     fun setProtectedSongId(songId: Long?) {
         protectedSongId = songId
@@ -112,6 +148,7 @@ class CastHlsStreamer(private val context: Context) {
                 context = context,
                 song = song,
                 artworkBytes = artworkBytes,
+                appLogoBitmap = resolveAppLogoBitmap(),
                 initialLyrics = LyricsSnapshot(syncedLines, syncOffsetMs, tvLyricsEnabled),
                 runWithCodecOwnership = { block -> withExclusiveCodecAccess(song.id, block) }
             )
@@ -243,6 +280,7 @@ class CastHlsStreamer(private val context: Context) {
         private val context: Context,
         private val song: Song,
         private val artworkBytes: ByteArray?,
+        private val appLogoBitmap: Bitmap?,
         initialLyrics: LyricsSnapshot,
         private val runWithCodecOwnership: (() -> ByteArray?) -> ByteArray?
     ) {
@@ -289,8 +327,10 @@ class CastHlsStreamer(private val context: Context) {
         fun buildPlaylistM3u8(): String = buildVodPlaylistM3u8(durationMs)
 
         fun updateLyrics(syncedLines: List<Pair<Long, String>>, syncOffsetMs: Long, tvLyricsEnabled: Boolean) {
-            lyricsSnapshot = LyricsSnapshot(syncedLines, syncOffsetMs, tvLyricsEnabled)
-            // Clear only prefetched segments ahead of the last served segment so updated lyrics appear immediately
+            val updated = LyricsSnapshot(syncedLines, syncOffsetMs, tvLyricsEnabled)
+            if (updated == lyricsSnapshot) return
+            lyricsSnapshot = updated
+            // Clear cached segments only when lyrics content/offset/visibility actually changed
             synchronized(lock) {
                 segmentCache.clear()
             }
@@ -399,7 +439,7 @@ class CastHlsStreamer(private val context: Context) {
             spsPpsAnnexB = null
 
             if (renderer == null) {
-                renderer = CastTvFrameRenderer(song, artworkBytes)
+                renderer = CastTvFrameRenderer(song, artworkBytes, appLogoBitmap)
             }
 
             // 1. Setup Audio Extractor & Decoder
@@ -505,8 +545,7 @@ class CastHlsStreamer(private val context: Context) {
                     durationMs = durationMs,
                     currentLyricLine = curLine,
                     nextLyricLine = nextLine,
-                    showLyrics = snap.tvLyricsEnabled,
-                    frameTickIndex = segmentIndex * (SEGMENT_DURATION_SEC * VIDEO_FPS) + f
+                    showLyrics = snap.tvLyricsEnabled
                 )
 
                 // Guarantee every HLS segment begins with an IDR keyframe
