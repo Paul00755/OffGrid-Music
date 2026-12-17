@@ -1094,7 +1094,11 @@ class MusicRepository(
             }
         }
 
+        val prefs = com.example.data.local.UserPreferencesRepository.getInstance(context)
+        val storeLocally = try { prefs.getStoreIndexedSongsLocallySync() } catch (_: Exception) { false }
+
         try {
+            com.example.util.AudioTagWriter.invalidateVerifiedSyncForPath(context, song.path)
             com.example.util.AudioTagWriter.writeAudioTags(
                 context = context,
                 songPath = song.path,
@@ -1113,7 +1117,82 @@ class MusicRepository(
             // Gracefully handle file tag writing if restricted
         }
 
-        return updatedSong
+        var finalPath = updatedSong.path
+        var finalTitle = updatedSong.title
+        var finalContentUri = updatedSong.contentUriString
+
+        if (storeLocally) {
+            try {
+                val syncResult = com.example.util.AudioTagWriter.syncIndexedSongNameLocally(
+                    context = context,
+                    song = updatedSong,
+                    triggerMediaScanner = true
+                )
+                if (syncResult.newTitle.isNotBlank()) {
+                    finalTitle = syncResult.newTitle
+                }
+                if (syncResult.newPath.isNotBlank()) {
+                    finalPath = syncResult.newPath
+                }
+                if (syncResult.newContentUriString.isNotBlank()) {
+                    finalContentUri = syncResult.newContentUriString
+                }
+            } catch (_: Exception) {}
+        } else {
+            finalContentUri = try {
+                com.example.util.AudioTagWriter.resolvePlayableContentUri(
+                    context = context,
+                    songId = song.id,
+                    filePath = finalPath,
+                    fallbackContentUriString = finalContentUri
+                )
+            } catch (_: Exception) {
+                finalContentUri
+            }
+        }
+
+        if (finalPath != song.path) {
+            com.example.util.ManualTagStore.migratePath(context, song.id, song.path, finalPath)
+            try {
+                val oldLrc = com.example.util.LrcParser.findLocalLrcFile(song.path)
+                if (oldLrc != null && oldLrc.exists()) {
+                    val newAudioFile = java.io.File(finalPath)
+                    val newLrcFile = java.io.File(newAudioFile.parentFile, "${newAudioFile.nameWithoutExtension}.lrc")
+                    if (oldLrc.absolutePath != newLrcFile.absolutePath) {
+                        val content = oldLrc.readText(Charsets.UTF_8)
+                        newLrcFile.writeText(content, Charsets.UTF_8)
+                        oldLrc.delete()
+                    }
+                }
+            } catch (_: Exception) {}
+            if (!finalArtworkUri.isNullOrBlank()) {
+                com.example.ui.components.ArtworkResolutionCache.cacheArtwork(updatedSong.id, finalPath, finalArtworkUri)
+                com.example.ui.components.ArtworkResolutionCache.notifyArtworkChanged(
+                    songId = updatedSong.id,
+                    newArtworkUri = finalArtworkUri,
+                    path = finalPath,
+                    preserveThumbnailCache = true
+                )
+            }
+        }
+
+        val finalUpdatedSong = updatedSong.copy(
+            title = finalTitle,
+            path = finalPath,
+            contentUriString = finalContentUri
+        )
+
+        if (finalUpdatedSong.path != updatedSong.path ||
+            finalUpdatedSong.title != updatedSong.title ||
+            finalUpdatedSong.contentUriString != updatedSong.contentUriString
+        ) {
+            try { songDao.deleteMissingSongAtPath(finalUpdatedSong.path, finalUpdatedSong.id) } catch (_: Exception) {}
+            try { songDao.deleteConflictingSongAtPath(finalUpdatedSong.path, finalUpdatedSong.id) } catch (_: Exception) {}
+            songDao.updateSong(SongEntity.fromDomainModel(finalUpdatedSong))
+            com.example.data.sync.SongIdentityHelper.invalidate(finalUpdatedSong.id)
+        }
+
+        return finalUpdatedSong
     }
 
     /**
@@ -1124,7 +1203,8 @@ class MusicRepository(
      */
     suspend fun syncIndexedSongsToLocalStorage(
         context: android.content.Context,
-        skipPlayingSongId: Long? = null
+        skipPlayingSongId: Long? = null,
+        onSongUpdated: ((Song) -> Unit)? = null
     ) = withContext(Dispatchers.IO) {
         libraryScanner.isLocalSongSyncActive = true
         try {
@@ -1175,14 +1255,14 @@ class MusicRepository(
             var updatedCount = 0
             var lastEmitMs = android.os.SystemClock.elapsedRealtime()
             val pendingScanPaths = mutableListOf<String>()
-            val pendingDbUpdates = mutableListOf<Triple<Long, String, String>>()
+            val pendingDbUpdates = mutableListOf<com.example.data.local.SongLocalSyncUpdate>()
 
             suspend fun flushPendingDbUpdates() {
                 if (pendingDbUpdates.isEmpty()) return
                 val snapshot = pendingDbUpdates.toList()
                 pendingDbUpdates.clear()
                 try {
-                    songDao.updateSongsTitleAndPathBatch(snapshot)
+                    songDao.updateSongsLocalSyncBatch(snapshot)
                 } catch (_: Exception) {}
             }
 
@@ -1194,11 +1274,25 @@ class MusicRepository(
                 }
 
                 if (skipPlayingSongId != null && song.id == skipPlayingSongId) {
-                    // If currently playing, only update title in DB if needed without renaming the active file descriptor
+                    // If currently playing, only update title/URI in DB if needed without renaming the active file descriptor
                     val targetTitle = song.displayTitle.trim()
                     if (targetTitle.isNotBlank() && !targetTitle.equals("Unknown Title", ignoreCase = true) && song.title != targetTitle) {
-                        pendingDbUpdates.add(Triple(song.id, targetTitle, song.path))
+                        val playableUri = com.example.util.AudioTagWriter.resolvePlayableContentUri(
+                            context = context,
+                            songId = song.id,
+                            filePath = song.path,
+                            fallbackContentUriString = song.contentUriString
+                        )
+                        pendingDbUpdates.add(
+                            com.example.data.local.SongLocalSyncUpdate(
+                                songId = song.id,
+                                newTitle = targetTitle,
+                                newPath = song.path,
+                                newContentUriString = playableUri
+                            )
+                        )
                         com.example.data.sync.SongIdentityHelper.invalidate(song.id)
+                        onSongUpdated?.invoke(song.copy(title = targetTitle, contentUriString = playableUri))
                         updatedCount++
                     }
                 } else if (com.example.util.AudioTagWriter.needsLocalSongNameSync(song, context)) {
@@ -1208,10 +1302,23 @@ class MusicRepository(
                         triggerMediaScanner = false
                     )
                     if (syncResult.updated) {
-                        pendingDbUpdates.add(Triple(song.id, syncResult.newTitle, syncResult.newPath))
+                        val resolvedUri = syncResult.newContentUriString.ifBlank { song.contentUriString }
+                        pendingDbUpdates.add(
+                            com.example.data.local.SongLocalSyncUpdate(
+                                songId = song.id,
+                                newTitle = syncResult.newTitle,
+                                newPath = syncResult.newPath,
+                                newContentUriString = resolvedUri
+                            )
+                        )
                         com.example.data.sync.SongIdentityHelper.invalidate(song.id)
                         updatedCount++
                         if (syncResult.newPath != song.path) {
+                            com.example.util.ManualTagStore.migratePath(context, song.id, song.path, syncResult.newPath)
+                            val artUri = song.artworkUri
+                            if (!artUri.isNullOrBlank()) {
+                                com.example.ui.components.ArtworkResolutionCache.cacheArtwork(song.id, syncResult.newPath, artUri)
+                            }
                             try {
                                 val oldLrc = com.example.util.LrcParser.findLocalLrcFile(song.path)
                                 if (oldLrc != null && oldLrc.exists()) {
@@ -1229,6 +1336,13 @@ class MusicRepository(
                         if (syncResult.newPath.isNotBlank()) {
                             pendingScanPaths.add(syncResult.newPath)
                         }
+                        onSongUpdated?.invoke(
+                            song.copy(
+                                title = syncResult.newTitle,
+                                path = syncResult.newPath,
+                                contentUriString = resolvedUri
+                            )
+                        )
                     }
                 }
 

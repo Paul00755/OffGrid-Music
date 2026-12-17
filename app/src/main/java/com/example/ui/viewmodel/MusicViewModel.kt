@@ -714,6 +714,7 @@ class MusicViewModel(application: Application) : AndroidViewModel(application) {
     val lyricsLayout: StateFlow<String> = preferences.lyricsLayout.stateIn(viewModelScope, SharingStarted.Eagerly, preferences.getLyricsLayoutSync())
     val showNowPlayingVolumeBar: StateFlow<Boolean> = preferences.showNowPlayingVolumeBar.stateIn(viewModelScope, SharingStarted.Eagerly, preferences.getShowNowPlayingVolumeBarSync())
     val showAdvancedSongInfo: StateFlow<Boolean> = preferences.showAdvancedSongInfo.stateIn(viewModelScope, SharingStarted.Eagerly, preferences.getShowAdvancedSongInfoSync())
+    val showCurrentLyricLineInNowPlaying: StateFlow<Boolean> = preferences.showCurrentLyricLineInNowPlaying.stateIn(viewModelScope, SharingStarted.Eagerly, preferences.getShowCurrentLyricLineInNowPlayingSync())
     val showNowPlayingSeekButtons: StateFlow<Boolean> = preferences.showNowPlayingSeekButtons.stateIn(viewModelScope, SharingStarted.Eagerly, preferences.getShowNowPlayingSeekButtonsSync())
     val nowPlayingBackwardSeconds: StateFlow<Int> = preferences.nowPlayingBackwardSeconds.stateIn(viewModelScope, SharingStarted.Eagerly, preferences.getNowPlayingBackwardSecondsSync())
     val nowPlayingForwardSeconds: StateFlow<Int> = preferences.nowPlayingForwardSeconds.stateIn(viewModelScope, SharingStarted.Eagerly, preferences.getNowPlayingForwardSecondsSync())
@@ -790,6 +791,15 @@ class MusicViewModel(application: Application) : AndroidViewModel(application) {
     val gaplessPlayback: StateFlow<Boolean> = preferences.gaplessPlayback.stateIn(viewModelScope, SharingStarted.Eagerly, preferences.getGaplessPlaybackSync())
     val normalizeAudio: StateFlow<Boolean> = preferences.normalizeAudio.stateIn(viewModelScope, SharingStarted.Eagerly, preferences.getNormalizeAudioSync())
     val voiceBoost: StateFlow<Boolean> = preferences.voiceBoost.stateIn(viewModelScope, SharingStarted.Eagerly, preferences.getVoiceBoostSync())
+    val normalizationStatus: StateFlow<com.example.service.NormalizationRuntimeStatus> = playbackManager.normalizationStatus
+    val isEqualizerActive: StateFlow<Boolean> = playbackManager.isEqualizerActiveForNormalization
+
+    private val _voiceBoostAutoDisabledMessage = MutableStateFlow<String?>(null)
+    val voiceBoostAutoDisabledMessage: StateFlow<String?> = _voiceBoostAutoDisabledMessage.asStateFlow()
+
+    fun dismissVoiceBoostAutoDisabledMessage() {
+        _voiceBoostAutoDisabledMessage.value = null
+    }
     val autoPlayOnHeadphoneConnection: StateFlow<Boolean> = preferences.autoPlayOnHeadphoneConnection.stateIn(viewModelScope, SharingStarted.Eagerly, preferences.getAutoPlayOnHeadphoneConnectionSync())
     val autoPlayOnAppStartup: StateFlow<Boolean> = preferences.autoPlayOnAppStartup.stateIn(viewModelScope, SharingStarted.Eagerly, preferences.getAutoPlayOnAppStartupSync())
     val addToQueuePosition: StateFlow<String> = preferences.addToQueuePosition.stateIn(viewModelScope, SharingStarted.Eagerly, preferences.getAddToQueuePositionSync())
@@ -994,11 +1004,35 @@ class MusicViewModel(application: Application) : AndroidViewModel(application) {
     val geminiLyricsService = GeminiLyricsService(application)
     val audioRecordHelper = AudioRecordHelper(application)
 
+    data class AlbumPageSelection(
+        val albumName: String,
+        val artistName: String,
+        val songs: List<Song>
+    )
+
+    data class ArtistPageSelection(
+        val artistName: String,
+        val songs: List<Song>
+    )
+
+    private val _selectedAlbumPage = MutableStateFlow<AlbumPageSelection?>(null)
+    val selectedAlbumPage: StateFlow<AlbumPageSelection?> = _selectedAlbumPage.asStateFlow()
+
+    private val _selectedArtistPage = MutableStateFlow<ArtistPageSelection?>(null)
+    val selectedArtistPage: StateFlow<ArtistPageSelection?> = _selectedArtistPage.asStateFlow()
+
+    private val _selectedArtistAboutName = MutableStateFlow<String?>(null)
+    val selectedArtistAboutName: StateFlow<String?> = _selectedArtistAboutName.asStateFlow()
+
+    private val _artistChooserForSong = MutableStateFlow<Pair<Song, List<String>>?>(null)
+    val artistChooserForSong: StateFlow<Pair<Song, List<String>>?> = _artistChooserForSong.asStateFlow()
+
     private var ignoreDurationJob: kotlinx.coroutines.Job? = null
     private var scanJob: kotlinx.coroutines.Job? = null
     private var quickScanJob: kotlinx.coroutines.Job? = null
     private var lyricsFetchJob: kotlinx.coroutines.Job? = null
     private var offsetPersistenceJob: kotlinx.coroutines.Job? = null
+    private var activeTranscribeJob: kotlinx.coroutines.Job? = null
     @Volatile
     private var pendingOffsetSongId: Long = -1L
 
@@ -1007,6 +1041,7 @@ class MusicViewModel(application: Application) : AndroidViewModel(application) {
     init {
         scanner.onScanCompletedListener = {
             cloudSyncRepository.onLibraryScanCompleted()
+            triggerLocalSongSyncIfEnabled()
         }
         viewModelScope.launch {
             authManager.userAccountFlow.collect { account ->
@@ -1234,13 +1269,35 @@ class MusicViewModel(application: Application) : AndroidViewModel(application) {
             }
         }
         viewModelScope.launch {
+            if (preferences.getNormalizeAudioSync() && preferences.getVoiceBoostSync()) {
+                playbackManager.isVoiceBoostEnabled = false
+                playbackManager.isNormalizeAudioEnabled = true
+                withContext(kotlinx.coroutines.NonCancellable) {
+                    preferences.setVoiceBoost(false)
+                }
+            }
+        }
+        viewModelScope.launch {
             normalizeAudio.collect { enabled ->
+                if (enabled && preferences.getVoiceBoostSync()) {
+                    playbackManager.isVoiceBoostEnabled = false
+                    withContext(kotlinx.coroutines.NonCancellable) {
+                        preferences.setVoiceBoost(false)
+                    }
+                }
                 playbackManager.isNormalizeAudioEnabled = enabled
             }
         }
         viewModelScope.launch {
             voiceBoost.collect { enabled ->
-                playbackManager.isVoiceBoostEnabled = enabled
+                if (!enabled || !preferences.getNormalizeAudioSync()) {
+                    playbackManager.isVoiceBoostEnabled = enabled
+                } else {
+                    playbackManager.isVoiceBoostEnabled = false
+                    withContext(kotlinx.coroutines.NonCancellable) {
+                        preferences.setVoiceBoost(false)
+                    }
+                }
             }
         }
         viewModelScope.launch {
@@ -1274,15 +1331,29 @@ class MusicViewModel(application: Application) : AndroidViewModel(application) {
             }
         }
         viewModelScope.launch {
-            equalizerPreset.collect { preset ->
+            combine(
+                equalizerPreset,
+                customEqBands,
+                customBassBoost,
+                customVirtualizer
+            ) { preset, bands, bass, virt ->
+                Triple(preset, bands, bass to virt)
+            }.collect { (preset, bands, bassVirt) ->
+                val (bass, virt) = bassVirt
                 if (preset.equals("CUSTOM", ignoreCase = true)) {
-                    val bands = preferences.getCustomEqBandsSync()
-                    val bass = preferences.getCustomBassBoostSync()
-                    val virt = preferences.getCustomVirtualizerSync()
                     playbackManager.equalizerManager.setCustomBands(bands, bass, virt)
                 } else {
                     playbackManager.equalizerManager.applyPreset(preset)
                 }
+                playbackManager.setEqualizerActiveForNormalization(
+                    com.example.service.EqualizerManager.computeIsActivelyEnabled(
+                        enabled = playbackManager.equalizerManager.isEnabled,
+                        preset = preset,
+                        bands = bands,
+                        bassBoostStrength = bass,
+                        virtualizerStrength = virt
+                    )
+                )
             }
         }
         viewModelScope.launch {
@@ -1407,6 +1478,89 @@ class MusicViewModel(application: Application) : AndroidViewModel(application) {
     }
     fun setShowAdvancedSongInfo(enabled: Boolean) = viewModelScope.launch {
         withContext(kotlinx.coroutines.NonCancellable) { preferences.setShowAdvancedSongInfo(enabled) }
+    }
+
+    fun setShowCurrentLyricLineInNowPlaying(enabled: Boolean) = viewModelScope.launch {
+        withContext(kotlinx.coroutines.NonCancellable) { preferences.setShowCurrentLyricLineInNowPlaying(enabled) }
+    }
+
+    fun openAlbumForSong(song: Song) {
+        val targetAlbum = song.displayAlbum.ifBlank { "Unknown Album" }
+        openAlbumPage(albumName = targetAlbum, customSongs = null, fallbackSong = song)
+    }
+
+    fun openAlbumPage(
+        albumName: String,
+        customSongs: List<Song>? = null,
+        fallbackSong: Song? = null
+    ) {
+        val targetAlbum = albumName.trim().ifBlank { "Unknown Album" }
+        val resolvedSongs = (customSongs?.takeIf { it.isNotEmpty() } ?: allSongs.value.filter {
+            it.displayAlbum.equals(targetAlbum, ignoreCase = true)
+        }).ifEmpty {
+            listOfNotNull(fallbackSong)
+        }
+        val artistDisplay = resolvedSongs.firstOrNull()?.displayArtist?.ifBlank { "Unknown Artist" }
+            ?: fallbackSong?.displayArtist
+            ?: "Unknown Artist"
+        _selectedAlbumPage.value = AlbumPageSelection(
+            albumName = targetAlbum,
+            artistName = artistDisplay,
+            songs = resolvedSongs
+        )
+    }
+
+    fun closeAlbumPage() {
+        _selectedAlbumPage.value = null
+    }
+
+    fun openArtistForSong(song: Song) {
+        val artists = com.example.util.ArtistUtils.splitArtists(song.displayArtist)
+        if (artists.size > 1) {
+            _artistChooserForSong.value = song to artists
+        } else {
+            val target = artists.firstOrNull() ?: song.displayArtist.ifBlank { "Unknown Artist" }
+            openArtistPage(artistName = target, customSongs = null, fallbackSong = song)
+        }
+    }
+
+    fun dismissArtistChooser() {
+        _artistChooserForSong.value = null
+    }
+
+    fun openArtistPage(
+        artistName: String,
+        customSongs: List<Song>? = null,
+        fallbackSong: Song? = null
+    ) {
+        _artistChooserForSong.value = null
+        val targetArtist = artistName.trim().ifBlank { "Unknown Artist" }
+        val matchedSongs = allSongs.value.filter {
+            com.example.util.ArtistUtils.songMatchesArtist(it.displayArtist, targetArtist)
+        }
+        val resolvedSongs = when {
+            matchedSongs.isNotEmpty() -> matchedSongs
+            !customSongs.isNullOrEmpty() -> customSongs
+            fallbackSong != null -> listOf(fallbackSong)
+            else -> emptyList()
+        }
+        _selectedArtistPage.value = ArtistPageSelection(
+            artistName = targetArtist,
+            songs = resolvedSongs
+        )
+    }
+
+    fun closeArtistPage() {
+        _selectedArtistPage.value = null
+    }
+
+    fun openArtistAbout(artistName: String) {
+        val target = artistName.trim().ifBlank { return }
+        _selectedArtistAboutName.value = target
+    }
+
+    fun closeArtistAbout() {
+        _selectedArtistAboutName.value = null
     }
     fun setShowNowPlayingSeekButtons(enabled: Boolean) = viewModelScope.launch {
         withContext(kotlinx.coroutines.NonCancellable) { preferences.setShowNowPlayingSeekButtons(enabled) }
@@ -1629,7 +1783,10 @@ class MusicViewModel(application: Application) : AndroidViewModel(application) {
             val activePlayingId = playbackManager.playbackState.value.currentSong?.id
             repository.syncIndexedSongsToLocalStorage(
                 context = getApplication(),
-                skipPlayingSongId = activePlayingId
+                skipPlayingSongId = activePlayingId,
+                onSongUpdated = { updated ->
+                    playbackManager.updateSongInQueue(updated)
+                }
             )
         }
     }
@@ -1660,15 +1817,48 @@ class MusicViewModel(application: Application) : AndroidViewModel(application) {
         withContext(kotlinx.coroutines.NonCancellable) { preferences.setDisplayScale(scale) }
     }
     fun setNormalizeAudio(enabled: Boolean) {
+        val wasVoiceBoostEnabled = enabled && (
+            voiceBoost.value ||
+                preferences.getVoiceBoostSync() ||
+                playbackManager.isVoiceBoostEnabled
+            )
+        if (wasVoiceBoostEnabled) {
+            playbackManager.isVoiceBoostEnabled = false
+            _voiceBoostAutoDisabledMessage.value =
+                "Voice Boost has been turned off because Normalize Audio is enabled. Both effects cannot be used together."
+        } else if (!enabled) {
+            _voiceBoostAutoDisabledMessage.value = null
+        }
         playbackManager.isNormalizeAudioEnabled = enabled
         viewModelScope.launch {
-            withContext(kotlinx.coroutines.NonCancellable) { preferences.setNormalizeAudio(enabled) }
+            withContext(kotlinx.coroutines.NonCancellable) {
+                if (wasVoiceBoostEnabled) {
+                    preferences.setVoiceBoost(false)
+                }
+                preferences.setNormalizeAudio(enabled)
+            }
         }
     }
     fun setVoiceBoost(enabled: Boolean) {
+        if (enabled) {
+            _voiceBoostAutoDisabledMessage.value = null
+        }
+        val wasNormalizeEnabled = enabled && (
+            normalizeAudio.value ||
+                preferences.getNormalizeAudioSync() ||
+                playbackManager.isNormalizeAudioEnabled
+            )
+        if (wasNormalizeEnabled) {
+            playbackManager.isNormalizeAudioEnabled = false
+        }
         playbackManager.isVoiceBoostEnabled = enabled
         viewModelScope.launch {
-            withContext(kotlinx.coroutines.NonCancellable) { preferences.setVoiceBoost(enabled) }
+            withContext(kotlinx.coroutines.NonCancellable) {
+                if (wasNormalizeEnabled) {
+                    preferences.setNormalizeAudio(false)
+                }
+                preferences.setVoiceBoost(enabled)
+            }
         }
     }
     fun setFadeInMs(ms: Int) {
@@ -2910,22 +3100,27 @@ class MusicViewModel(application: Application) : AndroidViewModel(application) {
         newLyrics: String,
         onSuccess: () -> Unit = {}
     ) {
-        if (playbackState.value.currentSong?.id == song.id) {
+        val wasCurrentSong = playbackState.value.currentSong?.id == song.id
+        if (wasCurrentSong) {
             lyricsFetchJob?.cancel()
         }
+        val capturedResumePosMs = if (wasCurrentSong) playbackManager.currentPositionMs.coerceAtLeast(0L) else null
+        val capturedWasPlaying = if (wasCurrentSong) playbackManager.playbackState.value.isPlaying else null
         viewModelScope.launch {
-            val updatedSong = repository.updateSongTags(
-                song = song,
-                newTitle = newTitle,
-                newArtist = newArtist,
-                newAlbum = newAlbum,
-                newArtworkUri = newArtworkUri,
-                newLyrics = newLyrics,
-                context = getApplication(),
-                newGenre = newGenre,
-                newYear = newYear,
-                newTrackNumber = newTrackNumber
-            )
+            val updatedSong = withContext(Dispatchers.IO) {
+                repository.updateSongTags(
+                    song = song,
+                    newTitle = newTitle,
+                    newArtist = newArtist,
+                    newAlbum = newAlbum,
+                    newArtworkUri = newArtworkUri,
+                    newLyrics = newLyrics,
+                    context = getApplication(),
+                    newGenre = newGenre,
+                    newYear = newYear,
+                    newTrackNumber = newTrackNumber
+                )
+            }
             val finalArt = updatedSong.artworkUri ?: com.example.ui.components.ArtworkResolutionCache.getManualCoverUri(getApplication(), updatedSong.id, updatedSong.path)
             com.example.util.ArtworkManager.invalidateNotificationArtwork(updatedSong.id, updatedSong.path)
             if (!finalArt.isNullOrBlank()) {
@@ -2976,7 +3171,19 @@ class MusicViewModel(application: Application) : AndroidViewModel(application) {
                 } else {
                     lyricsFetcher.getOrFetchLyrics(updatedSong)
                 }
-            playbackManager.updateSongInQueue(updatedSong)
+            if (wasCurrentSong) {
+                val forceReload = song.path.endsWith(".mp3", ignoreCase = true) ||
+                    updatedSong.path != song.path ||
+                    updatedSong.contentUriString != song.contentUriString
+                playbackManager.reloadSongAfterFileEdit(
+                    updatedSong = updatedSong,
+                    resumePositionMs = capturedResumePosMs,
+                    wasPlaying = capturedWasPlaying,
+                    forceMediaItemReload = forceReload
+                )
+            } else {
+                playbackManager.updateSongInQueue(updatedSong)
+            }
             if (!finalArt.isNullOrBlank()) {
                 playbackManager.updateCurrentSongArtwork(updatedSong.id, finalArt, updatedSong.path)
             } else if (!com.example.util.ManualTagStore.isArtworkManuallyEdited(getApplication(), updatedSong.id, updatedSong.path)) {
@@ -3128,106 +3335,57 @@ class MusicViewModel(application: Application) : AndroidViewModel(application) {
         _transcribeErrorMessage.value = null
     }
 
-    fun translateLyricsForSong(song: Song, targetLanguage: TranscribeLanguage) = viewModelScope.launch(Dispatchers.IO) {
-        if (_isTranscribingLyrics.value) return@launch
+    fun cancelTranscribeOrTranslate() {
+        activeTranscribeJob?.cancel()
+        activeTranscribeJob = null
+        geminiLyricsService.cancelActiveOperations()
+        _isTranscribingLyrics.value = false
+        _transcribeStatusMessage.value = null
+        _transcribeErrorMessage.value = null
+    }
 
-        val current = _currentLyrics.value
-        if (current == null || (current.plainLyrics.isNullOrBlank() && current.syncedLyricsJson.isNullOrBlank())) {
-            withContext(Dispatchers.Main) {
-                _transcribeErrorMessage.value = "Lyrics are required for translation. Please use Transcribe Audio or add lyrics for this track."
-                _isTranscribingLyrics.value = false
-                _transcribeStatusMessage.value = null
-            }
-            return@launch
-        }
-
-        val sourceHash = LyricsTranslationCache.computeSourceLyricsHash(current.plainLyrics, current.syncedLyricsJson)
-        val cached = LyricsTranslationCache.get(
-            context = getApplication(),
-            songId = song.id,
-            mode = AudioTranscribeMode.TRANSLATE,
-            targetLang = targetLanguage,
-            sourceLyricsHash = sourceHash
-        )
-
-        if (cached != null && (!cached.plainLyrics.isBlank() || !cached.syncedLyricsJson.isNullOrBlank())) {
-            withContext(Dispatchers.Main) {
-                _transcribeLyricsPreview.value = com.example.service.transcription.TranscribeLyricsPreview(
-                    song = song,
-                    mode = AudioTranscribeMode.TRANSLATE,
-                    targetLanguage = targetLanguage,
-                    plainLyrics = cached.plainLyrics,
-                    syncedLyricsJson = cached.syncedLyricsJson,
-                    source = "Translated (${targetLanguage.englishName})"
-                )
-                _isTranscribingLyrics.value = false
-                _transcribeStatusMessage.value = null
-            }
-            return@launch
-        }
-
-        val apiKey = secureApiKeyStore.getApiKey()
-        if (apiKey.isNullOrBlank()) {
-            withContext(Dispatchers.Main) {
-                _transcribeErrorMessage.value = "There was an error connecting with your Gemini API key. Please review and add the correct key in Settings → Audio & Sound."
-                _isTranscribingLyrics.value = false
-                _transcribeStatusMessage.value = null
-            }
-            return@launch
-        }
-
-        withContext(Dispatchers.Main) {
-            _isTranscribingLyrics.value = true
-            _transcribeStatusMessage.value = "Translating lyrics to ${targetLanguage.englishName}..."
-            _transcribeErrorMessage.value = null
-        }
-
-        try {
-            val inputLrc = if (!current.syncedLyricsJson.isNullOrBlank()) {
-                com.example.util.LrcParser.formatSyncedJsonToLrc(current.syncedLyricsJson) ?: (current.plainLyrics ?: "")
-            } else {
-                current.plainLyrics ?: ""
-            }
-
-            val result = geminiLyricsService.translateLyrics(
-                existingLrc = inputLrc,
-                targetLanguage = targetLanguage,
-                apiKey = apiKey,
-                onStatusUpdate = { status ->
-                    _transcribeStatusMessage.value = status
-                }
-            )
-            if (result.isFailure) {
-                val ex = result.exceptionOrNull()
-                val err = if (ex is SecurityException) {
-                    ex.message ?: "There was an error connecting with your Gemini API key. Please review and add the correct key in Settings → Audio & Sound."
-                } else if (ex is java.io.IOException) {
-                    "Network error connecting to Gemini API. Please check your internet connection."
-                } else {
-                    ex?.message ?: "Lyrics translation failed."
-                }
+    fun translateLyricsForSong(song: Song, targetLanguage: TranscribeLanguage) {
+        if (_isTranscribingLyrics.value) return
+        activeTranscribeJob = viewModelScope.launch(Dispatchers.IO) {
+            val current = _currentLyrics.value
+            if (current == null || (current.plainLyrics.isNullOrBlank() && current.syncedLyricsJson.isNullOrBlank())) {
                 withContext(Dispatchers.Main) {
-                    _transcribeErrorMessage.value = err
+                    _transcribeErrorMessage.value = "Lyrics are required for translation. Please use Transcribe Audio or add lyrics for this track."
                     _isTranscribingLyrics.value = false
                     _transcribeStatusMessage.value = null
                 }
                 return@launch
             }
 
-            val (plainResult, syncedJsonResult) = result.getOrThrow()
-            LyricsTranslationCache.put(
+            val sourceHash = LyricsTranslationCache.computeSourceLyricsHash(current.plainLyrics, current.syncedLyricsJson)
+            val cached = LyricsTranslationCache.get(
                 context = getApplication(),
                 songId = song.id,
                 mode = AudioTranscribeMode.TRANSLATE,
                 targetLang = targetLanguage,
-                sourceLyricsHash = sourceHash,
-                plainLyrics = plainResult,
-                syncedLyricsJson = syncedJsonResult
+                sourceLyricsHash = sourceHash
             )
 
-            if (plainResult.isBlank() && syncedJsonResult.isNullOrBlank()) {
+            if (cached != null && (!cached.plainLyrics.isBlank() || !cached.syncedLyricsJson.isNullOrBlank())) {
                 withContext(Dispatchers.Main) {
-                    _transcribeErrorMessage.value = "Translation returned an empty result."
+                    _transcribeLyricsPreview.value = com.example.service.transcription.TranscribeLyricsPreview(
+                        song = song,
+                        mode = AudioTranscribeMode.TRANSLATE,
+                        targetLanguage = targetLanguage,
+                        plainLyrics = cached.plainLyrics,
+                        syncedLyricsJson = cached.syncedLyricsJson,
+                        source = "Translated (${targetLanguage.englishName})"
+                    )
+                    _isTranscribingLyrics.value = false
+                    _transcribeStatusMessage.value = null
+                }
+                return@launch
+            }
+
+            val apiKey = secureApiKeyStore.getApiKey()
+            if (apiKey.isNullOrBlank()) {
+                withContext(Dispatchers.Main) {
+                    _transcribeErrorMessage.value = "API key required. Please add your key in Settings → Audio & Sound."
                     _isTranscribingLyrics.value = false
                     _transcribeStatusMessage.value = null
                 }
@@ -3235,28 +3393,94 @@ class MusicViewModel(application: Application) : AndroidViewModel(application) {
             }
 
             withContext(Dispatchers.Main) {
-                _transcribeLyricsPreview.value = com.example.service.transcription.TranscribeLyricsPreview(
-                    song = song,
-                    mode = AudioTranscribeMode.TRANSLATE,
-                    targetLanguage = targetLanguage,
-                    plainLyrics = plainResult,
-                    syncedLyricsJson = syncedJsonResult,
-                    source = "Translated (${targetLanguage.englishName})"
-                )
-                _isTranscribingLyrics.value = false
-                _transcribeStatusMessage.value = null
+                _isTranscribingLyrics.value = true
+                _transcribeStatusMessage.value = "Translating lyrics to ${targetLanguage.englishName}..."
+                _transcribeErrorMessage.value = null
             }
-        } catch (e: Exception) {
-            withContext(Dispatchers.Main) {
-                if (e is SecurityException) {
-                    _transcribeErrorMessage.value = e.message ?: "There was an error connecting with your Gemini API key. Please review and add the correct key in Settings → Audio & Sound."
-                } else if (e is java.io.IOException) {
-                    _transcribeErrorMessage.value = "Network error connecting to Gemini API. Please check your internet connection."
+
+            try {
+                val inputLrc = if (!current.syncedLyricsJson.isNullOrBlank()) {
+                    com.example.util.LrcParser.formatSyncedJsonToLrc(current.syncedLyricsJson) ?: (current.plainLyrics ?: "")
                 } else {
-                    _transcribeErrorMessage.value = e.message ?: "Translation error occurred"
+                    current.plainLyrics ?: ""
                 }
-                _isTranscribingLyrics.value = false
-                _transcribeStatusMessage.value = null
+
+                val result = geminiLyricsService.translateLyrics(
+                    existingLrc = inputLrc,
+                    targetLanguage = targetLanguage,
+                    apiKey = apiKey,
+                    onStatusUpdate = { status ->
+                        _transcribeStatusMessage.value = status
+                    }
+                )
+                if (result.isFailure) {
+                    val ex = result.exceptionOrNull()
+                    if (ex is kotlinx.coroutines.CancellationException) throw ex
+                    val err = if (ex is SecurityException) {
+                        ex.message ?: "There was an error validating your API key. Please check Settings → Audio & Sound."
+                    } else if (ex is java.io.IOException) {
+                        "Network error connecting to translation service. Please check your internet connection."
+                    } else {
+                        ex?.message ?: "Lyrics translation failed."
+                    }
+                    withContext(Dispatchers.Main) {
+                        _transcribeErrorMessage.value = err
+                        _isTranscribingLyrics.value = false
+                        _transcribeStatusMessage.value = null
+                    }
+                    return@launch
+                }
+
+                val (plainResult, syncedJsonResult) = result.getOrThrow()
+                LyricsTranslationCache.put(
+                    context = getApplication(),
+                    songId = song.id,
+                    mode = AudioTranscribeMode.TRANSLATE,
+                    targetLang = targetLanguage,
+                    sourceLyricsHash = sourceHash,
+                    plainLyrics = plainResult,
+                    syncedLyricsJson = syncedJsonResult
+                )
+
+                if (plainResult.isBlank() && syncedJsonResult.isNullOrBlank()) {
+                    withContext(Dispatchers.Main) {
+                        _transcribeErrorMessage.value = "Translation returned an empty result."
+                        _isTranscribingLyrics.value = false
+                        _transcribeStatusMessage.value = null
+                    }
+                    return@launch
+                }
+
+                withContext(Dispatchers.Main) {
+                    _transcribeLyricsPreview.value = com.example.service.transcription.TranscribeLyricsPreview(
+                        song = song,
+                        mode = AudioTranscribeMode.TRANSLATE,
+                        targetLanguage = targetLanguage,
+                        plainLyrics = plainResult,
+                        syncedLyricsJson = syncedJsonResult,
+                        source = "Translated (${targetLanguage.englishName})"
+                    )
+                    _isTranscribingLyrics.value = false
+                    _transcribeStatusMessage.value = null
+                }
+            } catch (e: kotlinx.coroutines.CancellationException) {
+                withContext(kotlinx.coroutines.NonCancellable + Dispatchers.Main) {
+                    _isTranscribingLyrics.value = false
+                    _transcribeStatusMessage.value = null
+                }
+                throw e
+            } catch (e: Exception) {
+                withContext(Dispatchers.Main) {
+                    if (e is SecurityException) {
+                        _transcribeErrorMessage.value = e.message ?: "There was an error validating your API key. Please check Settings → Audio & Sound."
+                    } else if (e is java.io.IOException) {
+                        _transcribeErrorMessage.value = "Network error connecting to translation service. Please check your internet connection."
+                    } else {
+                        _transcribeErrorMessage.value = e.message ?: "Translation error occurred"
+                    }
+                    _isTranscribingLyrics.value = false
+                    _transcribeStatusMessage.value = null
+                }
             }
         }
     }
@@ -3264,100 +3488,37 @@ class MusicViewModel(application: Application) : AndroidViewModel(application) {
     fun transcribeAudioForSong(
         song: Song,
         targetLanguage: TranscribeLanguage
-    ) = viewModelScope.launch(Dispatchers.IO) {
-        if (_isTranscribingLyrics.value) return@launch
-
-        val cached = LyricsTranslationCache.get(
-            context = getApplication(),
-            songId = song.id,
-            mode = AudioTranscribeMode.TRANSCRIBE,
-            targetLang = targetLanguage,
-            sourceLyricsHash = null
-        )
-
-        if (cached != null && (!cached.plainLyrics.isBlank() || !cached.syncedLyricsJson.isNullOrBlank())) {
-            withContext(Dispatchers.Main) {
-                _transcribeLyricsPreview.value = com.example.service.transcription.TranscribeLyricsPreview(
-                    song = song,
-                    mode = AudioTranscribeMode.TRANSCRIBE,
-                    targetLanguage = targetLanguage,
-                    plainLyrics = cached.plainLyrics,
-                    syncedLyricsJson = cached.syncedLyricsJson,
-                    source = "Transcribed (${targetLanguage.englishName})"
-                )
-                _isTranscribingLyrics.value = false
-                _transcribeStatusMessage.value = null
-            }
-            return@launch
-        }
-
-        val apiKey = secureApiKeyStore.getApiKey()
-        if (apiKey.isNullOrBlank()) {
-            withContext(Dispatchers.Main) {
-                _transcribeErrorMessage.value = "There was an error connecting with your Gemini API key. Please review and add the correct key in Settings → Audio & Sound."
-                _isTranscribingLyrics.value = false
-                _transcribeStatusMessage.value = null
-            }
-            return@launch
-        }
-
-        withContext(Dispatchers.Main) {
-            _isTranscribingLyrics.value = true
-            _transcribeStatusMessage.value = "Transcribing vocals from audio..."
-            _transcribeErrorMessage.value = null
-        }
-
-        try {
-            val targetFile = File(song.path)
-            if (!targetFile.exists() || targetFile.length() == 0L) {
-                withContext(Dispatchers.Main) {
-                    _transcribeErrorMessage.value = "Audio file not accessible: ${song.displayTitle}"
-                    _isTranscribingLyrics.value = false
-                    _transcribeStatusMessage.value = null
-                }
-                return@launch
-            }
-
-            val result = geminiLyricsService.transcribeAudio(
-                audioFile = targetFile,
-                song = song,
-                targetLanguage = targetLanguage,
-                apiKey = apiKey,
-                onStatusUpdate = { status ->
-                    _transcribeStatusMessage.value = status
-                }
-            )
-            if (result.isFailure) {
-                val ex = result.exceptionOrNull()
-                val err = if (ex is SecurityException) {
-                    ex.message ?: "There was an error connecting with your Gemini API key. Please review and add the correct key in Settings → Audio & Sound."
-                } else if (ex is java.io.IOException) {
-                    "Network error connecting to Gemini API. Please check your internet connection."
-                } else {
-                    ex?.message ?: "Audio transcription failed."
-                }
-                withContext(Dispatchers.Main) {
-                    _transcribeErrorMessage.value = err
-                    _isTranscribingLyrics.value = false
-                    _transcribeStatusMessage.value = null
-                }
-                return@launch
-            }
-
-            val (plainResult, syncedJsonResult) = result.getOrThrow()
-            LyricsTranslationCache.put(
+    ) {
+        if (_isTranscribingLyrics.value) return
+        activeTranscribeJob = viewModelScope.launch(Dispatchers.IO) {
+            val cached = LyricsTranslationCache.get(
                 context = getApplication(),
                 songId = song.id,
                 mode = AudioTranscribeMode.TRANSCRIBE,
                 targetLang = targetLanguage,
-                sourceLyricsHash = null,
-                plainLyrics = plainResult,
-                syncedLyricsJson = syncedJsonResult
+                sourceLyricsHash = null
             )
 
-            if (plainResult.isBlank() && syncedJsonResult.isNullOrBlank()) {
+            if (cached != null && (!cached.plainLyrics.isBlank() || !cached.syncedLyricsJson.isNullOrBlank())) {
                 withContext(Dispatchers.Main) {
-                    _transcribeErrorMessage.value = "Transcription returned an empty result."
+                    _transcribeLyricsPreview.value = com.example.service.transcription.TranscribeLyricsPreview(
+                        song = song,
+                        mode = AudioTranscribeMode.TRANSCRIBE,
+                        targetLanguage = targetLanguage,
+                        plainLyrics = cached.plainLyrics,
+                        syncedLyricsJson = cached.syncedLyricsJson,
+                        source = "Transcribed (${targetLanguage.englishName})"
+                    )
+                    _isTranscribingLyrics.value = false
+                    _transcribeStatusMessage.value = null
+                }
+                return@launch
+            }
+
+            val apiKey = secureApiKeyStore.getApiKey()
+            if (apiKey.isNullOrBlank()) {
+                withContext(Dispatchers.Main) {
+                    _transcribeErrorMessage.value = "API key required. Please add your key in Settings → Audio & Sound."
                     _isTranscribingLyrics.value = false
                     _transcribeStatusMessage.value = null
                 }
@@ -3365,28 +3526,99 @@ class MusicViewModel(application: Application) : AndroidViewModel(application) {
             }
 
             withContext(Dispatchers.Main) {
-                _transcribeLyricsPreview.value = com.example.service.transcription.TranscribeLyricsPreview(
-                    song = song,
-                    mode = AudioTranscribeMode.TRANSCRIBE,
-                    targetLanguage = targetLanguage,
-                    plainLyrics = plainResult,
-                    syncedLyricsJson = syncedJsonResult,
-                    source = "Transcribed (${targetLanguage.englishName})"
-                )
-                _isTranscribingLyrics.value = false
-                _transcribeStatusMessage.value = null
+                _isTranscribingLyrics.value = true
+                _transcribeStatusMessage.value = "Transcribing vocals..."
+                _transcribeErrorMessage.value = null
             }
-        } catch (e: Exception) {
-            withContext(Dispatchers.Main) {
-                if (e is SecurityException) {
-                    _transcribeErrorMessage.value = e.message ?: "There was an error connecting with your Gemini API key. Please review and add the correct key in Settings → Audio & Sound."
-                } else if (e is java.io.IOException) {
-                    _transcribeErrorMessage.value = "Network error connecting to Gemini API. Please check your internet connection."
-                } else {
-                    _transcribeErrorMessage.value = e.message ?: "Transcription error occurred"
+
+            try {
+                val targetFile = File(song.path)
+                if (!targetFile.exists() || targetFile.length() == 0L) {
+                    withContext(Dispatchers.Main) {
+                        _transcribeErrorMessage.value = "Audio file not accessible: ${song.displayTitle}"
+                        _isTranscribingLyrics.value = false
+                        _transcribeStatusMessage.value = null
+                    }
+                    return@launch
                 }
-                _isTranscribingLyrics.value = false
-                _transcribeStatusMessage.value = null
+
+                val result = geminiLyricsService.transcribeAudio(
+                    audioFile = targetFile,
+                    song = song,
+                    targetLanguage = targetLanguage,
+                    apiKey = apiKey,
+                    onStatusUpdate = { status ->
+                        _transcribeStatusMessage.value = status
+                    }
+                )
+                if (result.isFailure) {
+                    val ex = result.exceptionOrNull()
+                    if (ex is kotlinx.coroutines.CancellationException) throw ex
+                    val err = if (ex is SecurityException) {
+                        ex.message ?: "There was an error validating your API key. Please check Settings → Audio & Sound."
+                    } else if (ex is java.io.IOException) {
+                        "Network error connecting to transcription service. Please check your internet connection."
+                    } else {
+                        ex?.message ?: "Audio transcription failed."
+                    }
+                    withContext(Dispatchers.Main) {
+                        _transcribeErrorMessage.value = err
+                        _isTranscribingLyrics.value = false
+                        _transcribeStatusMessage.value = null
+                    }
+                    return@launch
+                }
+
+                val (plainResult, syncedJsonResult) = result.getOrThrow()
+                LyricsTranslationCache.put(
+                    context = getApplication(),
+                    songId = song.id,
+                    mode = AudioTranscribeMode.TRANSCRIBE,
+                    targetLang = targetLanguage,
+                    sourceLyricsHash = null,
+                    plainLyrics = plainResult,
+                    syncedLyricsJson = syncedJsonResult
+                )
+
+                if (plainResult.isBlank() && syncedJsonResult.isNullOrBlank()) {
+                    withContext(Dispatchers.Main) {
+                        _transcribeErrorMessage.value = "Transcription returned an empty result."
+                        _isTranscribingLyrics.value = false
+                        _transcribeStatusMessage.value = null
+                    }
+                    return@launch
+                }
+
+                withContext(Dispatchers.Main) {
+                    _transcribeLyricsPreview.value = com.example.service.transcription.TranscribeLyricsPreview(
+                        song = song,
+                        mode = AudioTranscribeMode.TRANSCRIBE,
+                        targetLanguage = targetLanguage,
+                        plainLyrics = plainResult,
+                        syncedLyricsJson = syncedJsonResult,
+                        source = "Transcribed (${targetLanguage.englishName})"
+                    )
+                    _isTranscribingLyrics.value = false
+                    _transcribeStatusMessage.value = null
+                }
+            } catch (e: kotlinx.coroutines.CancellationException) {
+                withContext(kotlinx.coroutines.NonCancellable + Dispatchers.Main) {
+                    _isTranscribingLyrics.value = false
+                    _transcribeStatusMessage.value = null
+                }
+                throw e
+            } catch (e: Exception) {
+                withContext(Dispatchers.Main) {
+                    if (e is SecurityException) {
+                        _transcribeErrorMessage.value = e.message ?: "There was an error validating your API key. Please check Settings → Audio & Sound."
+                    } else if (e is java.io.IOException) {
+                        _transcribeErrorMessage.value = "Network error connecting to transcription service. Please check your internet connection."
+                    } else {
+                        _transcribeErrorMessage.value = e.message ?: "Transcription error occurred"
+                    }
+                    _isTranscribingLyrics.value = false
+                    _transcribeStatusMessage.value = null
+                }
             }
         }
     }
@@ -3486,136 +3718,144 @@ class MusicViewModel(application: Application) : AndroidViewModel(application) {
      * invalidating the local cache and passing the previous attempt to Gemini so
      * misheard words, script mistakes, or timing drifts are corrected.
      */
-    fun retranscribeLyrics(preview: com.example.service.transcription.TranscribeLyricsPreview) = viewModelScope.launch(Dispatchers.IO) {
-        if (_isTranscribingLyrics.value) return@launch
-
-        val previousDraft = if (!preview.syncedLyricsJson.isNullOrBlank()) {
-            com.example.util.LrcParser.formatSyncedJsonToLrc(preview.syncedLyricsJson) ?: preview.plainLyrics
-        } else {
-            preview.plainLyrics
-        }
-
-        val current = _currentLyrics.value
-        val sourceHash = if (preview.mode == AudioTranscribeMode.TRANSLATE && current != null) {
-            LyricsTranslationCache.computeSourceLyricsHash(current.plainLyrics, current.syncedLyricsJson)
-        } else null
-
-        LyricsTranslationCache.invalidate(
-            context = getApplication(),
-            songId = preview.song.id,
-            mode = preview.mode,
-            targetLang = preview.targetLanguage,
-            sourceLyricsHash = sourceHash
-        )
-
-        val apiKey = secureApiKeyStore.getApiKey()
-        if (apiKey.isNullOrBlank()) {
-            withContext(Dispatchers.Main) {
-                _transcribeErrorMessage.value = "There was an error connecting with your Gemini API key. Please review and add the correct key in Settings → Audio & Sound."
-                _isTranscribingLyrics.value = false
-                _transcribeStatusMessage.value = null
-            }
-            return@launch
-        }
-
-        withContext(Dispatchers.Main) {
-            _transcribeLyricsPreview.value = null
-            _isTranscribingLyrics.value = true
-            _transcribeStatusMessage.value = if (preview.mode == AudioTranscribeMode.TRANSLATE) {
-                "Re-translating & refining lyrics (${preview.targetLanguage.englishName})..."
+    fun retranscribeLyrics(preview: com.example.service.transcription.TranscribeLyricsPreview) {
+        if (_isTranscribingLyrics.value) return
+        activeTranscribeJob = viewModelScope.launch(Dispatchers.IO) {
+            val previousDraft = if (!preview.syncedLyricsJson.isNullOrBlank()) {
+                com.example.util.LrcParser.formatSyncedJsonToLrc(preview.syncedLyricsJson) ?: preview.plainLyrics
             } else {
-                "Deep vocal re-transcription in progress..."
-            }
-            _transcribeErrorMessage.value = null
-        }
-
-        try {
-            val result = if (preview.mode == AudioTranscribeMode.TRANSLATE) {
-                val inputLrc = if (current != null && !current.syncedLyricsJson.isNullOrBlank()) {
-                    com.example.util.LrcParser.formatSyncedJsonToLrc(current.syncedLyricsJson) ?: (current.plainLyrics ?: previousDraft)
-                } else {
-                    current?.plainLyrics?.takeIf(String::isNotBlank) ?: previousDraft
-                }
-                geminiLyricsService.translateLyrics(
-                    existingLrc = inputLrc,
-                    targetLanguage = preview.targetLanguage,
-                    apiKey = apiKey,
-                    previousAttempt = previousDraft,
-                    onStatusUpdate = { status ->
-                        _transcribeStatusMessage.value = status
-                    }
-                )
-            } else {
-                val targetFile = File(preview.song.path)
-                if (!targetFile.exists() || targetFile.length() == 0L) {
-                    withContext(Dispatchers.Main) {
-                        _transcribeErrorMessage.value = "Audio file not accessible: ${preview.song.displayTitle}"
-                        _isTranscribingLyrics.value = false
-                        _transcribeStatusMessage.value = null
-                    }
-                    return@launch
-                }
-                geminiLyricsService.transcribeAudio(
-                    audioFile = targetFile,
-                    song = preview.song,
-                    targetLanguage = preview.targetLanguage,
-                    apiKey = apiKey,
-                    previousAttempt = previousDraft,
-                    onStatusUpdate = { status ->
-                        _transcribeStatusMessage.value = status
-                    }
-                )
+                preview.plainLyrics
             }
 
-            if (result.isFailure) {
-                val ex = result.exceptionOrNull()
-                val err = when (ex) {
-                    is SecurityException -> {
-                        ex.message ?: "There was an error connecting with your Gemini API key. Please review and add the correct key in Settings → Audio & Sound."
-                    }
-                    is java.io.IOException -> "Network error connecting to Gemini API. Please check your internet connection."
-                    else -> ex?.message ?: "Re-transcription failed."
-                }
+            val current = _currentLyrics.value
+            val sourceHash = if (preview.mode == AudioTranscribeMode.TRANSLATE && current != null) {
+                LyricsTranslationCache.computeSourceLyricsHash(current.plainLyrics, current.syncedLyricsJson)
+            } else null
+
+            LyricsTranslationCache.invalidate(
+                context = getApplication(),
+                songId = preview.song.id,
+                mode = preview.mode,
+                targetLang = preview.targetLanguage,
+                sourceLyricsHash = sourceHash
+            )
+
+            val apiKey = secureApiKeyStore.getApiKey()
+            if (apiKey.isNullOrBlank()) {
                 withContext(Dispatchers.Main) {
-                    _transcribeErrorMessage.value = err
+                    _transcribeErrorMessage.value = "API key required. Please add your key in Settings → Audio & Sound."
                     _isTranscribingLyrics.value = false
                     _transcribeStatusMessage.value = null
                 }
                 return@launch
             }
 
-            val (plainResult, syncedJsonResult) = result.getOrThrow()
-            LyricsTranslationCache.put(
-                context = getApplication(),
-                songId = preview.song.id,
-                mode = preview.mode,
-                targetLang = preview.targetLanguage,
-                sourceLyricsHash = sourceHash,
-                plainLyrics = plainResult,
-                syncedLyricsJson = syncedJsonResult
-            )
-
             withContext(Dispatchers.Main) {
-                _transcribeLyricsPreview.value = com.example.service.transcription.TranscribeLyricsPreview(
-                    song = preview.song,
-                    mode = preview.mode,
-                    targetLanguage = preview.targetLanguage,
-                    plainLyrics = plainResult,
-                    syncedLyricsJson = syncedJsonResult,
-                    source = if (preview.mode == AudioTranscribeMode.TRANSLATE) {
-                        "Translated (${preview.targetLanguage.englishName})"
-                    } else {
-                        "Transcribed (${preview.targetLanguage.englishName})"
-                    }
-                )
-                _isTranscribingLyrics.value = false
-                _transcribeStatusMessage.value = null
+                _transcribeLyricsPreview.value = null
+                _isTranscribingLyrics.value = true
+                _transcribeStatusMessage.value = if (preview.mode == AudioTranscribeMode.TRANSLATE) {
+                    "Refining translated lyrics (${preview.targetLanguage.englishName})..."
+                } else {
+                    "Refining vocal transcription..."
+                }
+                _transcribeErrorMessage.value = null
             }
-        } catch (e: Exception) {
-            withContext(Dispatchers.Main) {
-                _transcribeErrorMessage.value = e.message ?: "Re-transcription error occurred"
-                _isTranscribingLyrics.value = false
-                _transcribeStatusMessage.value = null
+
+            try {
+                val result = if (preview.mode == AudioTranscribeMode.TRANSLATE) {
+                    val inputLrc = if (current != null && !current.syncedLyricsJson.isNullOrBlank()) {
+                        com.example.util.LrcParser.formatSyncedJsonToLrc(current.syncedLyricsJson) ?: (current.plainLyrics ?: previousDraft)
+                    } else {
+                        current?.plainLyrics?.takeIf(String::isNotBlank) ?: previousDraft
+                    }
+                    geminiLyricsService.translateLyrics(
+                        existingLrc = inputLrc,
+                        targetLanguage = preview.targetLanguage,
+                        apiKey = apiKey,
+                        previousAttempt = previousDraft,
+                        onStatusUpdate = { status ->
+                            _transcribeStatusMessage.value = status
+                        }
+                    )
+                } else {
+                    val targetFile = File(preview.song.path)
+                    if (!targetFile.exists() || targetFile.length() == 0L) {
+                        withContext(Dispatchers.Main) {
+                            _transcribeErrorMessage.value = "Audio file not accessible: ${preview.song.displayTitle}"
+                            _isTranscribingLyrics.value = false
+                            _transcribeStatusMessage.value = null
+                        }
+                        return@launch
+                    }
+                    geminiLyricsService.transcribeAudio(
+                        audioFile = targetFile,
+                        song = preview.song,
+                        targetLanguage = preview.targetLanguage,
+                        apiKey = apiKey,
+                        previousAttempt = previousDraft,
+                        onStatusUpdate = { status ->
+                            _transcribeStatusMessage.value = status
+                        }
+                    )
+                }
+
+                if (result.isFailure) {
+                    val ex = result.exceptionOrNull()
+                    if (ex is kotlinx.coroutines.CancellationException) throw ex
+                    val err = when (ex) {
+                        is SecurityException -> {
+                            ex.message ?: "There was an error validating your API key. Please check Settings → Audio & Sound."
+                        }
+                        is java.io.IOException -> "Network error connecting to transcription service. Please check your internet connection."
+                        else -> ex?.message ?: "Re-transcription failed."
+                    }
+                    withContext(Dispatchers.Main) {
+                        _transcribeErrorMessage.value = err
+                        _isTranscribingLyrics.value = false
+                        _transcribeStatusMessage.value = null
+                    }
+                    return@launch
+                }
+
+                val (plainResult, syncedJsonResult) = result.getOrThrow()
+                LyricsTranslationCache.put(
+                    context = getApplication(),
+                    songId = preview.song.id,
+                    mode = preview.mode,
+                    targetLang = preview.targetLanguage,
+                    sourceLyricsHash = sourceHash,
+                    plainLyrics = plainResult,
+                    syncedLyricsJson = syncedJsonResult
+                )
+
+                withContext(Dispatchers.Main) {
+                    _transcribeLyricsPreview.value = com.example.service.transcription.TranscribeLyricsPreview(
+                        song = preview.song,
+                        mode = preview.mode,
+                        targetLanguage = preview.targetLanguage,
+                        plainLyrics = plainResult,
+                        syncedLyricsJson = syncedJsonResult,
+                        source = if (preview.mode == AudioTranscribeMode.TRANSLATE) {
+                            "Translated (${preview.targetLanguage.englishName})"
+                        } else {
+                            "Transcribed (${preview.targetLanguage.englishName})"
+                        }
+                    )
+                    _isTranscribingLyrics.value = false
+                    _transcribeStatusMessage.value = null
+                }
+            } catch (e: kotlinx.coroutines.CancellationException) {
+                withContext(kotlinx.coroutines.NonCancellable + Dispatchers.Main) {
+                    _isTranscribingLyrics.value = false
+                    _transcribeStatusMessage.value = null
+                }
+                throw e
+            } catch (e: Exception) {
+                withContext(Dispatchers.Main) {
+                    _transcribeErrorMessage.value = e.message ?: "Re-transcription error occurred"
+                    _isTranscribingLyrics.value = false
+                    _transcribeStatusMessage.value = null
+                }
             }
         }
     }
@@ -3706,7 +3946,9 @@ class MusicViewModel(application: Application) : AndroidViewModel(application) {
             // Immediately synchronize live PlaybackManager / Equalizer runtime state with defaults
             equalizerManager.applyPreset("NORMAL")
             playbackManager.setAudioBalance(0.0f)
+            playbackManager.isVoiceBoostEnabled = false
             playbackManager.isNormalizeAudioEnabled = false
+            _voiceBoostAutoDisabledMessage.value = null
             playbackManager.fadeInMs = 1000
             playbackManager.fadeOutMs = 1000
             playbackManager.crossfadeDurationSec = 0

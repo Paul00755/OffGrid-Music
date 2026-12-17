@@ -11,6 +11,7 @@ import com.example.data.model.Playlist
 import com.example.data.model.Song
 import com.example.data.sync.SyncStatus
 import com.example.scanner.ScanProgress
+import com.example.service.NormalizationRuntimeStatus
 import com.example.service.SleepTimerState
 import com.example.ui.components.NavTab
 import com.example.ui.viewmodel.MusicViewModel
@@ -323,6 +324,7 @@ fun SettingsTabRoute(
     val displayScale by viewModel.displayScale.collectAsState()
     val showNowPlayingVolumeBar by viewModel.showNowPlayingVolumeBar.collectAsState()
     val showAdvancedSongInfo by viewModel.showAdvancedSongInfo.collectAsState()
+    val showCurrentLyricLineInNowPlaying by viewModel.showCurrentLyricLineInNowPlaying.collectAsState()
     val showNowPlayingSeekButtons by viewModel.showNowPlayingSeekButtons.collectAsState()
     val nowPlayingBackwardSeconds by viewModel.nowPlayingBackwardSeconds.collectAsState()
     val nowPlayingForwardSeconds by viewModel.nowPlayingForwardSeconds.collectAsState()
@@ -333,11 +335,24 @@ fun SettingsTabRoute(
     val isGradientGlassEffect by viewModel.isGradientGlassEffect.collectAsState()
     val fetchOnlineArtworkHighRes by viewModel.fetchOnlineArtworkHighRes.collectAsState()
     val lyricsAutoScroll by viewModel.lyricsAutoScroll.collectAsState()
+    val normalizationStatus: NormalizationRuntimeStatus by viewModel.normalizationStatus.collectAsState()
+    val isEqualizerActive by viewModel.isEqualizerActive.collectAsState()
+    val voiceBoostAutoDisabledMessage by viewModel.voiceBoostAutoDisabledMessage.collectAsState()
 
     androidx.compose.runtime.CompositionLocalProvider(
         LocalDoubleToneGradientControl provides DoubleToneGradientControl(
             enabled = isDoubleToneGradient,
             onSetEnabled = viewModel::setDoubleToneGradient
+        ),
+        LocalNormalizeAudioUiState provides NormalizeAudioUiState(
+            enabled = audio.normalize,
+            onSetEnabled = viewModel::setNormalizeAudio,
+            voiceBoostEnabled = audio.voiceBoost,
+            onSetVoiceBoostEnabled = viewModel::setVoiceBoost,
+            status = normalizationStatus,
+            isEqualizerActive = isEqualizerActive,
+            voiceBoostAutoDisabledMessage = voiceBoostAutoDisabledMessage,
+            onDismissVoiceBoostAutoDisabledMessage = viewModel::dismissVoiceBoostAutoDisabledMessage
         )
     ) {
     SettingsScreen(
@@ -364,6 +379,8 @@ fun SettingsTabRoute(
         onSetShowNowPlayingVolumeBar = viewModel::setShowNowPlayingVolumeBar,
         showAdvancedSongInfo = showAdvancedSongInfo,
         onSetShowAdvancedSongInfo = viewModel::setShowAdvancedSongInfo,
+        showCurrentLyricLineInNowPlaying = showCurrentLyricLineInNowPlaying,
+        onSetShowCurrentLyricLineInNowPlaying = viewModel::setShowCurrentLyricLineInNowPlaying,
         showNowPlayingSeekButtons = showNowPlayingSeekButtons,
         onSetShowNowPlayingSeekButtons = viewModel::setShowNowPlayingSeekButtons,
         nowPlayingBackwardSeconds = nowPlayingBackwardSeconds,
@@ -440,10 +457,6 @@ fun SettingsTabRoute(
         livePreviewHomeStats = preview.liveHomeStats,
         gaplessPlayback = audio.gapless,
         onSetGaplessPlayback = viewModel::setGaplessPlayback,
-        normalizeAudio = audio.normalize,
-        onSetNormalizeAudio = viewModel::setNormalizeAudio,
-        voiceBoost = audio.voiceBoost,
-        onSetVoiceBoost = viewModel::setVoiceBoost,
         autoPlayOnHeadphoneConnection = audio.autoPlayHeadphone,
         onSetAutoPlayOnHeadphoneConnection = viewModel::setAutoPlayOnHeadphoneConnection,
         autoPlayOnAppStartup = audio.autoPlayStartup,

@@ -127,6 +127,8 @@ class CastManager(context: Context) {
     private var googleCastConnectTimeoutJob: Job? = null
 
     private var dlnaScanJob: Job? = null
+    private var connectAttemptJob: Job? = null
+    private var connectAttemptGeneration: Long = 0L
     private var progressPollJob: Job? = null
     private var castLoadJob: Job? = null
     private var preQueueJob: Job? = null
@@ -592,26 +594,30 @@ class CastManager(context: Context) {
             val retrySong = pendingGoogleCastSong
             val retryPos = pendingGoogleCastStartPosMs
 
-            // Auto-retry up to 2 times seamlessly on transient Cast handshake errors before surfacing failure
-            if (retryDevice != null && googleCastRetryCount < 2) {
+            // Auto-retry seamlessly on transient Cast handshake errors before surfacing failure
+            if (retryDevice != null && googleCastRetryCount < GOOGLE_CAST_MAX_RETRIES) {
                 googleCastRetryCount++
+                val attemptGen = connectAttemptGeneration
+                val backoffDelay = googleCastRetryDelayMs(googleCastRetryCount)
                 _sessionState.update {
                     it.copy(
                         connectionState = CastConnectionState.CONNECTING,
                         connectedDevice = retryDevice,
-                        statusMessage = "Retrying connection to ${retryDevice.name}…",
+                        statusMessage = "Connecting to ${retryDevice.name} (attempt ${googleCastRetryCount + 1})…",
                         errorMessage = null
                     )
                 }
-                scope.launch {
+                connectAttemptJob?.cancel()
+                connectAttemptJob = scope.launch {
                     try {
                         mediaRouter?.let { r -> r.selectRoute(r.defaultRoute) }
                     } catch (_: Throwable) {}
-                    delay(250L)
-                    if (_sessionState.value.connectionState == CastConnectionState.CONNECTING &&
+                    delay(backoffDelay)
+                    if (attemptGen == connectAttemptGeneration &&
+                        _sessionState.value.connectionState == CastConnectionState.CONNECTING &&
                         pendingGoogleCastDevice?.id == retryDevice.id
                     ) {
-                        connectGoogleCast(retryDevice, retrySong, retryPos, isRetry = true)
+                        connectGoogleCast(retryDevice, retrySong, retryPos, isRetry = true, attemptGeneration = attemptGen)
                     }
                 }
                 return
@@ -757,19 +763,30 @@ class CastManager(context: Context) {
         }
 
         override fun onSessionSuspended(session: CastSession, reason: Int) {
-            // Immediately freeze playback UI when TV connection drops (e.g. TV powered off)
-            // so the app never appears to keep playing for 20+ seconds!
             val lastPos = _sessionState.value.remotePositionMs
             _sessionState.update {
                 it.copy(
                     isRemotePlaying = false,
-                    statusMessage = "TV connection interrupted…"
+                    statusMessage = "Reconnecting to TV…"
                 )
             }
             onRemotePlaybackTick?.invoke(lastPos, false)
             suspendTimeoutJob?.cancel()
             suspendTimeoutJob = scope.launch {
-                delay(5_000L)
+                delay(SESSION_SUSPEND_GRACE_MS)
+                val activeSession = currentGoogleCastSession()
+                if (activeSession != null && activeSession.isConnected) {
+                    return@launch
+                }
+                val stillOnLan = if (activeSession != null) isTvReachableOnLan(activeSession) else false
+                if (stillOnLan) {
+                    // TV still responds on LAN; allow one additional resume window for Wi-Fi roaming
+                    delay(10_000L)
+                    val postGraceSession = currentGoogleCastSession()
+                    if (postGraceSession != null && postGraceSession.isConnected) {
+                        return@launch
+                    }
+                }
                 if (_sessionState.value.isActiveSession) {
                     handleUnexpectedTvDisconnect("TV turned off or disconnected")
                 }
@@ -822,7 +839,7 @@ class CastManager(context: Context) {
 
         dlnaScanJob = scope.launch {
             try {
-                val foundDlna = dlnaEngine.discoverRenderers(timeoutMs = 1800L)
+                val foundDlna = dlnaEngine.discoverRenderers(timeoutMs = 3_000L)
                 dlnaDevices.clear()
                 foundDlna.forEach { dlnaDevices[it.id] = it }
                 publishCombinedDevices()
@@ -852,8 +869,14 @@ class CastManager(context: Context) {
         // Immediately silence local playback BEFORE async network checks so phone & TV never split-play!
         onEnsureLocalPlaybackSilenced?.invoke()
 
-        scope.launch {
+        val activeGen = ++connectAttemptGeneration
+        connectAttemptJob?.cancel()
+        googleCastConnectTimeoutJob?.cancel()
+        googleCastConnectTimeoutJob = null
+
+        connectAttemptJob = scope.launch {
             val localIp = resolveLocalIpOnIo()
+            if (activeGen != connectAttemptGeneration) return@launch
             if (localIp.isNullOrBlank()) {
                 _sessionState.update {
                     it.copy(
@@ -864,11 +887,15 @@ class CastManager(context: Context) {
                 return@launch
             }
 
-            // If switching from another active device, stop the previous session first
+            // If switching from another active device, stop the previous session cleanly first
             val prevDevice = _sessionState.value.connectedDevice
             if (prevDevice != null && prevDevice.id != device.id) {
                 disconnectInternal(notifyCallback = false)
+                if (prevDevice.protocol == CastProtocol.GOOGLE_CAST) {
+                    delay(280L)
+                }
             }
+            if (activeGen != connectAttemptGeneration) return@launch
 
             // Pipeline HTTP server startup + artwork/lyrics + initial HLS segment encoding IN PARALLEL
             // with the TV's Cast receiver launch handshake so playback starts almost instantly!
@@ -912,7 +939,7 @@ class CastManager(context: Context) {
             when (device.protocol) {
                 CastProtocol.GOOGLE_CAST -> {
                     googleCastRetryCount = 0
-                    connectGoogleCast(device, song, startPositionMs, isRetry = false)
+                    connectGoogleCast(device, song, startPositionMs, isRetry = false, attemptGeneration = activeGen)
                 }
                 CastProtocol.DLNA_UPNP -> connectDlna(device, song, startPositionMs)
             }
@@ -923,29 +950,34 @@ class CastManager(context: Context) {
         device: CastDevice,
         song: Song?,
         startPositionMs: Long,
-        isRetry: Boolean = false
+        isRetry: Boolean = false,
+        attemptGeneration: Long = connectAttemptGeneration
     ) {
+        if (attemptGeneration != connectAttemptGeneration) return
         ensureCastSdkInitialized()
-        // Wait briefly for async CastContext + SessionManagerListener registration BEFORE selecting route!
-        withTimeoutOrNull(2_000L) { castContextDeferred.await() }
+        acquireCastLocks()
+        // Wait for async CastContext + SessionManagerListener registration BEFORE selecting route!
+        withTimeoutOrNull(5_000L) { castContextDeferred.await() }
+        if (attemptGeneration != connectAttemptGeneration) return
         registerMediaRouterDiscovery()
 
         val router = mediaRouter
-        var targetRoute = router?.routes?.firstOrNull {
+        fun findTargetRoute(): MediaRouter.RouteInfo? = router?.routes?.firstOrNull {
             it.id == device.mediaRouteId ||
                 (!it.isDefault && it.isEnabled && it.name.equals(device.name, ignoreCase = true))
         }
+
+        var targetRoute = findTargetRoute()
         var lookupAttempt = 0
-        while (router != null && targetRoute == null && lookupAttempt < 3) {
-            delay(180L)
+        while (router != null && targetRoute == null && lookupAttempt < 8) {
+            delay(220L)
+            if (attemptGeneration != connectAttemptGeneration) return
             refreshGoogleCastRoutes(router)
-            targetRoute = router.routes.firstOrNull {
-                it.id == device.mediaRouteId ||
-                    (!it.isDefault && it.isEnabled && it.name.equals(device.name, ignoreCase = true))
-            }
+            targetRoute = findTargetRoute()
             lookupAttempt++
         }
         if (router == null || targetRoute == null) {
+            releaseCastLocks()
             _sessionState.update {
                 it.copy(
                     connectionState = CastConnectionState.ERROR,
@@ -965,7 +997,7 @@ class CastManager(context: Context) {
             it.copy(
                 connectionState = CastConnectionState.CONNECTING,
                 connectedDevice = device,
-                statusMessage = if (isRetry) "Retrying connection to ${device.name}…" else "Connecting to ${device.name}…",
+                statusMessage = if (isRetry) "Connecting to ${device.name} (attempt ${googleCastRetryCount + 1})…" else "Connecting to ${device.name}…",
                 errorMessage = null
             )
         }
@@ -996,35 +1028,54 @@ class CastManager(context: Context) {
             return
         }
 
-        // Clear any zombie/disconnected session so Google Cast performs a clean first-try handshake
+        // Wait cleanly for any zombie/disconnected session or stale selected route to finish tearing down
         if (existingSession != null && !existingSession.isConnected) {
             try {
                 castContext?.sessionManager?.endCurrentSession(true)
             } catch (_: Throwable) {}
-            delay(140L)
+            var waitCount = 0
+            while (waitCount < 6 && currentGoogleCastSession() != null) {
+                delay(100L)
+                if (attemptGeneration != connectAttemptGeneration) return
+                waitCount++
+            }
         } else if (targetRoute.isSelected && existingSession == null) {
-            // Route was left selected without a CastSession — bounce via default route cleanly
             try {
                 router.selectRoute(router.defaultRoute)
             } catch (_: Throwable) {}
-            delay(140L)
+            var waitCount = 0
+            while (waitCount < 6 && (findTargetRoute()?.isSelected == true)) {
+                delay(100L)
+                if (attemptGeneration != connectAttemptGeneration) return
+                waitCount++
+            }
         }
 
-        // Faster connection timeout guard (7s first attempt) with automatic clean retry
+        // Re-resolve route right before selecting in case MediaRouter refreshed route objects during teardown wait
+        targetRoute = findTargetRoute() ?: targetRoute
+
+        // Generous connection timeout guard with automatic clean retries so first tap connects reliably
         googleCastConnectTimeoutJob?.cancel()
         googleCastConnectTimeoutJob = scope.launch {
-            delay(if (isRetry) 9_000L else 7_000L)
+            delay(if (isRetry) GOOGLE_CAST_RETRY_TIMEOUT_MS else GOOGLE_CAST_INITIAL_TIMEOUT_MS)
+            if (attemptGeneration != connectAttemptGeneration) return@launch
             if (_sessionState.value.connectionState == CastConnectionState.CONNECTING &&
                 pendingGoogleCastDevice?.id == device.id
             ) {
-                if (googleCastRetryCount < 2) {
+                if (googleCastRetryCount < GOOGLE_CAST_MAX_RETRIES) {
                     googleCastRetryCount++
+                    try {
+                        currentGoogleCastSession()?.let { s ->
+                            if (!s.isConnected) castContext?.sessionManager?.endCurrentSession(true)
+                        }
+                    } catch (_: Throwable) {}
                     try { router.selectRoute(router.defaultRoute) } catch (_: Throwable) {}
-                    delay(250L)
-                    if (_sessionState.value.connectionState == CastConnectionState.CONNECTING &&
+                    delay(googleCastRetryDelayMs(googleCastRetryCount))
+                    if (attemptGeneration == connectAttemptGeneration &&
+                        _sessionState.value.connectionState == CastConnectionState.CONNECTING &&
                         pendingGoogleCastDevice?.id == device.id
                     ) {
-                        connectGoogleCast(device, pendingGoogleCastSong, pendingGoogleCastStartPosMs, isRetry = true)
+                        connectGoogleCast(device, pendingGoogleCastSong, pendingGoogleCastStartPosMs, isRetry = true, attemptGeneration = attemptGeneration)
                     }
                 } else {
                     pendingGoogleCastDevice = null
@@ -1032,6 +1083,7 @@ class CastManager(context: Context) {
                     prewarmConnectJob?.cancel()
                     prewarmedMediaCache = null
                     unregisterMediaRouterDiscovery()
+                    releaseCastLocks()
                     _sessionState.update {
                         it.copy(
                             connectionState = CastConnectionState.ERROR,
@@ -1049,6 +1101,7 @@ class CastManager(context: Context) {
             router.selectRoute(targetRoute)
         } catch (e: Throwable) {
             googleCastConnectTimeoutJob?.cancel()
+            releaseCastLocks()
             _sessionState.update {
                 it.copy(
                     connectionState = CastConnectionState.ERROR,
@@ -1077,7 +1130,11 @@ class CastManager(context: Context) {
         castLoadJob = scope.launch {
             try {
                 if (song != null) {
-                    val result = pushSongToDlna(device, song, startPositionMs)
+                    var result = pushSongToDlna(device, song, startPositionMs)
+                    if (result.isFailure) {
+                        delay(450L)
+                        result = pushSongToDlna(device, song, startPositionMs)
+                    }
                     if (result.isSuccess) {
                         registerSystemVolumeReceiver()
                         _sessionState.update {
@@ -2345,7 +2402,7 @@ class CastManager(context: Context) {
         return withContext(Dispatchers.IO) {
             try {
                 java.net.Socket().use { sock ->
-                    sock.connect(java.net.InetSocketAddress(hostAddress, port), 1_200)
+                    sock.connect(java.net.InetSocketAddress(hostAddress, port), 2_500)
                     true
                 }
             } catch (_: Throwable) {
@@ -2372,8 +2429,11 @@ class CastManager(context: Context) {
                             val session = currentGoogleCastSession()
                             val client = session?.remoteMediaClient
                             if (session == null || !session.isConnected || client == null) {
+                                if (_sessionState.value.connectionState != CastConnectionState.CONNECTED) {
+                                    break
+                                }
                                 consecutiveUnreachableChecks++
-                                if (consecutiveUnreachableChecks >= 2) {
+                                if (shouldTerminateForUnreachableChecks(consecutiveUnreachableChecks)) {
                                     handleUnexpectedTvDisconnect("TV turned off or disconnected")
                                     break
                                 }
@@ -2383,18 +2443,17 @@ class CastManager(context: Context) {
                             ensureRemoteMediaCallbackRegistered(session)
                             processGoogleCastStatus(session, client)
 
-                            // Fast TV liveness probe (every 4s, or sooner if TV stops pulling HTTP/status)
-                            // Detects TV power-off in ~4-5s instead of hanging 25-35s with fake local ticks!
                             val nowMs = SystemClock.elapsedRealtime()
                             val sinceLastHealth = nowMs - lastKeepAliveAtMs
                             val sinceLastActivity = nowMs - lastTvActivityAtMs
-                            val needsHealthProbe = sinceLastHealth >= 4_000L ||
-                                (_sessionState.value.isRemotePlaying && sinceLastActivity >= 4_500L && sinceLastHealth >= 2_500L)
+                            // Skip redundant requestStatus probes if TV pulled media/status within the last 5s
+                            val needsHealthProbe = sinceLastHealth >= LIVENESS_PROBE_INTERVAL_MS &&
+                                sinceLastActivity >= 5_000L
 
                             if (needsHealthProbe) {
                                 lastKeepAliveAtMs = nowMs
                                 val res = try {
-                                    awaitCastPendingResult(client.requestStatus(), timeoutMs = 2_200L)
+                                    awaitCastPendingResult(client.requestStatus(), timeoutMs = LIVENESS_PROBE_TIMEOUT_MS)
                                 } catch (_: Throwable) {
                                     null
                                 }
@@ -2404,15 +2463,19 @@ class CastManager(context: Context) {
                                 } else {
                                     consecutiveUnreachableChecks++
                                     val lanAlive = isTvReachableOnLan(session)
-                                    if (!lanAlive || consecutiveUnreachableChecks >= 2) {
+                                    val sustainedDead = (!lanAlive && consecutiveUnreachableChecks >= 2) ||
+                                        shouldTerminateForUnreachableChecks(consecutiveUnreachableChecks)
+                                    if (sustainedDead) {
                                         handleUnexpectedTvDisconnect("TV turned off or disconnected")
                                         break
                                     }
                                 }
+                            } else if (sinceLastActivity < 5_000L) {
+                                consecutiveUnreachableChecks = 0
                             }
                         } catch (_: Throwable) {
                             consecutiveUnreachableChecks++
-                            if (consecutiveUnreachableChecks >= 3) {
+                            if (shouldTerminateForUnreachableChecks(consecutiveUnreachableChecks)) {
                                 handleUnexpectedTvDisconnect("TV turned off or disconnected")
                                 break
                             }
@@ -2451,7 +2514,7 @@ class CastManager(context: Context) {
                             }
                         } else {
                             consecutiveUnreachableChecks++
-                            if (consecutiveUnreachableChecks >= 3) {
+                            if (consecutiveUnreachableChecks >= 6) {
                                 handleUnexpectedTvDisconnect("TV turned off or disconnected")
                                 break
                             }
@@ -2634,6 +2697,7 @@ class CastManager(context: Context) {
     }
 
     fun release() {
+        connectAttemptJob?.cancel()
         googleCastConnectTimeoutJob?.cancel()
         suspendTimeoutJob?.cancel()
         prewarmConnectJob?.cancel()
@@ -2666,6 +2730,25 @@ class CastManager(context: Context) {
 
     companion object {
         const val LYRICS_TRACK_ID = 1L
+        internal const val GOOGLE_CAST_MAX_RETRIES = 4
+        internal const val GOOGLE_CAST_INITIAL_TIMEOUT_MS = 12_000L
+        internal const val GOOGLE_CAST_RETRY_TIMEOUT_MS = 14_000L
+        internal const val SESSION_SUSPEND_GRACE_MS = 20_000L
+        internal const val LIVENESS_PROBE_INTERVAL_MS = 6_000L
+        internal const val LIVENESS_PROBE_TIMEOUT_MS = 4_500L
+        internal const val LIVENESS_MAX_CONSECUTIVE_FAILURES = 4
+
+        internal fun googleCastRetryDelayMs(retryAttempt: Int): Long = when (retryAttempt) {
+            1 -> 450L
+            2 -> 750L
+            3 -> 1_000L
+            else -> 1_300L
+        }
+
+        internal fun shouldTerminateForUnreachableChecks(
+            consecutiveFailures: Int,
+            maxFailures: Int = LIVENESS_MAX_CONSECUTIVE_FAILURES
+        ): Boolean = consecutiveFailures >= maxFailures
 
         /**
          * Resolves authoritative track duration so a short/partial HLS `client.streamDuration`

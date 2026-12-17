@@ -25,6 +25,7 @@ import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.filled.ArrowDownward
 import androidx.compose.material.icons.filled.ArrowUpward
 import androidx.compose.material.icons.filled.AutoAwesome
+import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.DragHandle
 import androidx.compose.material.icons.filled.Edit
@@ -35,6 +36,7 @@ import androidx.compose.material.icons.filled.Image
 import androidx.compose.material.icons.filled.MoreVert
 import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.RestartAlt
+import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.filled.Shuffle
 import androidx.compose.material.icons.filled.Tune
 import androidx.compose.material3.*
@@ -113,6 +115,8 @@ fun SmartPlaylistDetailScreen(
     onAddToPlaylist: (Song) -> Unit = {},
     onDeleteSong: (Song) -> Unit = {},
     onEditTags: ((Song) -> Unit)? = null,
+    onGoToAlbum: ((Song) -> Unit)? = null,
+    onGoToArtist: ((Song) -> Unit)? = null,
     modifier: Modifier = Modifier
 ) {
     val context = LocalContext.current
@@ -130,6 +134,9 @@ fun SmartPlaylistDetailScreen(
     // Same dynamic sort controls as normal PlaylistDetailScreen
     var selectedSortOrder by remember(smartPlaylist.id) { mutableStateOf(PlaylistSortOrder.CUSTOM) }
     var isAscending by remember(smartPlaylist.id) { mutableStateOf(true) }
+    var isSearchVisible by remember(smartPlaylist.id) { mutableStateOf(false) }
+    var searchQuery by remember(smartPlaylist.id) { mutableStateOf("") }
+    val isSearchFiltering = searchQuery.isNotBlank()
 
     var lastCommittedOrderIds by remember(smartPlaylist.id) { mutableStateOf<List<Long>?>(null) }
     var hasDirtyCustomOrder by remember(smartPlaylist.id) { mutableStateOf(false) }
@@ -231,16 +238,26 @@ fun SmartPlaylistDetailScreen(
         }
     }
 
-    val displayEntries by remember(selectedSortOrder, isAscending) {
+    val displayEntries by remember(selectedSortOrder, isAscending, searchQuery) {
         derivedStateOf {
             val snapshot = localEntries.toList()
+            val q = searchQuery.trim()
+            val queried = if (q.isEmpty()) {
+                snapshot
+            } else {
+                snapshot.filter { entry ->
+                    entry.song.displayTitle.contains(q, ignoreCase = true) ||
+                        entry.song.displayArtist.contains(q, ignoreCase = true) ||
+                        entry.song.displayAlbum.contains(q, ignoreCase = true)
+                }
+            }
             val sorted = when (selectedSortOrder) {
-                PlaylistSortOrder.CUSTOM -> snapshot
-                PlaylistSortOrder.LATEST -> snapshot.sortedByDescending { SmartPlaylist.normalizeEpochMillis(it.song.dateAdded) }
-                PlaylistSortOrder.TITLE -> snapshot.sortedWith(compareBy(String.CASE_INSENSITIVE_ORDER) { it.song.displayTitle })
-                PlaylistSortOrder.ARTIST -> snapshot.sortedWith(compareBy(String.CASE_INSENSITIVE_ORDER) { it.song.displayArtist })
-                PlaylistSortOrder.ALBUM -> snapshot.sortedWith(compareBy(String.CASE_INSENSITIVE_ORDER) { it.song.displayAlbum })
-                PlaylistSortOrder.DURATION -> snapshot.sortedBy { it.song.durationMs }
+                PlaylistSortOrder.CUSTOM -> queried
+                PlaylistSortOrder.LATEST -> queried.sortedByDescending { SmartPlaylist.normalizeEpochMillis(it.song.dateAdded) }
+                PlaylistSortOrder.TITLE -> queried.sortedWith(compareBy(String.CASE_INSENSITIVE_ORDER) { it.song.displayTitle })
+                PlaylistSortOrder.ARTIST -> queried.sortedWith(compareBy(String.CASE_INSENSITIVE_ORDER) { it.song.displayArtist })
+                PlaylistSortOrder.ALBUM -> queried.sortedWith(compareBy(String.CASE_INSENSITIVE_ORDER) { it.song.displayAlbum })
+                PlaylistSortOrder.DURATION -> queried.sortedBy { it.song.durationMs }
             }
             if (!isAscending && selectedSortOrder != PlaylistSortOrder.CUSTOM) {
                 sorted.reversed()
@@ -271,16 +288,12 @@ fun SmartPlaylistDetailScreen(
         onBackClick()
     }
 
-    // Preload artwork window ahead of scroll viewport for 120fps scrolling
+    // Preload artwork window ahead of scroll viewport for fast scrubbing
     LaunchedEffect(smartPlaylist.id, filteredSongs.size, selectedSortOrder) {
         if (filteredSongs.isNotEmpty()) {
             snapshotFlow { (listState.firstVisibleItemIndex - 3).coerceAtLeast(0) }
                 .collect { firstIdx ->
-                    val currentList = if (selectedSortOrder == PlaylistSortOrder.CUSTOM) {
-                        localEntries.map { it.song }
-                    } else {
-                        displayedSongs
-                    }
+                    val currentList = displayedSongs
                     if (currentList.isNotEmpty()) {
                         com.example.ui.components.ArtworkResolutionCache.preloadWindow(
                             context = context,
@@ -484,6 +497,7 @@ fun SmartPlaylistDetailScreen(
     val currentPlayingSongId = playbackState.currentSong?.id
     val canDragReorder = onReorderSongs != null &&
         selectedSortOrder == PlaylistSortOrder.CUSTOM &&
+        !isSearchFiltering &&
         localEntries.size > 1
     val adaptiveMetrics = LocalAdaptiveMetrics.current
     val criteriaBadges = remember(smartPlaylist) { smartPlaylist.getCriteriaBadges() }
@@ -506,8 +520,12 @@ fun SmartPlaylistDetailScreen(
             ),
             verticalArrangement = Arrangement.spacedBy(12.dp)
         ) {
-            // 1. Top Bar (matches PlaylistDetailScreen with Smart label & icon at top)
+            // 1. Top Bar + Expandable Inline Search Box (consistent with PlaylistDetailScreen)
             item(key = "smart_playlist_top_bar") {
+                Column(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalArrangement = Arrangement.spacedBy(10.dp)
+                ) {
                 Row(
                     modifier = Modifier.fillMaxWidth(),
                     horizontalArrangement = Arrangement.SpaceBetween,
@@ -576,7 +594,33 @@ fun SmartPlaylistDetailScreen(
                         )
                     }
 
-                    Box {
+                    Row(
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        IconButton(
+                            onClick = {
+                                if (isSearchVisible) {
+                                    searchQuery = ""
+                                    isSearchVisible = false
+                                } else {
+                                    isSearchVisible = true
+                                }
+                            },
+                            modifier = Modifier
+                                .size(40.dp)
+                                .clip(CircleShape)
+                                .background(if (isSearchVisible || isSearchFiltering) BentoPrimary.copy(alpha = 0.2f) else BentoCardDarkPurple)
+                                .testTag("smart_playlist_search_toggle_button")
+                        ) {
+                            Icon(
+                                imageVector = if (isSearchVisible) Icons.Default.Close else Icons.Default.Search,
+                                contentDescription = if (isSearchVisible) "Close Search" else "Search Tracks",
+                                tint = if (isSearchVisible || isSearchFiltering) BentoPrimary else BentoTextPrimary
+                            )
+                        }
+
+                        Box {
                         IconButton(
                             onClick = { showOptionsMenu = true },
                             modifier = Modifier
@@ -611,6 +655,21 @@ fun SmartPlaylistDetailScreen(
                                 fontWeight = FontWeight.Bold,
                                 letterSpacing = 0.9.sp,
                                 modifier = Modifier.padding(horizontal = 16.dp, vertical = 8.dp)
+                            )
+
+                            DropdownMenuItem(
+                                text = { Text(if (isSearchVisible) "Hide Search Box" else "Search Tracks", color = BentoTextPrimary, fontWeight = FontWeight.Medium) },
+                                leadingIcon = { Icon(Icons.Default.Search, contentDescription = null, tint = BentoPrimary) },
+                                modifier = Modifier.testTag("smart_playlist_menu_search"),
+                                onClick = {
+                                    showOptionsMenu = false
+                                    if (isSearchVisible) {
+                                        searchQuery = ""
+                                        isSearchVisible = false
+                                    } else {
+                                        isSearchVisible = true
+                                    }
+                                }
                             )
 
                             if (onUpdateSmartPlaylist != null) {
@@ -705,7 +764,68 @@ fun SmartPlaylistDetailScreen(
                                 }
                             )
                         }
+                        }
                     }
+                }
+
+                androidx.compose.animation.AnimatedVisibility(
+                    visible = isSearchVisible || isSearchFiltering
+                ) {
+                    OutlinedTextField(
+                        value = searchQuery,
+                        onValueChange = { searchQuery = it },
+                        placeholder = {
+                            Text(
+                                text = "Search tracks in ${smartPlaylist.name}...",
+                                color = BentoTextSecondary,
+                                fontSize = 13.5.sp,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                        },
+                        leadingIcon = {
+                            Icon(
+                                imageVector = Icons.Default.Search,
+                                contentDescription = null,
+                                tint = BentoPrimary,
+                                modifier = Modifier.size(19.dp)
+                            )
+                        },
+                        trailingIcon = {
+                            if (searchQuery.isNotEmpty() || isSearchVisible) {
+                                IconButton(
+                                    onClick = {
+                                        if (searchQuery.isNotEmpty()) {
+                                            searchQuery = ""
+                                        } else {
+                                            isSearchVisible = false
+                                        }
+                                    }
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Default.Close,
+                                        contentDescription = "Clear search",
+                                        tint = BentoTextSecondary,
+                                        modifier = Modifier.size(18.dp)
+                                    )
+                                }
+                            }
+                        },
+                        singleLine = true,
+                        shape = RoundedCornerShape(14.dp),
+                        colors = OutlinedTextFieldDefaults.colors(
+                            focusedTextColor = BentoTextPrimary,
+                            unfocusedTextColor = BentoTextPrimary,
+                            focusedContainerColor = BentoCardSurface,
+                            unfocusedContainerColor = BentoCardSurface,
+                            focusedBorderColor = BentoPrimary,
+                            unfocusedBorderColor = BentoBorder.copy(alpha = 0.45f)
+                        ),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .testTag("smart_playlist_inline_search_input")
+                    )
+                }
                 }
             }
 
@@ -982,24 +1102,38 @@ fun SmartPlaylistDetailScreen(
                             verticalArrangement = Arrangement.spacedBy(10.dp)
                         ) {
                             Icon(
-                                imageVector = Icons.Default.AutoAwesome,
+                                imageVector = if (isSearchFiltering) Icons.Default.Search else Icons.Default.AutoAwesome,
                                 contentDescription = null,
                                 tint = BentoPrimary,
                                 modifier = Modifier.size(40.dp)
                             )
                             Text(
-                                text = "No matching tracks yet",
+                                text = if (isSearchFiltering) "No tracks match \"${searchQuery.trim()}\"" else "No matching tracks yet",
                                 fontSize = 16.sp,
                                 fontWeight = FontWeight.Bold,
                                 color = BentoTextPrimary
                             )
                             Text(
-                                text = "Tracks matching your smart rules will appear here automatically as your library updates.",
+                                text = if (isSearchFiltering) {
+                                    "Try another title, artist, or album keyword."
+                                } else {
+                                    "Tracks matching your smart rules will appear here automatically as your library updates."
+                                },
                                 fontSize = 12.5.sp,
                                 color = BentoTextSecondary,
                                 textAlign = TextAlign.Center
                             )
-                            if (onUpdateSmartPlaylist != null) {
+                            if (isSearchFiltering) {
+                                OutlinedButton(
+                                    onClick = { searchQuery = "" },
+                                    shape = RoundedCornerShape(12.dp),
+                                    border = BorderStroke(1.dp, BentoPrimary.copy(alpha = 0.55f))
+                                ) {
+                                    Icon(Icons.Default.Close, contentDescription = null, tint = BentoPrimary, modifier = Modifier.size(16.dp))
+                                    Spacer(modifier = Modifier.width(6.dp))
+                                    Text("Clear Search", color = BentoPrimary, fontWeight = FontWeight.SemiBold)
+                                }
+                            } else if (onUpdateSmartPlaylist != null) {
                                 OutlinedButton(
                                     onClick = { showEditRulesDialog = true },
                                     shape = RoundedCornerShape(12.dp),
@@ -1032,22 +1166,19 @@ fun SmartPlaylistDetailScreen(
                         else -> BentoCardSurface.copy(alpha = 0.72f)
                     }
 
+                    val isAutoScrolling = reorderableState.autoScrollDirection != AutoScrollDirection.NONE
                     Box(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .zIndex(if (isDragging) 10f else 0f)
-                            .then(
-                                if (isDragging || reorderableState.autoScrollDirection != AutoScrollDirection.NONE) {
-                                    Modifier
-                                } else {
-                                    Modifier.animateItem(
-                                        placementSpec = spring(
-                                            dampingRatio = Spring.DampingRatioNoBouncy,
-                                            stiffness = Spring.StiffnessMedium
-                                        )
-                                    )
-                                }
+                            .animateItem(
+                                fadeInSpec = null,
+                                fadeOutSpec = null,
+                                placementSpec = if (!reorderableState.isDragging || isDragging || isAutoScrolling) null else spring(
+                                    dampingRatio = Spring.DampingRatioNoBouncy,
+                                    stiffness = Spring.StiffnessMedium
+                                )
                             )
+                            .zIndex(if (isDragging) 10f else 0f)
                     ) {
                         if (isDragging) {
                             Surface(
@@ -1205,6 +1336,8 @@ fun SmartPlaylistDetailScreen(
                                         onAddToQueue = { onAddToQueue(song) },
                                         onAddToPlaylist = { onAddToPlaylist(song) },
                                         onEditTags = onEditTags?.let { { it(song) } },
+                                        onGoToAlbum = onGoToAlbum?.let { cb -> { cb(song) } },
+                                        onGoToArtist = onGoToArtist?.let { cb -> { cb(song) } },
                                         onDeleteSong = { onDeleteSong(song) }
                                     )
                                 }

@@ -158,6 +158,10 @@ fun NowPlayingScreen(
     onTranscribeAudio: (Song, TranscribeLanguage) -> Unit = { _, _ -> },
     onUndoLyricsChanges: (Long) -> Unit = {},
     onClearTranscribeError: () -> Unit = {},
+    onCancelTranscribeTranslate: () -> Unit = {},
+    showCurrentLyricLineInNowPlaying: Boolean = false,
+    onGoToAlbum: ((Song) -> Unit)? = null,
+    onGoToArtist: ((Song) -> Unit)? = null,
     modifier: Modifier = Modifier
 ) {
     val song = playbackState.currentSong
@@ -1424,6 +1428,7 @@ fun NowPlayingScreen(
                             onTranscribeAudio = onTranscribeAudio,
                             onUndoLyricsChanges = onUndoLyricsChanges,
                             onClearTranscribeError = onClearTranscribeError,
+                            onCancelTranscribeTranslate = onCancelTranscribeTranslate,
                             playbackPositionFlow = playbackPositionFlow
                         )
                     } else {
@@ -1465,12 +1470,16 @@ fun NowPlayingScreen(
                             onTranscribeAudio = onTranscribeAudio,
                             onUndoLyricsChanges = onUndoLyricsChanges,
                             onClearTranscribeError = onClearTranscribeError,
+                            onCancelTranscribeTranslate = onCancelTranscribeTranslate,
                             playbackPositionFlow = playbackPositionFlow
                         )
                     }
                 }
             }
         } else {
+            val activeLyricsSyncOffsetMs = remember(song.id, lyricsSyncOffsetMs, currentLyrics) {
+                lyricsSyncOffsetMs ?: onGetLyricsOffset?.invoke(song.id) ?: 0L
+            }
             when (currentLayout) {
                 com.example.ui.theme.NowPlayingLayout.VINYL_TURNTABLE -> {
                     com.example.ui.screens.layouts.NowPlayingVinylTurntable(
@@ -1506,6 +1515,8 @@ fun NowPlayingScreen(
                         forwardSeconds = forwardSeconds,
                         onSeekBackward = onSeekBackward,
                         onSeekForward = onSeekForward,
+                        showCurrentLyricLineInNowPlaying = showCurrentLyricLineInNowPlaying,
+                        lyricsSyncOffsetMs = activeLyricsSyncOffsetMs,
                         modifier = Modifier.fillMaxSize()
                     )
                 }
@@ -1543,6 +1554,8 @@ fun NowPlayingScreen(
                         forwardSeconds = forwardSeconds,
                         onSeekBackward = onSeekBackward,
                         onSeekForward = onSeekForward,
+                        showCurrentLyricLineInNowPlaying = showCurrentLyricLineInNowPlaying,
+                        lyricsSyncOffsetMs = activeLyricsSyncOffsetMs,
                         modifier = Modifier.fillMaxSize()
                     )
                 }
@@ -1580,6 +1593,8 @@ fun NowPlayingScreen(
                         forwardSeconds = forwardSeconds,
                         onSeekBackward = onSeekBackward,
                         onSeekForward = onSeekForward,
+                        showCurrentLyricLineInNowPlaying = showCurrentLyricLineInNowPlaying,
+                        lyricsSyncOffsetMs = activeLyricsSyncOffsetMs,
                         modifier = Modifier.fillMaxSize()
                     )
                 }
@@ -1646,7 +1661,7 @@ fun NowPlayingScreen(
                     val pillBgColor = Color.White.copy(alpha = 0.13f)
                     val topOverlayPillBg = Color(0xFF222634).copy(alpha = 0.42f)
 
-                    Box(
+                    BoxWithConstraints(
                         modifier = Modifier
                             .fillMaxSize()
                             .background(
@@ -1659,6 +1674,7 @@ fun NowPlayingScreen(
                                 )
                             )
                     ) {
+                        val bentoContainerMaxHeight = maxHeight
                         // 1. Upper Full-Bleed Edge-to-Edge Artwork with Gesture Support
                         Box(
                             modifier = Modifier
@@ -1928,6 +1944,25 @@ fun NowPlayingScreen(
                                     }
                                 }
                             }
+
+                            com.example.ui.components.NowPlayingCurrentLyricBanner(
+                                enabled = showCurrentLyricLineInNowPlaying,
+                                hasSufficientSpace = !adaptiveMetrics.isShortScreen &&
+                                    !isDenseClassicOverlay &&
+                                    bentoContainerMaxHeight >= 590.dp,
+                                currentLyrics = currentLyrics,
+                                positionMs = livePositionMs,
+                                playbackPositionFlow = playbackPositionFlow,
+                                lyricsSyncOffsetMs = activeLyricsSyncOffsetMs,
+                                onClick = {
+                                    HapticUtils.performClickHaptic(context)
+                                    showLyricsView = true
+                                },
+                                inkColor = bentoInk,
+                                accentColor = Color.White,
+                                containerColor = pillBgColor,
+                                modifier = Modifier.fillMaxWidth()
+                            )
 
                             // Seekbar / Waveform + Timestamps
                             Column(modifier = Modifier.fillMaxWidth()) {
@@ -2288,6 +2323,18 @@ fun NowPlayingScreen(
                         onEditTags(song)
                     }
                 } else null,
+                onGoToAlbum = if (onGoToAlbum != null) {
+                    {
+                        showOptionsMenu = false
+                        onGoToAlbum(song)
+                    }
+                } else null,
+                onGoToArtist = if (onGoToArtist != null) {
+                    {
+                        showOptionsMenu = false
+                        onGoToArtist(song)
+                    }
+                } else null,
                 onOpenSonicStudio = {
                     showOptionsMenu = false
                     showSonicStudioSheet = true
@@ -2426,6 +2473,7 @@ fun NowPlayingScreen(
                     onTranscribeAudio = onTranscribeAudio,
                     onUndoLyricsChanges = onUndoLyricsChanges,
                     onClearTranscribeError = onClearTranscribeError,
+                    onCancelTranscribeTranslate = onCancelTranscribeTranslate,
                     playbackPositionFlow = playbackPositionFlow
                 )
             } else {
@@ -2466,6 +2514,7 @@ fun NowPlayingScreen(
                     onTranscribeAudio = onTranscribeAudio,
                     onUndoLyricsChanges = onUndoLyricsChanges,
                     onClearTranscribeError = onClearTranscribeError,
+                    onCancelTranscribeTranslate = onCancelTranscribeTranslate,
                     playbackPositionFlow = playbackPositionFlow
                 )
             }
@@ -2489,6 +2538,8 @@ fun NowPlayingScreen(
                 onPlayNext = onPlayNext,
                 onAddToPlaylist = onAddToPlaylist,
                 onEditTags = onEditTags,
+                onGoToAlbum = onGoToAlbum,
+                onGoToArtist = onGoToArtist,
                 onSetSongRepeatCount = onSetSongRepeatCount,
                 isTrackSleepTimerActive = sleepTimerState.isActive && sleepTimerState.mode == "SONGS"
             )
@@ -2669,7 +2720,8 @@ private fun LyricsPanelContent(
     onTranslateLyrics: (Song, TranscribeLanguage) -> Unit = { _, _ -> },
     onTranscribeAudio: (Song, TranscribeLanguage) -> Unit = { _, _ -> },
     onUndoLyricsChanges: (Long) -> Unit = {},
-    onClearTranscribeError: () -> Unit = {}
+    onClearTranscribeError: () -> Unit = {},
+    onCancelTranscribeTranslate: () -> Unit = {}
 ) {
     val livePositionState = playbackPositionFlow?.collectAsStateWithLifecycle(initialValue = positionMs)
     val context = LocalContext.current
@@ -2886,6 +2938,23 @@ private fun LyricsPanelContent(
                             color = BentoTextPrimary,
                             modifier = Modifier.weight(1f)
                         )
+                        TextButton(
+                            onClick = {
+                                com.example.util.HapticUtils.performClickHaptic(context)
+                                onCancelTranscribeTranslate()
+                            },
+                            contentPadding = PaddingValues(horizontal = 10.dp, vertical = 2.dp),
+                            modifier = Modifier
+                                .minimumInteractiveComponentSize()
+                                .testTag("lyrics_transcribe_cancel_button")
+                        ) {
+                            Text(
+                                text = "Cancel",
+                                fontSize = 12.sp,
+                                fontWeight = FontWeight.Bold,
+                                color = BentoPrimary
+                            )
+                        }
                     }
                 }
             }

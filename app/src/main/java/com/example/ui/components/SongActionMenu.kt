@@ -45,6 +45,8 @@ fun SongActionMenu(
     onRemoveFromQueue: (() -> Unit)? = null,
     onMoveToTop: (() -> Unit)? = null,
     onEditTags: (() -> Unit)? = null,
+    onGoToAlbum: (() -> Unit)? = null,
+    onGoToArtist: (() -> Unit)? = null,
     activeRepeatCount: Int = 0,
     onRepeatSong: (() -> Unit)? = null,
     onDeleteSong: () -> Unit
@@ -164,6 +166,32 @@ fun SongActionMenu(
                     onAddToPlaylist()
                 }
             )
+
+            if (onGoToAlbum != null) {
+                MenuOptionRow(
+                    icon = Icons.Default.Album,
+                    title = "Go to Album",
+                    iconTint = BentoPrimary,
+                    modifier = Modifier.testTag("song_menu_go_to_album"),
+                    onClick = {
+                        onDismissRequest()
+                        onGoToAlbum()
+                    }
+                )
+            }
+
+            if (onGoToArtist != null) {
+                MenuOptionRow(
+                    icon = Icons.Default.Person,
+                    title = "Go to Artist",
+                    iconTint = BentoPrimary,
+                    modifier = Modifier.testTag("song_menu_go_to_artist"),
+                    onClick = {
+                        onDismissRequest()
+                        onGoToArtist()
+                    }
+                )
+            }
 
             if (onOpenRemoveFromPlaylist != null) {
                 MenuOptionRow(

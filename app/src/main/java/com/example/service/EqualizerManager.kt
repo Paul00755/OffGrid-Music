@@ -3,7 +3,6 @@ package com.example.service
 import android.content.Context
 import android.media.audiofx.BassBoost
 import android.media.audiofx.Equalizer
-import android.media.audiofx.Virtualizer
 import android.util.Log
 import kotlin.math.abs
 
@@ -11,7 +10,8 @@ class EqualizerManager(private val context: Context) {
 
     private var equalizer: Equalizer? = null
     private var bassBoost: BassBoost? = null
-    private var virtualizer: Virtualizer? = null
+    @Suppress("DEPRECATION")
+    private var virtualizer: android.media.audiofx.Virtualizer? = null
     private var currentSessionId: Int = 0
     var currentPreset: String = "NORMAL"
         private set
@@ -19,6 +19,9 @@ class EqualizerManager(private val context: Context) {
     private var lastCustomBands: List<Float> = listOf(0f, 0f, 0f, 0f, 0f)
     private var lastBassBoostStrength: Int = 0
     private var lastVirtualizerStrength: Int = 0
+
+    @Volatile
+    var onActiveStateChanged: ((Boolean) -> Unit)? = null
 
     var isEnabled: Boolean = true
         set(value) {
@@ -29,11 +32,47 @@ class EqualizerManager(private val context: Context) {
                 virtualizer?.enabled = value && lastVirtualizerStrength > 0
                 if (value) {
                     applyCurrentState()
+                } else {
+                    onActiveStateChanged?.invoke(false)
                 }
             } catch (e: Exception) {
                 Log.e("EqualizerManager", "Error updating enabled status", e)
             }
         }
+
+    fun isEqualizerActivelyEnabled(): Boolean {
+        return computeIsActivelyEnabled(
+            enabled = isEnabled,
+            preset = currentPreset,
+            bands = lastCustomBands,
+            bassBoostStrength = lastBassBoostStrength,
+            virtualizerStrength = lastVirtualizerStrength
+        )
+    }
+
+    companion object {
+        fun computeIsActivelyEnabled(
+            enabled: Boolean = true,
+            preset: String,
+            bands: List<Float>,
+            bassBoostStrength: Int,
+            virtualizerStrength: Int
+        ): Boolean {
+            if (!enabled) return false
+            if (preset.equals("NORMAL", ignoreCase = true) || preset.equals("FLAT", ignoreCase = true)) {
+                return false
+            }
+            if (!preset.equals("CUSTOM", ignoreCase = true)) {
+                val matched = com.example.ui.components.EQ_PRESETS.find { it.id.equals(preset, ignoreCase = true) }
+                if (matched != null) {
+                    return matched.bands.any { abs(it) >= 0.01f } ||
+                        matched.bassBoost > 0 ||
+                        matched.virtualizer > 0
+                }
+            }
+            return bands.any { abs(it) >= 0.01f } || bassBoostStrength > 0 || virtualizerStrength > 0
+        }
+    }
 
     fun getBoundAudioSessionId(): Int = currentSessionId
 
@@ -80,13 +119,14 @@ class EqualizerManager(private val context: Context) {
             } catch (_: Exception) {}
         }
 
+        @Suppress("DEPRECATION")
         try {
-            virtualizer = Virtualizer(1000, audioSessionId).apply {
+            virtualizer = android.media.audiofx.Virtualizer(1000, audioSessionId).apply {
                 enabled = false
             }
         } catch (e: Exception) {
             try {
-                virtualizer = Virtualizer(0, audioSessionId).apply {
+                virtualizer = android.media.audiofx.Virtualizer(0, audioSessionId).apply {
                     enabled = false
                 }
             } catch (_: Exception) {}
@@ -148,21 +188,26 @@ class EqualizerManager(private val context: Context) {
 
     fun setBassBoostStrength(strength: Int) {
         lastBassBoostStrength = strength
+        if (strength > 0 || lastVirtualizerStrength > 0 || lastCustomBands.any { abs(it) >= 0.01f }) {
+            currentPreset = "CUSTOM"
+        }
         applyCurrentState()
     }
 
     fun setVirtualizerStrength(strength: Int) {
         lastVirtualizerStrength = strength
+        if (strength > 0 || lastBassBoostStrength > 0 || lastCustomBands.any { abs(it) >= 0.01f }) {
+            currentPreset = "CUSTOM"
+        }
         applyCurrentState()
     }
 
     private fun applyCurrentState() {
+        val activeNow = isEqualizerActivelyEnabled()
+        onActiveStateChanged?.invoke(activeNow)
         val eq = equalizer ?: return
         try {
-            val isNormalOrFlat = !isEnabled ||
-                currentPreset.equals("NORMAL", ignoreCase = true) ||
-                currentPreset.equals("FLAT", ignoreCase = true) ||
-                (lastCustomBands.all { abs(it) < 0.01f } && lastBassBoostStrength == 0 && lastVirtualizerStrength == 0)
+            val isNormalOrFlat = !activeNow
 
             // When in Normal/Flat mode, disable hardware AudioFX completely so the Android audio HAL
             // does not engage its headroom limiter (-3 to -6 dB attenuation) or biquad filter coloration.
@@ -180,6 +225,7 @@ class EqualizerManager(private val context: Context) {
                         if (enabled) enabled = false
                     }
                 } catch (_: Exception) {}
+                @Suppress("DEPRECATION")
                 try {
                     virtualizer?.apply {
                         if (strengthSupported) setStrength(0)
@@ -224,6 +270,7 @@ class EqualizerManager(private val context: Context) {
             Log.e("EqualizerManager", "Error setting bass boost", e)
         }
 
+        @Suppress("DEPRECATION")
         try {
             virtualizer?.apply {
                 val enableVirt = isEnabled && lastVirtualizerStrength > 0

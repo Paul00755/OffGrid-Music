@@ -5,12 +5,13 @@ import android.media.MediaCodec
 import android.media.MediaExtractor
 import android.media.MediaFormat
 import android.net.Uri
+import android.os.Process
 import android.util.Log
 import com.example.data.model.Song
 import kotlinx.coroutines.CoroutineScope
-import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.asCoroutineDispatcher
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.isActive
@@ -18,6 +19,7 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.yield
 import java.io.File
 import java.nio.ByteOrder
+import java.util.concurrent.Executors
 import kotlin.math.PI
 import kotlin.math.abs
 import kotlin.math.cos
@@ -27,27 +29,26 @@ import kotlin.math.sin
 import kotlin.math.sqrt
 
 /**
- * Per-track audiophile loudness measurement result computed via ITU-R BS.1770 K-weighted
- * integrated loudness and true sample peak tracking.
- */
-data class TrackLoudnessProfile(
-    val integratedLufs: Float,
-    val truePeakLinear: Float,
-    val optimalGain: Float
-)
-
-/**
- * Queue-wide background loudness analyzer that pre-computes true-peak-safe constant linear
- * normalization gains for the ENTIRE playback queue (starting from the current track, then
- * upcoming tracks in play order, then earlier tracks for repeat-all wrap-around).
+ * Queue-aware, resource-efficient background loudness analyzer implementing ITU-R BS.1770-4 /
+ * EBU R128 gated integrated loudness, short-term loudness distribution, Loudness Range (LRA),
+ * 4x oversampled inter-sample true peak tracking, and lightweight Mid/Side vocal-prominence
+ * estimation.
  *
- * Design guarantees:
- * 1. Zero audio quality loss: produces a single constant linear gain multiplier per song
- *    bounded strictly below digital clipping (<= -0.54 dBFS true peak), eliminating mid-song
- *    pumping, dynamic compression, and tonal coloration.
- * 2. Zero playback or UI impact: runs serially on a single low-priority background coroutine
- *    with cooperative yields and decodes only 5 short representative windows (~4 seconds total)
- *    per uncached song, persisting results permanently in [NormalizationCache].
+ * Resource & Quality Guarantees:
+ * 1. **Bounded Lookahead Window**:
+ *    - Never scans hundreds or thousands of queued tracks upfront.
+ *    - Analyzes the currently playing song first, then up to [MAX_LOOKAHEAD_SONGS] - 1 upcoming
+ *      songs in playback order (or only the current song when playback is paused/interrupted).
+ * 2. **File-Signature Validated Caching**:
+ *    - Reuses persistent [NormalizationCache] profiles whenever the song identity and file
+ *      modification timestamp/size/duration remain unchanged, eliminating redundant decoding.
+ * 3. **Low-Priority Single Worker**:
+ *    - Runs serially on a dedicated background-priority thread with cooperative cancellation and
+ *      breather yields so ExoPlayer audio decoding, UI rendering, CPU, and battery stay unaffected.
+ * 4. **Dynamics-First Adaptive Gain**:
+ *    - Prioritizes pure bit-linear per-song gain over compression, respects wide-LRA dynamic tracks
+ *      (classical, orchestral, quiet intros), leaves well-mastered tracks untouched, and engages a
+ *      gentle crest-only soft knee only when a genuinely quiet track is severely peak-constrained.
  */
 class QueueLoudnessAnalyzer(private val context: Context) {
 
@@ -63,96 +64,305 @@ class QueueLoudnessAnalyzer(private val context: Context) {
         /** Maximum transient crest allowance (+3.8 dB) above single-sample peak into the smooth soft-knee guard. */
         private const val MAX_TRANSIENT_ALLOWANCE = 1.55f
 
-        /** Clean linear gain bounds: -12 dB attenuation for hot masters, +8 dB lift for quiet masters. */
+        /** Clean linear gain bounds: -12 dB attenuation for hot masters, +8.5 dB lift for quiet masters. */
         const val MIN_LINEAR_GAIN = 0.25f
-        const val MAX_LINEAR_GAIN = 2.50f
+        const val MAX_LINEAR_GAIN = 2.66f
+
+        /** Bounded queue lookahead: current track + up to 4 upcoming tracks when playing. */
+        const val MAX_LOOKAHEAD_PLAYING = 5
+        const val MAX_LOOKAHEAD_PAUSED = 1
+
+        /** Deadband around TARGET_LUFS where appropriately mastered songs stay 100% unaltered. */
+        private const val MASTERED_DEADBAND_LU = 0.65f
 
         /** ITU-R BS.1770 absolute silence gate (-70 LUFS) and relative gate (-10 LU). */
         private const val ABSOLUTE_GATE_LUFS = -70.0
         private const val RELATIVE_GATE_OFFSET_LU = 10.0
+        private const val LRA_RELATIVE_GATE_OFFSET_LU = 20.0
 
-        private val SAMPLE_POSITIONS_FRACTION = floatArrayOf(0.10f, 0.23f, 0.36f, 0.50f, 0.64f, 0.77f, 0.89f)
-        private const val WINDOW_DURATION_US = 850_000L // 0.85s per window (~5.95s representative coverage)
-        private const val MAX_WINDOW_DECODE_MS = 1_200L
+        private val SAMPLE_POSITIONS_FRACTION = floatArrayOf(0.08f, 0.20f, 0.34f, 0.50f, 0.66f, 0.80f, 0.91f)
+        private const val WINDOW_DURATION_US = 1_000_000L // 1.0s per window (~7s total representative coverage)
+        private const val MAX_WINDOW_DECODE_MS = 1_400L
 
         fun trackKeyFor(songId: Long, trackPath: String? = null): String {
             return if (songId > 0L) "id_$songId" else (trackPath?.trim() ?: "")
         }
 
+        fun buildFileSignature(song: Song): String {
+            val path = song.path.trim()
+            if (path.isNotEmpty() && !path.startsWith("content://") && !path.startsWith("http")) {
+                try {
+                    val file = File(path)
+                    if (file.exists()) {
+                        return "${file.length()}:${file.lastModified()}:${song.durationMs}"
+                    }
+                } catch (_: Throwable) {}
+            }
+            return "${song.durationMs}:${song.bitrate}:${song.contentUriString.hashCode()}"
+        }
+
+        fun buildLookaheadOrder(
+            songs: List<Song>,
+            currentIndex: Int,
+            isPlaying: Boolean,
+            repeatAll: Boolean = false
+        ): List<Song> {
+            val maxCount = if (isPlaying) MAX_LOOKAHEAD_PLAYING else MAX_LOOKAHEAD_PAUSED
+            if (songs.isEmpty() || maxCount <= 0) return emptyList()
+            val safeStart = currentIndex.coerceIn(0, songs.lastIndex)
+            val limit = maxCount.coerceAtMost(songs.size)
+            val seenKeys = HashSet<String>(limit)
+            val result = ArrayList<Song>(limit)
+
+            fun appendIfUnique(song: Song) {
+                if (result.size >= limit) return
+                val key = trackKeyFor(song.id, song.path)
+                if (key.isNotBlank() && seenKeys.add(key)) {
+                    result.add(song)
+                }
+            }
+
+            for (i in safeStart until songs.size) {
+                appendIfUnique(songs[i])
+                if (result.size >= limit) break
+            }
+            if (repeatAll && result.size < limit) {
+                for (i in 0 until safeStart) {
+                    appendIfUnique(songs[i])
+                    if (result.size >= limit) break
+                }
+            }
+            return result
+        }
+
         /**
-         * Pure audiophile gain calculation:
-         * Computes the constant linear gain needed to bring [integratedLufs] to [TARGET_LUFS].
-         * Uses [p995PeakLinear] (99.5th-percentile peak) alongside [truePeakLinear] so a single
-         * isolated drum hit on a quiet dynamic track does not starve the entire song of loudness
-         * matching, while keeping 99.5%+ of the waveform strictly bit-linear below [TRUE_PEAK_CEILING]
-         * and capping any rare transient strictly within [MAX_TRANSIENT_ALLOWANCE].
+         * Backward-compatible entry point returning the optimal linear gain for a track.
          */
         fun computeOptimalLinearGain(
             integratedLufs: Float,
             truePeakLinear: Float,
             p995PeakLinear: Float = truePeakLinear
         ): Float {
+            return computeAdaptiveProfile(
+                integratedLufs = integratedLufs,
+                shortTermMaxLufs = integratedLufs,
+                shortTermP90Lufs = integratedLufs,
+                shortTermP10Lufs = integratedLufs,
+                lraLu = 0f,
+                truePeakLinear = truePeakLinear,
+                p995PeakLinear = p995PeakLinear,
+                vocalProminence = 0.5f,
+                fileSignature = ""
+            ).optimalGain
+        }
+
+        /**
+         * Computes the complete adaptive per-song [TrackLoudnessProfile] prioritizing pure linear
+         * loudness alignment while preserving intentional vocal/instrumental dynamics, quiet intros,
+         * and transient impact.
+         */
+        fun computeAdaptiveProfile(
+            integratedLufs: Float,
+            shortTermMaxLufs: Float,
+            shortTermP90Lufs: Float,
+            shortTermP10Lufs: Float,
+            lraLu: Float,
+            truePeakLinear: Float,
+            p995PeakLinear: Float,
+            vocalProminence: Float,
+            fileSignature: String
+        ): TrackLoudnessProfile {
             if (!integratedLufs.isFinite() || integratedLufs < -65f || integratedLufs > 0f) {
-                return 1.0f
+                return TrackLoudnessProfile(
+                    integratedLufs = TARGET_LUFS,
+                    shortTermMaxLufs = TARGET_LUFS,
+                    shortTermP90Lufs = TARGET_LUFS,
+                    shortTermP10Lufs = TARGET_LUFS,
+                    lraLu = 0f,
+                    truePeakLinear = truePeakLinear.takeIf { it.isFinite() && it >= 0f } ?: 0.5f,
+                    p995PeakLinear = p995PeakLinear.takeIf { it.isFinite() && it >= 0f } ?: 0.5f,
+                    vocalProminence = vocalProminence.coerceIn(0f, 1f),
+                    optimalGain = 1.0f,
+                    gentleLimiterDrive = 0f,
+                    fileSignature = fileSignature
+                )
             }
-            val gainDb = (TARGET_LUFS - integratedLufs).toDouble()
-            val rawLinearGain = 10.0.pow(gainDb / 20.0).toFloat()
+
+            val safeLra = lraLu.takeIf { it.isFinite() }?.coerceAtLeast(0f) ?: 0f
+            val safeStP90 = shortTermP90Lufs.takeIf { it.isFinite() && it > -65f } ?: integratedLufs
+            val safeStMax = shortTermMaxLufs.takeIf { it.isFinite() && it > -65f } ?: safeStP90
+            val safeStP10 = shortTermP10Lufs.takeIf { it.isFinite() && it > -75f } ?: integratedLufs
+            val safeVocalProm = vocalProminence.takeIf { it.isFinite() }?.coerceIn(0f, 1f) ?: 0.5f
+
+            // 1. Dynamic-range anchor: for wide-LRA music (e.g., classical/orchestral or quiet intro +
+            //    powerful chorus), prevent quiet passages from pulling the chorus up excessively.
+            val anchorLufs = if (safeLra > 9.0f) {
+                val blendWeight = ((safeLra - 9.0f) / 11.0f).coerceIn(0f, 0.35f)
+                val highPassageAnchor = (safeStP90 - 3.0f).coerceAtLeast(integratedLufs)
+                integratedLufs * (1f - blendWeight) + highPassageAnchor * blendWeight
+            } else {
+                integratedLufs
+            }
+
+            // 2. Subtle optional vocal-prominence supporting signal (strictly <= +/-0.6 dB;
+            //    never alters EQ or forces soft vocals to match powerful vocals).
+            val vocalNudgeDb = when {
+                safeVocalProm < 0.30f && integratedLufs < -14.0f ->
+                    ((0.30f - safeVocalProm) / 0.30f) * 0.6f
+                safeVocalProm > 0.80f && safeLra < 6.0f ->
+                    -((safeVocalProm - 0.80f) / 0.20f) * 0.5f
+                else -> 0f
+            }
+
+            // 3. Compare with target and apply deadband for already well-mastered songs
+            var rawGainDb = (TARGET_LUFS + vocalNudgeDb) - anchorLufs
+            if (abs(rawGainDb) <= MASTERED_DEADBAND_LU) {
+                rawGainDb = 0f
+            }
+            // Preserve extreme dynamic tracks by moderating maximum upward lift
+            if (safeLra > 13.0f && rawGainDb > 6.0f) {
+                rawGainDb = 6.0f
+            }
+
+            val rawLinearGain = 10.0.pow(rawGainDb.toDouble() / 20.0).toFloat()
             val safeTruePeak = truePeakLinear.takeIf { it.isFinite() && it > 0.005f } ?: 0.5f
             val safeP995Peak = p995PeakLinear.takeIf { it.isFinite() && it > 0.005f }
                 ?.coerceAtMost(safeTruePeak)
                 ?: safeTruePeak
 
-            val p995Cap = TRUE_PEAK_CEILING / safeP995Peak
-            val absolutePeakCap = (TRUE_PEAK_CEILING * MAX_TRANSIENT_ALLOWANCE) / safeTruePeak
-            val effectiveCap = minOf(p995Cap, absolutePeakCap)
-            return minOf(rawLinearGain, effectiveCap).coerceIn(MIN_LINEAR_GAIN, MAX_LINEAR_GAIN)
+            val optimalGain: Float
+            val gentleLimiterDrive: Float
+
+            if (rawLinearGain <= 1.0f) {
+                // Attenuation never clips: strictly bit-linear gain, zero compression
+                optimalGain = rawLinearGain.coerceIn(MIN_LINEAR_GAIN, 1.0f)
+                gentleLimiterDrive = 0f
+            } else {
+                val p995Cap = TRUE_PEAK_CEILING / safeP995Peak
+                val absolutePeakCap = (TRUE_PEAK_CEILING * MAX_TRANSIENT_ALLOWANCE) / safeTruePeak
+                val linearSafeCap = minOf(p995Cap, absolutePeakCap)
+
+                if (rawLinearGain <= linearSafeCap) {
+                    // Plenty of headroom: strictly bit-linear gain, zero compression
+                    optimalGain = rawLinearGain.coerceIn(1.0f, MAX_LINEAR_GAIN)
+                    gentleLimiterDrive = 0f
+                } else if (integratedLufs < -17.5f && safeLra < 12.5f && rawLinearGain > linearSafeCap * 1.10f) {
+                    // Genuinely quiet track constrained only by rare transient peaks:
+                    // apply a tiny transparent soft-knee crest allowance (+1.7 dB max) so
+                    // both vocals and BGM rise to a comfortable listening level cleanly.
+                    val crestAllowance = (linearSafeCap * 1.22f).coerceAtMost(p995Cap)
+                    optimalGain = minOf(rawLinearGain, crestAllowance).coerceIn(MIN_LINEAR_GAIN, MAX_LINEAR_GAIN)
+                    gentleLimiterDrive = ((optimalGain / linearSafeCap - 1.0f) / 0.22f).coerceIn(0.15f, 1.0f)
+                } else {
+                    // Preserve original transient dynamics without forcing extra limiting
+                    optimalGain = linearSafeCap.coerceIn(MIN_LINEAR_GAIN, MAX_LINEAR_GAIN)
+                    gentleLimiterDrive = 0f
+                }
+            }
+
+            return TrackLoudnessProfile(
+                integratedLufs = integratedLufs,
+                shortTermMaxLufs = safeStMax,
+                shortTermP90Lufs = safeStP90,
+                shortTermP10Lufs = safeStP10,
+                lraLu = safeLra,
+                truePeakLinear = safeTruePeak,
+                p995PeakLinear = safeP995Peak,
+                vocalProminence = safeVocalProm,
+                optimalGain = optimalGain,
+                gentleLimiterDrive = gentleLimiterDrive,
+                fileSignature = fileSignature
+            )
         }
     }
 
-    private val analyzerScope = CoroutineScope(SupervisorJob() + Dispatchers.IO.limitedParallelism(1))
+    private val workerExecutor = Executors.newSingleThreadExecutor { runnable ->
+        Thread({
+            try {
+                Process.setThreadPriority(Process.THREAD_PRIORITY_BACKGROUND)
+            } catch (_: Throwable) {}
+            runnable.run()
+        }, "OffGridLoudnessWorker").apply {
+            isDaemon = true
+            priority = Thread.MIN_PRIORITY
+        }
+    }
+    private val analyzerScope = CoroutineScope(SupervisorJob() + workerExecutor.asCoroutineDispatcher())
+
     @Volatile
     private var activeQueueJob: Job? = null
 
     /**
-     * Scans the entire [songs] queue starting from [currentIndex], then forward through all
-     * upcoming tracks, then wrapping around from index 0. Already-cached tracks are skipped
-     * immediately (with [onTrackAnalyzed] notified for the current track so it locks right away).
+     * Analyzes only the currently playing song (immediately) and a small lookahead window of
+     * upcoming tracks ([MAX_LOOKAHEAD_PLAYING] when playing, [MAX_LOOKAHEAD_PAUSED] when paused).
+     * Never decodes the entire queue at once.
+     */
+    fun analyzeQueue(
+        songs: List<Song>,
+        currentIndex: Int,
+        isPlaying: Boolean = true,
+        allowRepeatWrapAround: Boolean = false,
+        onTrackStartedAnalyzing: (trackKey: String, song: Song) -> Unit = { _, _ -> },
+        onTrackProfileReady: (trackKey: String, profile: TrackLoudnessProfile, fromCache: Boolean) -> Unit
+    ) {
+        activeQueueJob?.cancel()
+        if (songs.isEmpty()) return
+
+        val orderedWindow = buildLookaheadOrder(
+            songs = songs,
+            currentIndex = currentIndex,
+            isPlaying = isPlaying,
+            repeatAll = allowRepeatWrapAround
+        )
+        if (orderedWindow.isEmpty()) return
+
+        activeQueueJob = analyzerScope.launch {
+            for ((idx, song) in orderedWindow.withIndex()) {
+                if (!isActive) break
+                val key = trackKeyFor(song.id, song.path)
+                if (key.isBlank()) continue
+                val signature = buildFileSignature(song)
+
+                val cached = NormalizationCache.getProfile(key, signature)
+                if (cached != null && cached.optimalGain in MIN_LINEAR_GAIN..MAX_LINEAR_GAIN) {
+                    onTrackProfileReady(key, cached, true)
+                    continue
+                }
+
+                onTrackStartedAnalyzing(key, song)
+                try {
+                    val profile = analyzeSongWindows(song, signature) { isActive }
+                    if (profile != null && isActive) {
+                        NormalizationCache.putProfile(key, profile)
+                        onTrackProfileReady(key, profile, false)
+                    }
+                } catch (t: Throwable) {
+                    Log.d(TAG, "Skipped loudness analysis for '${song.title}': ${t.message}")
+                }
+                yield()
+                // Breather between uncached songs so playback decode & battery stay unaffected
+                if (idx < orderedWindow.lastIndex) {
+                    delay(60L)
+                }
+            }
+        }
+    }
+
+    /**
+     * Backward-compatible overload notifying only `(trackKey, optimalGain)`.
      */
     fun analyzeQueue(
         songs: List<Song>,
         currentIndex: Int,
         onTrackAnalyzed: (trackKey: String, optimalGain: Float) -> Unit
     ) {
-        activeQueueJob?.cancel()
-        if (songs.isEmpty()) return
-
-        val orderedQueue = buildPriorityOrder(songs, currentIndex)
-        activeQueueJob = analyzerScope.launch {
-            for (song in orderedQueue) {
-                if (!isActive) break
-                val key = trackKeyFor(song.id, song.path)
-                if (key.isBlank()) continue
-
-                val cached = NormalizationCache.getGain(key)
-                if (cached != null && cached in MIN_LINEAR_GAIN..MAX_LINEAR_GAIN) {
-                    onTrackAnalyzed(key, cached)
-                    continue
-                }
-
-                try {
-                    val profile = analyzeSongWindows(song)
-                    if (profile != null && isActive) {
-                        NormalizationCache.putGain(key, profile.optimalGain)
-                        onTrackAnalyzed(key, profile.optimalGain)
-                    }
-                } catch (t: Throwable) {
-                    Log.d(TAG, "Skipped loudness analysis for '${song.title}': ${t.message}")
-                }
-                yield()
-                // Tiny breather so background analysis never contends with active playback decode
-                delay(25L)
-            }
-        }
+        analyzeQueue(
+            songs = songs,
+            currentIndex = currentIndex,
+            isPlaying = true,
+            allowRepeatWrapAround = false,
+            onTrackProfileReady = { key, profile, _ -> onTrackAnalyzed(key, profile.optimalGain) }
+        )
     }
 
     fun cancel() {
@@ -163,30 +373,30 @@ class QueueLoudnessAnalyzer(private val context: Context) {
     fun release() {
         cancel()
         analyzerScope.cancel()
+        try {
+            workerExecutor.shutdownNow()
+        } catch (_: Throwable) {}
     }
 
-    private fun buildPriorityOrder(songs: List<Song>, currentIndex: Int): List<Song> {
-        val safeStart = currentIndex.coerceIn(0, (songs.size - 1).coerceAtLeast(0))
-        val seenKeys = HashSet<String>(songs.size)
-        val result = ArrayList<Song>(songs.size)
-
-        fun appendIfUnique(song: Song) {
-            val key = trackKeyFor(song.id, song.path)
-            if (key.isNotBlank() && seenKeys.add(key)) {
-                result.add(song)
-            }
-        }
-
-        for (i in safeStart until songs.size) {
-            appendIfUnique(songs[i])
-        }
-        for (i in 0 until safeStart) {
-            appendIfUnique(songs[i])
-        }
-        return result
+    internal fun buildLookaheadOrder(
+        songs: List<Song>,
+        currentIndex: Int,
+        maxCount: Int,
+        wrapAround: Boolean
+    ): List<Song> {
+        return QueueLoudnessAnalyzer.buildLookaheadOrder(
+            songs = songs,
+            currentIndex = currentIndex,
+            isPlaying = maxCount >= MAX_LOOKAHEAD_PLAYING,
+            repeatAll = wrapAround
+        ).take(maxCount.coerceAtLeast(0))
     }
 
-    private fun analyzeSongWindows(song: Song): TrackLoudnessProfile? {
+    private fun analyzeSongWindows(
+        song: Song,
+        fileSignature: String,
+        isStillActive: () -> Boolean
+    ): TrackLoudnessProfile? {
         val extractor = MediaExtractor()
         var codec: MediaCodec? = null
         try {
@@ -233,7 +443,9 @@ class QueueLoudnessAnalyzer(private val context: Context) {
             }
 
             val kFilter = KWeightingFilter(sampleRate, channelCount)
+            val vocalFilter = VocalBandFilter(sampleRate)
             val blockMeanSquares = ArrayList<Double>(128)
+            val windowMeanSquares = ArrayList<Double>(windowStartsUs.size)
             // ITU-R BS.1770-4 standard 400 ms gating blocks with 75% overlap (100 ms sub-blocks)
             val subBlockFrameTarget = (sampleRate * 0.10).toInt().coerceAtLeast(256)
             val ringSubEnergies = DoubleArray(4)
@@ -241,33 +453,58 @@ class QueueLoudnessAnalyzer(private val context: Context) {
             var ringFilled = 0
             var subEnergyAcc = 0.0
             var subFrameCount = 0
+            var windowEnergyAcc = 0.0
+            var windowFrameCount = 0L
+
             var truePeakLinear = 0f
+            // 4-sample history per channel for lightweight Catmull-Rom 4x oversampled true peak
+            var histCh = channelCount
+            var prev3 = FloatArray(histCh)
+            var prev2 = FloatArray(histCh)
+            var prev1 = FloatArray(histCh)
+
             // 256-bin sample magnitude histogram for exact 99.5th-percentile peak with zero allocations
             val peakHistogram = LongArray(256)
             var totalPeakSamples = 0L
+
+            // Mid/Side vocal-band energy accumulators (optional supporting signal)
+            var midTotalEnergy = 0.0
+            var sideTotalEnergy = 0.0
+            var midVocalEnergy = 0.0
 
             val bufferInfo = MediaCodec.BufferInfo()
             var activeChannelCount = channelCount
             var activePcmEncoding = android.media.AudioFormat.ENCODING_PCM_16BIT
 
             for (windowStartUs in windowStartsUs) {
+                if (!isStillActive()) return null
                 extractor.seekTo(windowStartUs, MediaExtractor.SEEK_TO_CLOSEST_SYNC)
                 try {
                     codec.flush()
                 } catch (_: Throwable) {}
                 kFilter.reset()
+                vocalFilter.reset()
                 ringSubEnergies.fill(0.0)
                 ringPos = 0
                 ringFilled = 0
                 subEnergyAcc = 0.0
                 subFrameCount = 0
+                windowEnergyAcc = 0.0
+                windowFrameCount = 0L
+                prev3.fill(0f)
+                prev2.fill(0f)
+                prev1.fill(0f)
 
-                val windowEndUs = windowStartUs + WINDOW_DURATION_US
+                val windowEndUs = if (durationUs <= 15_000_000L && windowStartsUs.size == 1) {
+                    durationUs.coerceAtLeast(WINDOW_DURATION_US)
+                } else {
+                    windowStartUs + WINDOW_DURATION_US
+                }
                 var inputDone = false
                 var outputDone = false
                 val windowDeadlineMs = System.currentTimeMillis() + MAX_WINDOW_DECODE_MS
 
-                while (!outputDone && System.currentTimeMillis() < windowDeadlineMs) {
+                while (!outputDone && isStillActive() && System.currentTimeMillis() < windowDeadlineMs) {
                     if (!inputDone) {
                         val inIdx = codec.dequeueInputBuffer(10_000L)
                         if (inIdx >= 0) {
@@ -302,14 +539,37 @@ class QueueLoudnessAnalyzer(private val context: Context) {
 
                                 for (f in 0 until frames) {
                                     var frameWeightedSum = 0.0
+                                    var ch0Sample = 0f
+                                    var ch1Sample = 0f
+
                                     for (ch in 0 until activeChannelCount) {
                                         val normalized = if (isFloatPcm) {
                                             outBuf.float.coerceIn(-2f, 2f)
                                         } else {
                                             outBuf.short.toFloat() / 32768f
                                         }
+                                        if (ch == 0) ch0Sample = normalized
+                                        else if (ch == 1) ch1Sample = normalized
+
                                         val absSample = abs(normalized)
                                         if (absSample > truePeakLinear) truePeakLinear = absSample
+
+                                        // 4x oversampled Catmull-Rom inter-sample true peak check only near high amplitudes
+                                        if (absSample > 0.45f || abs(prev1[ch]) > 0.45f) {
+                                            val p0 = prev3[ch]
+                                            val p1 = prev2[ch]
+                                            val p2 = prev1[ch]
+                                            val p3 = normalized
+                                            val tp1 = abs(catmullRom(p0, p1, p2, p3, 0.25f))
+                                            val tp2 = abs(catmullRom(p0, p1, p2, p3, 0.50f))
+                                            val tp3 = abs(catmullRom(p0, p1, p2, p3, 0.75f))
+                                            val localMax = maxOf(tp1, tp2, tp3)
+                                            if (localMax > truePeakLinear) truePeakLinear = localMax
+                                        }
+                                        prev3[ch] = prev2[ch]
+                                        prev2[ch] = prev1[ch]
+                                        prev1[ch] = normalized
+
                                         val histBin = (absSample * 255f).toInt().coerceIn(0, 255)
                                         peakHistogram[histBin]++
                                         totalPeakSamples++
@@ -317,9 +577,28 @@ class QueueLoudnessAnalyzer(private val context: Context) {
                                         val weighted = kFilter.processSample(ch, normalized)
                                         frameWeightedSum += (weighted * weighted)
                                     }
-                                    // ITU-R BS.1770 sums channel mean squares (stereo sum directly maps to -0.691 dB offset)
+
+                                    // Lightweight Mid/Side vocal-band energy measurement
+                                    val midSample: Float
+                                    val sideSample: Float
+                                    if (activeChannelCount >= 2) {
+                                        midSample = 0.5f * (ch0Sample + ch1Sample)
+                                        sideSample = 0.5f * (ch0Sample - ch1Sample)
+                                    } else {
+                                        midSample = ch0Sample
+                                        sideSample = 0f
+                                    }
+                                    val vocalFiltered = vocalFilter.process(midSample)
+                                    if (abs(midSample) > 0.002f || abs(sideSample) > 0.002f) {
+                                        midTotalEnergy += (midSample * midSample)
+                                        sideTotalEnergy += (sideSample * sideSample)
+                                        midVocalEnergy += (vocalFiltered * vocalFiltered)
+                                    }
+
                                     subEnergyAcc += frameWeightedSum
                                     subFrameCount++
+                                    windowEnergyAcc += frameWeightedSum
+                                    windowFrameCount++
 
                                     if (subFrameCount >= subBlockFrameTarget) {
                                         ringSubEnergies[ringPos] = subEnergyAcc / subFrameCount.toDouble()
@@ -346,7 +625,17 @@ class QueueLoudnessAnalyzer(private val context: Context) {
                                 if (newCh != activeChannelCount) {
                                     activeChannelCount = newCh
                                     kFilter.reconfigureChannels(newCh)
+                                    if (newCh != histCh) {
+                                        histCh = newCh
+                                        prev3 = FloatArray(newCh)
+                                        prev2 = FloatArray(newCh)
+                                        prev1 = FloatArray(newCh)
+                                    }
                                 }
+                            }
+                            if (outFmt.containsKey(MediaFormat.KEY_SAMPLE_RATE)) {
+                                val newSr = outFmt.getInteger(MediaFormat.KEY_SAMPLE_RATE).coerceIn(8_000, 192_000)
+                                vocalFilter.configure(newSr)
                             }
                             if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.N &&
                                 outFmt.containsKey(MediaFormat.KEY_PCM_ENCODING)
@@ -356,11 +645,14 @@ class QueueLoudnessAnalyzer(private val context: Context) {
                         }
                         outIdx == MediaCodec.INFO_TRY_AGAIN_LATER -> {
                             if (inputDone) {
-                                // Short wait for decoder drain
                                 try { Thread.sleep(2L) } catch (_: InterruptedException) { break }
                             }
                         }
                     }
+                }
+
+                if (windowFrameCount > 0L) {
+                    windowMeanSquares.add(windowEnergyAcc / windowFrameCount.toDouble())
                 }
 
                 // Flush partial trailing window if shorter than 400ms
@@ -373,7 +665,7 @@ class QueueLoudnessAnalyzer(private val context: Context) {
                 }
             }
 
-            if (blockMeanSquares.isEmpty()) return null
+            if (!isStillActive() || blockMeanSquares.isEmpty()) return null
 
             // Step 1: Absolute gate (-70 LUFS)
             val aboveAbsolute = blockMeanSquares.filter { meanSq ->
@@ -392,7 +684,29 @@ class QueueLoudnessAnalyzer(private val context: Context) {
             val finalMean = if (aboveRelative.isNotEmpty()) aboveRelative.average() else ungatedMean
             val integratedLufs = (-0.691 + 10.0 * log10(finalMean.coerceAtLeast(1e-12))).toFloat()
 
-            // Compute exact 99.5th-percentile sample magnitude from histogram
+            // Step 3: Short-term loudness distribution & EBU R128 LRA (P95 - P10)
+            val stSource = if (windowMeanSquares.size >= 3) windowMeanSquares else aboveAbsolute
+            val stAboveAbs = stSource
+                .map { (-0.691 + 10.0 * log10(it.coerceAtLeast(1e-12))).toFloat() }
+                .filter { it > ABSOLUTE_GATE_LUFS.toFloat() }
+            val lraSource = aboveAbsolute
+                .map { (-0.691 + 10.0 * log10(it.coerceAtLeast(1e-12))).toFloat() }
+                .filter { it >= integratedLufs - LRA_RELATIVE_GATE_OFFSET_LU.toFloat() }
+                .sorted()
+
+            val stSorted = stAboveAbs.sorted()
+            val shortTermMaxLufs = stSorted.lastOrNull() ?: integratedLufs
+            val shortTermP90Lufs = percentile(stSorted, 0.90f) ?: integratedLufs
+            val shortTermP10Lufs = percentile(stSorted, 0.10f) ?: integratedLufs
+            val lraLu = if (lraSource.size >= 4) {
+                val p95 = percentile(lraSource, 0.95f) ?: integratedLufs
+                val p10 = percentile(lraSource, 0.10f) ?: integratedLufs
+                (p95 - p10).coerceAtLeast(0f)
+            } else {
+                (shortTermMaxLufs - shortTermP10Lufs).coerceAtLeast(0f)
+            }
+
+            // Step 4: Exact 99.5th-percentile sample magnitude from histogram
             var p995PeakLinear = truePeakLinear
             if (totalPeakSamples > 200L) {
                 val targetRank = (totalPeakSamples * 995L) / 1000L
@@ -406,17 +720,48 @@ class QueueLoudnessAnalyzer(private val context: Context) {
                 }
             }
 
-            val optimalGain = computeOptimalLinearGain(integratedLufs, truePeakLinear, p995PeakLinear)
-            return TrackLoudnessProfile(
+            // Step 5: Mid/Side vocal-band prominence score [0..1]
+            val vocalProminence = if (midTotalEnergy > 1e-9) {
+                val centerRatio = (midTotalEnergy / (midTotalEnergy + sideTotalEnergy + 1e-12)).toFloat()
+                val vocalBandRatio = (midVocalEnergy / (midTotalEnergy + 1e-12)).toFloat()
+                (((centerRatio - 0.45f) * 1.1f) + ((vocalBandRatio - 0.15f) * 1.0f)).coerceIn(0f, 1f)
+            } else {
+                0.5f
+            }
+
+            return computeAdaptiveProfile(
                 integratedLufs = integratedLufs,
+                shortTermMaxLufs = shortTermMaxLufs,
+                shortTermP90Lufs = shortTermP90Lufs,
+                shortTermP10Lufs = shortTermP10Lufs,
+                lraLu = lraLu,
                 truePeakLinear = truePeakLinear,
-                optimalGain = optimalGain
+                p995PeakLinear = p995PeakLinear,
+                vocalProminence = vocalProminence,
+                fileSignature = fileSignature
             )
         } finally {
             try { codec?.stop() } catch (_: Throwable) {}
             try { codec?.release() } catch (_: Throwable) {}
             try { extractor.release() } catch (_: Throwable) {}
         }
+    }
+
+    private fun percentile(sorted: List<Float>, fraction: Float): Float? {
+        if (sorted.isEmpty()) return null
+        val idx = ((sorted.size - 1) * fraction.coerceIn(0f, 1f)).toInt().coerceIn(sorted.indices)
+        return sorted[idx]
+    }
+
+    private fun catmullRom(p0: Float, p1: Float, p2: Float, p3: Float, t: Float): Float {
+        val t2 = t * t
+        val t3 = t2 * t
+        return 0.5f * (
+            (2f * p1) +
+                (-p0 + p2) * t +
+                (2f * p0 - 5f * p1 + 4f * p2 - p3) * t2 +
+                (-p0 + 3f * p1 - 3f * p2 + p3) * t3
+            )
     }
 
     private fun setExtractorDataSource(extractor: MediaExtractor, song: Song): Boolean {
@@ -441,11 +786,65 @@ class QueueLoudnessAnalyzer(private val context: Context) {
     }
 
     /**
+     * Lightweight 300 Hz - 3.4 kHz Mid-channel bandpass filter used solely as a passive
+     * vocal-presence estimator during background analysis.
+     */
+    private class VocalBandFilter(initialSampleRate: Int) {
+        private var hpB0 = 1f; private var hpB1 = 0f; private var hpB2 = 0f; private var hpA1 = 0f; private var hpA2 = 0f
+        private var lpB0 = 1f; private var lpB1 = 0f; private var lpB2 = 0f; private var lpA1 = 0f; private var lpA2 = 0f
+        private var hpX1 = 0f; private var hpX2 = 0f; private var hpY1 = 0f; private var hpY2 = 0f
+        private var lpX1 = 0f; private var lpX2 = 0f; private var lpY1 = 0f; private var lpY2 = 0f
+
+        init {
+            configure(initialSampleRate)
+        }
+
+        fun configure(sampleRate: Int) {
+            val fs = sampleRate.toDouble().coerceIn(8_000.0, 192_000.0)
+            // 2nd-order Butterworth HPF at 300 Hz
+            val hpW0 = 2.0 * PI * 300.0.coerceAtMost(fs * 0.4) / fs
+            val hpCos = cos(hpW0)
+            val hpAlpha = sin(hpW0) / 1.41421356
+            val hpA0 = 1.0 + hpAlpha
+            hpB0 = ((1.0 + hpCos) * 0.5 / hpA0).toFloat()
+            hpB1 = (-(1.0 + hpCos) / hpA0).toFloat()
+            hpB2 = hpB0
+            hpA1 = (-2.0 * hpCos / hpA0).toFloat()
+            hpA2 = ((1.0 - hpAlpha) / hpA0).toFloat()
+
+            // 2nd-order Butterworth LPF at 3400 Hz
+            val lpW0 = 2.0 * PI * 3400.0.coerceAtMost(fs * 0.42) / fs
+            val lpCos = cos(lpW0)
+            val lpAlpha = sin(lpW0) / 1.41421356
+            val lpA0 = 1.0 + lpAlpha
+            lpB0 = ((1.0 - lpCos) * 0.5 / lpA0).toFloat()
+            lpB1 = ((1.0 - lpCos) / lpA0).toFloat()
+            lpB2 = lpB0
+            lpA1 = (-2.0 * lpCos / lpA0).toFloat()
+            lpA2 = ((1.0 - lpAlpha) / lpA0).toFloat()
+            reset()
+        }
+
+        fun reset() {
+            hpX1 = 0f; hpX2 = 0f; hpY1 = 0f; hpY2 = 0f
+            lpX1 = 0f; lpX2 = 0f; lpY1 = 0f; lpY2 = 0f
+        }
+
+        fun process(x: Float): Float {
+            val hp = hpB0 * x + hpB1 * hpX1 + hpB2 * hpX2 - hpA1 * hpY1 - hpA2 * hpY2
+            hpX2 = hpX1; hpX1 = x; hpY2 = hpY1; hpY1 = hp
+            val lp = lpB0 * hp + lpB1 * lpX1 + lpB2 * lpX2 - lpA1 * lpY1 - lpA2 * lpY2
+            lpX2 = lpX1; lpX1 = hp; lpY2 = lpY1; lpY1 = lp
+            return lp
+        }
+    }
+
+    /**
      * Exact sample-rate-adaptive ITU-R BS.1770-4 2-stage K-weighting filter:
      * Stage 1: +4 dB high-shelf at ~1681 Hz (acoustic head diffraction)
      * Stage 2: 2nd-order Butterworth high-pass at ~38 Hz (RLB weighting)
      */
-    private class KWeightingFilter(private val sampleRate: Int, initialChannels: Int) {
+    private class KWeightingFilter(sampleRate: Int, initialChannels: Int) {
         private val hsB0: Float; private val hsB1: Float; private val hsB2: Float
         private val hsA1: Float; private val hsA2: Float
         private val hpB0: Float; private val hpB1: Float; private val hpB2: Float

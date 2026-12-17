@@ -116,7 +116,8 @@ fun AlternateLyricsPanel(
     onTranslateLyrics: (Song, TranscribeLanguage) -> Unit = { _, _ -> },
     onTranscribeAudio: (Song, TranscribeLanguage) -> Unit = { _, _ -> },
     onUndoLyricsChanges: (Long) -> Unit = {},
-    onClearTranscribeError: () -> Unit = {}
+    onClearTranscribeError: () -> Unit = {},
+    onCancelTranscribeTranslate: () -> Unit = {}
 ) {
     val livePositionState = playbackPositionFlow?.collectAsStateWithLifecycle(initialValue = positionMs)
     val context = LocalContext.current
@@ -393,6 +394,23 @@ fun AlternateLyricsPanel(
                             color = primaryInk,
                             modifier = Modifier.weight(1f)
                         )
+                        TextButton(
+                            onClick = {
+                                HapticUtils.performClickHaptic(context)
+                                onCancelTranscribeTranslate()
+                            },
+                            contentPadding = PaddingValues(horizontal = 10.dp, vertical = 2.dp),
+                            modifier = Modifier
+                                .minimumInteractiveComponentSize()
+                                .testTag("lyrics_transcribe_cancel_button")
+                        ) {
+                            Text(
+                                text = "Cancel",
+                                fontSize = 12.sp,
+                                fontWeight = FontWeight.Bold,
+                                color = BentoPrimary
+                            )
+                        }
                     }
                 }
             }

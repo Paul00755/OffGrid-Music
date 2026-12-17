@@ -89,6 +89,10 @@ fun HomeScreenStudioDashboard(
     customAvatarUri: String? = null,
     onOpenAccount: () -> Unit = {},
     onOpenAuth: () -> Unit = {},
+    onGoToAlbum: ((Song) -> Unit)? = null,
+    onGoToArtist: ((Song) -> Unit)? = null,
+    onOpenAlbum: ((String) -> Unit)? = null,
+    onOpenArtist: ((String) -> Unit)? = null,
     modifier: Modifier = Modifier
 ) {
     val context = LocalContext.current
@@ -324,7 +328,11 @@ fun HomeScreenStudioDashboard(
                 getDurationPlayedBetween = getDurationPlayedBetween,
                 getTrackCountBetween = getTrackCountBetween,
                 getUniqueTrackCountBetween = getUniqueTrackCountBetween,
-                feedStyle = HomeFeedVisualStyle.STUDIO_DECK
+                feedStyle = HomeFeedVisualStyle.STUDIO_DECK,
+                onGoToAlbum = onGoToAlbum,
+                onGoToArtist = onGoToArtist,
+                onOpenAlbum = onOpenAlbum,
+                onOpenArtist = onOpenArtist
             )
         }
     }

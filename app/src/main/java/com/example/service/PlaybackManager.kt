@@ -84,6 +84,8 @@ class PlaybackManager(
             var depth = 0
             var isSonicCrash = false
             var isFileNotFound = errorCode == PlaybackException.ERROR_CODE_IO_FILE_NOT_FOUND
+            var isIoOrSecurityError =
+                errorCode in PlaybackException.ERROR_CODE_IO_UNSPECIFIED..PlaybackException.ERROR_CODE_IO_READ_POSITION_OUT_OF_RANGE
             while (cur != null && depth < 8) {
                 val msg = cur.message.orEmpty()
                 val stackHit = cur.stackTrace.any { frame ->
@@ -101,12 +103,15 @@ class PlaybackManager(
                 ) {
                     isFileNotFound = true
                 }
+                if (cur is SecurityException || cur is java.io.IOException) {
+                    isIoOrSecurityError = true
+                }
                 cur = cur.cause
                 depth++
             }
             return when {
                 isSonicCrash -> PlayerErrorRecoveryKind.SONIC_AUDIO_PROCESSOR_RESET
-                isFileNotFound && hasReadableLocalFallback -> PlayerErrorRecoveryKind.STALE_URI_FILE_FALLBACK
+                (isFileNotFound || isIoOrSecurityError) && hasReadableLocalFallback -> PlayerErrorRecoveryKind.STALE_URI_FILE_FALLBACK
                 isFileNotFound -> PlayerErrorRecoveryKind.MISSING_FILE_SKIP
                 else -> PlayerErrorRecoveryKind.DEFAULT_ERROR
             }
@@ -260,6 +265,15 @@ class PlaybackManager(
     val crossfadeStereoBalanceProcessor = StereoBalanceAudioProcessor()
     val crossfadeNormalizerProcessor = AudioNormalizerProcessor()
 
+    private val _isEqualizerActiveForNormalization = MutableStateFlow(false)
+    val isEqualizerActiveForNormalization: StateFlow<Boolean> = _isEqualizerActiveForNormalization.asStateFlow()
+
+    private val _normalizationStatus = MutableStateFlow(NormalizationRuntimeStatus())
+    val normalizationStatus: StateFlow<NormalizationRuntimeStatus> = _normalizationStatus.asStateFlow()
+
+    @Volatile
+    private var activeAnalyzingTrackKey: String? = null
+
     private val queueLoudnessAnalyzer = QueueLoudnessAnalyzer(context).also {
         NormalizationCache.init(context)
     }
@@ -268,34 +282,144 @@ class PlaybackManager(
 
     var isVoiceBoostEnabled: Boolean = false
         set(value) {
+            if (field == value && voiceBoostProcessor.isEnabled == value) return
             field = value
             voiceBoostProcessor.isEnabled = value
             crossfadeVoiceBoostProcessor.isEnabled = value
+            if (value && isNormalizeAudioEnabled) {
+                // Mutual exclusivity defense-in-depth
+                isNormalizeAudioEnabled = false
+            }
         }
 
     var isNormalizeAudioEnabled: Boolean = false
         set(value) {
+            if (value && isVoiceBoostEnabled) {
+                // Mutual exclusivity: Voice Boost must not remain active with Normalize Audio
+                isVoiceBoostEnabled = false
+            }
             field = value
             audioNormalizerProcessor.isEnabled = value
             crossfadeNormalizerProcessor.isEnabled = value
             if (value) {
                 val st = _playbackState.value
                 st.currentSong?.let { active ->
-                    audioNormalizerProcessor.setTrack(active.id, active.path)
-                    crossfadeNormalizerProcessor.setTrack(active.id, active.path)
+                    applyTrackToNormalizers(active)
                 }
-                triggerQueueLoudnessAnalysis(st.queue, st.queueIndex)
+                if (!jamPlaybackActive && !_isEqualizerActiveForNormalization.value) {
+                    triggerQueueLoudnessAnalysis(st.queue, st.queueIndex)
+                } else {
+                    queueLoudnessAnalyzer.cancel()
+                    activeAnalyzingTrackKey = null
+                }
             } else {
                 queueLoudnessAnalyzer.cancel()
+                activeAnalyzingTrackKey = null
             }
+            updateNormalizationStatus()
         }
 
-    private fun triggerQueueLoudnessAnalysis(songs: List<Song>, currentIndex: Int) {
-        if (!isNormalizeAudioEnabled || songs.isEmpty()) return
-        queueLoudnessAnalyzer.analyzeQueue(songs, currentIndex) { trackKey, optimalGain ->
-            audioNormalizerProcessor.applyMeasuredGainForTrack(trackKey, optimalGain)
-            crossfadeNormalizerProcessor.applyMeasuredGainForTrack(trackKey, optimalGain)
+    fun setEqualizerActiveForNormalization(active: Boolean) {
+        if (_isEqualizerActiveForNormalization.value == active &&
+            audioNormalizerProcessor.isSuspendedByEqualizer == active
+        ) {
+            return
         }
+        _isEqualizerActiveForNormalization.value = active
+        audioNormalizerProcessor.isSuspendedByEqualizer = active
+        crossfadeNormalizerProcessor.isSuspendedByEqualizer = active
+        if (active) {
+            queueLoudnessAnalyzer.cancel()
+            activeAnalyzingTrackKey = null
+        } else if (isNormalizeAudioEnabled && !jamPlaybackActive) {
+            val st = _playbackState.value
+            st.currentSong?.let { activeSong ->
+                applyTrackToNormalizers(activeSong)
+            }
+            triggerQueueLoudnessAnalysis(st.queue, st.queueIndex)
+        }
+        updateNormalizationStatus()
+    }
+
+    private fun applyTrackToNormalizers(
+        song: Song,
+        updatePrimary: Boolean = true,
+        updateCrossfade: Boolean = true
+    ) {
+        if (updatePrimary) {
+            audioNormalizerProcessor.setTrack(song)
+        }
+        if (updateCrossfade) {
+            crossfadeNormalizerProcessor.setTrack(song)
+        }
+        updateNormalizationStatus(
+            fromCache = audioNormalizerProcessor.isTrackGainLocked
+        )
+    }
+
+    private fun updateNormalizationStatus(fromCache: Boolean? = null) {
+        val currentSong = _playbackState.value.currentSong
+        val songTitle = currentSong?.displayTitle.orEmpty()
+        val profile = audioNormalizerProcessor.currentProfile
+        val mode = when {
+            !isNormalizeAudioEnabled -> NormalizationModeState.DISABLED
+            jamPlaybackActive -> NormalizationModeState.SUSPENDED_BY_JAM
+            _isEqualizerActiveForNormalization.value -> NormalizationModeState.SUSPENDED_BY_EQUALIZER
+            currentSong == null -> NormalizationModeState.ACTIVE_ANALYZED
+            audioNormalizerProcessor.isTrackGainLocked -> {
+                if (fromCache == true) NormalizationModeState.ACTIVE_CACHED
+                else NormalizationModeState.ACTIVE_ANALYZED
+            }
+            activeAnalyzingTrackKey != null &&
+                activeAnalyzingTrackKey == audioNormalizerProcessor.currentTrackKey ->
+                NormalizationModeState.ACTIVE_ANALYZING
+            else -> NormalizationModeState.ACTIVE_FALLBACK
+        }
+        val gainDb = profile?.optimalGain?.let { g ->
+            if (g > 0f) (20.0 * kotlin.math.log10(g.toDouble())).toFloat() else null
+        }
+        _normalizationStatus.value = NormalizationRuntimeStatus(
+            mode = mode,
+            currentTrackTitle = songTitle,
+            integratedLufs = profile?.integratedLufs,
+            appliedGainDb = gainDb,
+            lraLu = profile?.lraLu,
+            isUsingGentleLimiting = (profile?.gentleLimiterDrive ?: 0f) > 0f
+        )
+    }
+
+    private fun triggerQueueLoudnessAnalysis(songs: List<Song>, currentIndex: Int) {
+        if (!isNormalizeAudioEnabled ||
+            _isEqualizerActiveForNormalization.value ||
+            jamPlaybackActive ||
+            songs.isEmpty()
+        ) {
+            return
+        }
+        val playingNow = _playbackState.value.isPlaying || player.isPlaying || player.playWhenReady
+        val repeatAll = _playbackState.value.repeatMode == Player.REPEAT_MODE_ALL
+        queueLoudnessAnalyzer.analyzeQueue(
+            songs = songs,
+            currentIndex = currentIndex,
+            isPlaying = playingNow,
+            allowRepeatWrapAround = repeatAll,
+            onTrackStartedAnalyzing = { trackKey, _ ->
+                if (trackKey == audioNormalizerProcessor.currentTrackKey) {
+                    activeAnalyzingTrackKey = trackKey
+                    updateNormalizationStatus()
+                }
+            },
+            onTrackProfileReady = { trackKey, profile, fromCache ->
+                if (activeAnalyzingTrackKey == trackKey) {
+                    activeAnalyzingTrackKey = null
+                }
+                audioNormalizerProcessor.applyMeasuredProfileForTrack(trackKey, profile)
+                crossfadeNormalizerProcessor.applyMeasuredProfileForTrack(trackKey, profile)
+                if (trackKey == audioNormalizerProcessor.currentTrackKey) {
+                    updateNormalizationStatus(fromCache = fromCache)
+                }
+            }
+        )
     }
 
     private val renderersFactory = object : androidx.media3.exoplayer.DefaultRenderersFactory(context) {
@@ -407,7 +531,11 @@ class PlaybackManager(
         crossfadeStereoBalanceProcessor.balance = balance
     }
 
-    val equalizerManager: EqualizerManager = EqualizerManager(context)
+    val equalizerManager: EqualizerManager = EqualizerManager(context).apply {
+        onActiveStateChanged = { active ->
+            setEqualizerActiveForNormalization(active)
+        }
+    }
 
     var onFavoriteToggleFromNotification: (() -> Unit)? = null
 
@@ -1750,6 +1878,9 @@ class PlaybackManager(
         updateNotificationLayout()
         com.example.widget.WidgetUpdateManager.updateAllWidgets(context, _playbackState.value)
         persistPlaybackStateNow()
+        if (finalQueueIndex in newQueue.indices) {
+            triggerQueueLoudnessAnalysis(newQueue, finalQueueIndex)
+        }
     }
 
     fun removeFromQueue(index: Int) {
@@ -1825,6 +1956,13 @@ class PlaybackManager(
             currentSong = newCurrentSong,
             isPlaying = if (currentQueue.isEmpty()) false else player.isPlaying
         )
+        if (newCurrentSong != null && newQueueIndex in currentQueue.indices) {
+            applyTrackToNormalizers(newCurrentSong)
+            triggerQueueLoudnessAnalysis(currentQueue, newQueueIndex)
+        } else {
+            queueLoudnessAnalyzer.cancel()
+            updateNormalizationStatus()
+        }
         persistPlaybackStateNow()
     }
 
@@ -2159,8 +2297,7 @@ class PlaybackManager(
         player.pause()
         player.playWhenReady = false
         player.volume = 1.0f
-        audioNormalizerProcessor.setTrack(song.id, song.path)
-        crossfadeNormalizerProcessor.setTrack(song.id, song.path)
+        applyTrackToNormalizers(song)
         triggerQueueLoudnessAnalysis(songs, actualIndex)
         isRestoringPlayback = false
         notifyLiveMetadataChanged()
@@ -2486,6 +2623,7 @@ class PlaybackManager(
                         player.addMediaItems(removeStart, upcomingItems)
                     }
                     persistPlaybackStateNow()
+                    triggerQueueLoudnessAnalysis(updatedQueue, curIdx)
                 }
             } catch (e: Exception) {
                 Log.w(TAG, "SmartShuffle upcoming reorder skipped: ${e.message}")
@@ -2593,8 +2731,7 @@ class PlaybackManager(
             queuedSongRepeatCounts = emptyMap()
         )
 
-        audioNormalizerProcessor.setTrack(selectedSongFromQueue.id, selectedSongFromQueue.path)
-        crossfadeNormalizerProcessor.setTrack(selectedSongFromQueue.id, selectedSongFromQueue.path)
+        applyTrackToNormalizers(selectedSongFromQueue)
         triggerQueueLoudnessAnalysis(currentQueue, actualIndex)
 
         val mediaItems = currentQueue.map { s ->
@@ -2673,6 +2810,8 @@ class PlaybackManager(
         }
         if (jamPlaybackActive == active) return
         jamPlaybackActive = active
+        audioNormalizerProcessor.isSuspendedByJam = active
+        crossfadeNormalizerProcessor.isSuspendedByJam = active
         runCatching {
             player.setSeekParameters(
                 if (active) androidx.media3.exoplayer.SeekParameters.EXACT
@@ -2685,7 +2824,14 @@ class PlaybackManager(
             fadeJob = null
             cancelCrossfade(resetVolume = true)
             player.volume = transitionTargetVolume()
+            queueLoudnessAnalyzer.cancel()
+            activeAnalyzingTrackKey = null
+        } else if (isNormalizeAudioEnabled && !_isEqualizerActiveForNormalization.value) {
+            val st = _playbackState.value
+            st.currentSong?.let { applyTrackToNormalizers(it) }
+            triggerQueueLoudnessAnalysis(st.queue, st.queueIndex)
         }
+        updateNormalizationStatus()
         notifyAvailableCommandsChanged()
         updateNotificationLayout()
         MusicPlaybackService.instance?.triggerNotificationUpdate()
@@ -2733,8 +2879,7 @@ class PlaybackManager(
                 player.volume = transitionTargetVolume()
                 currentSourceContext = "JAM"
                 originalQueue = listOf(song)
-                audioNormalizerProcessor.setTrack(song.id, song.path)
-                crossfadeNormalizerProcessor.setTrack(song.id, song.path)
+                applyTrackToNormalizers(song)
                 val targetStartPos = if (seekPosition) safePos else 0L
                 val mediaItem = buildMediaItem(song, loadArtworkBytes = false)
                 runCatching {
@@ -2876,8 +3021,8 @@ class PlaybackManager(
             player.repeatMode = saved.repeatMode
             player.shuffleModeEnabled = false
             player.volume = if (saved.isPlaying && fadeInMs > 0) 0f else transitionTargetVolume()
-            audioNormalizerProcessor.setTrack(song.id, song.path)
-            crossfadeNormalizerProcessor.setTrack(song.id, song.path)
+            applyTrackToNormalizers(song)
+            triggerQueueLoudnessAnalysis(saved.queue, index)
             _playbackState.value = saved.copy(currentSong = song, queueIndex = index, isPlaying = false)
             player.prepare()
             if (saved.isPlaying) {
@@ -3513,7 +3658,36 @@ class PlaybackManager(
             fadeOutMs = userPreferences.getFadeOutMsSync()
             crossfadeDurationSec = userPreferences.getCrossfadeDurationSecSync()
             gaplessPlayback = userPreferences.getGaplessPlaybackSync()
-            isNormalizeAudioEnabled = userPreferences.getNormalizeAudioSync()
+            val savedNormalize = userPreferences.getNormalizeAudioSync()
+            val savedVoiceBoost = userPreferences.getVoiceBoostSync()
+            if (savedNormalize && savedVoiceBoost) {
+                isVoiceBoostEnabled = false
+                isNormalizeAudioEnabled = true
+                scope.launch {
+                    try { userPreferences.setVoiceBoost(false) } catch (_: Throwable) {}
+                }
+            } else {
+                isVoiceBoostEnabled = savedVoiceBoost
+                isNormalizeAudioEnabled = savedNormalize
+            }
+            val savedEqPreset = userPreferences.getEqualizerPresetSync()
+            val savedEqBands = userPreferences.getCustomEqBandsSync()
+            val savedBass = userPreferences.getCustomBassBoostSync()
+            val savedVirt = userPreferences.getCustomVirtualizerSync()
+            if (savedEqPreset.equals("CUSTOM", ignoreCase = true)) {
+                equalizerManager.setCustomBands(savedEqBands, savedBass, savedVirt)
+            } else {
+                equalizerManager.applyPreset(savedEqPreset)
+            }
+            setEqualizerActiveForNormalization(
+                EqualizerManager.computeIsActivelyEnabled(
+                    enabled = equalizerManager.isEnabled,
+                    preset = savedEqPreset,
+                    bands = savedEqBands,
+                    bassBoostStrength = savedBass,
+                    virtualizerStrength = savedVirt
+                )
+            )
             setAudioBalance(userPreferences.getAudioBalanceSync())
             alwaysShuffleMode = userPreferences.getAlwaysShuffleModeSync()
             smartQueueEnabled = userPreferences.getSmartQueueEnabledSync()
@@ -3598,7 +3772,9 @@ class PlaybackManager(
         }
         scope.launch {
             userPreferences.voiceBoost.collect { enabled ->
-                isVoiceBoostEnabled = enabled
+                if (!enabled || !isNormalizeAudioEnabled) {
+                    isVoiceBoostEnabled = enabled
+                }
             }
         }
         scope.launch {
@@ -3680,6 +3856,7 @@ class PlaybackManager(
                         existing.segmentStartTimeMs = System.currentTimeMillis()
                     }
                     startProgressTracker()
+                    triggerQueueLoudnessAnalysis(_playbackState.value.queue, _playbackState.value.queueIndex)
                 } else {
                     if (isCrossfadeTransitioning && !player.playWhenReady) {
                         cancelCrossfade(resetVolume = true)
@@ -3689,7 +3866,12 @@ class PlaybackManager(
                     _playbackPositionMs.value = curPos
                     flushSession(isFinal = false, pauseSegment = true)
                     stopProgressTracker()
+                    // Cancel lookahead beyond current song when playback pauses/stops to preserve battery
+                    if (audioNormalizerProcessor.isTrackGainLocked) {
+                        queueLoudnessAnalyzer.cancel()
+                    }
                 }
+                updateNormalizationStatus()
                 updateNotificationLayout()
                 com.example.widget.WidgetUpdateManager.updateAllWidgets(context, _playbackState.value)
             }
@@ -3720,7 +3902,27 @@ class PlaybackManager(
                 val wasCrossfading = isCrossfadeTransitioning
                 hasTriggeredCrossfadeTransition = false
                 lastPrewarmedSongId = targetMediaId ?: currentSongId
-                if (targetMediaId != null) {
+
+                val queue = _playbackState.value.queue
+                val playerIdx = player.currentMediaItemIndex
+                val index = if (playerIdx in queue.indices) {
+                    playerIdx
+                } else if (targetMediaId != null) {
+                    val foundIndex = queue.indexOfFirst { it.id == targetMediaId }
+                    if (foundIndex != -1) foundIndex else playerIdx
+                } else {
+                    playerIdx
+                }
+
+                val targetSongFromQueue = queue.getOrNull(index)
+                if (targetSongFromQueue != null) {
+                    applyTrackToNormalizers(
+                        song = targetSongFromQueue,
+                        updatePrimary = true,
+                        updateCrossfade = !wasCrossfading
+                    )
+                    triggerQueueLoudnessAnalysis(queue, index)
+                } else if (targetMediaId != null) {
                     audioNormalizerProcessor.setTrack(targetMediaId)
                     if (!wasCrossfading) {
                         crossfadeNormalizerProcessor.setTrack(targetMediaId)
@@ -3738,17 +3940,6 @@ class PlaybackManager(
                 val isNaturalEnd = wasCrossfading || (reason == Player.MEDIA_ITEM_TRANSITION_REASON_AUTO || reason == Player.MEDIA_ITEM_TRANSITION_REASON_REPEAT)
                 val isOldQualified = oldSession != null && (oldSession.scrobbleRecorded || oldSession.sleepTimerDecremented || isSongQualified(oldSession.accumulatedListenedMs, oldSession.totalDurationMs))
                 flushSession(isFinal = true)
-
-                val queue = _playbackState.value.queue
-                val playerIdx = player.currentMediaItemIndex
-                val index = if (playerIdx in queue.indices) {
-                    playerIdx
-                } else if (targetMediaId != null) {
-                    val foundIndex = queue.indexOfFirst { it.id == targetMediaId }
-                    if (foundIndex != -1) foundIndex else playerIdx
-                } else {
-                    playerIdx
-                }
 
                 val newSongId = targetMediaId ?: queue.getOrNull(index)?.id
 
@@ -3933,10 +4124,6 @@ class PlaybackManager(
 
                 if (index in queue.indices) {
                     val song = queue[index]
-                    audioNormalizerProcessor.setTrack(song.id, song.path)
-                    if (!wasCrossfading) {
-                        crossfadeNormalizerProcessor.setTrack(song.id, song.path)
-                    }
                     if (isRestoringPlayback) {
                         return
                     }
@@ -4456,7 +4643,7 @@ class PlaybackManager(
                 currentPreferredDevice?.let { cf.setPreferredAudioDevice(it) }
             }
             cf.playbackParameters = player.playbackParameters
-            crossfadeNormalizerProcessor.setTrack(song.id, song.path)
+            crossfadeNormalizerProcessor.setTrack(song)
             cf.setMediaItem(buildMediaItem(song), triggerPosMs.coerceAtLeast(0L))
             cf.prepare()
         } catch (_: Exception) {
@@ -4490,7 +4677,7 @@ class PlaybackManager(
                     currentPreferredDevice?.let { cf.setPreferredAudioDevice(it) }
                 }
                 cf.playbackParameters = player.playbackParameters
-                crossfadeNormalizerProcessor.setTrack(currentSong.id, currentSong.path)
+                crossfadeNormalizerProcessor.setTrack(currentSong)
 
                 val isPrestagedReady = prestagedCrossfadeSongId == currentSong.id &&
                     cf.mediaItemCount > 0 &&
@@ -4613,7 +4800,7 @@ class PlaybackManager(
 
                 // 3. Primary player is now silent -> switch cleanly to incoming track B from 0:00
                 prestagedCrossfadeSongId = null
-                audioNormalizerProcessor.setTrack(targetSong.id, targetSong.path)
+                applyTrackToNormalizers(targetSong, updatePrimary = true, updateCrossfade = false)
                 isCrossfadeTransitioning = true
                 transitionStarted = true
                 player.volume = 0.0f
@@ -5409,6 +5596,7 @@ class PlaybackManager(
         updateNotificationLayout()
         com.example.widget.WidgetUpdateManager.updateAllWidgets(context, _playbackState.value)
         persistPlaybackStateNow()
+        triggerQueueLoudnessAnalysis(newQueue, newIndex)
         return message
     }
 
@@ -5733,6 +5921,8 @@ class PlaybackManager(
             }
             return
         }
+        resolvedFileUriOverrides.remove(updatedSong.id)
+        fileFallbackAttemptedSongIds.remove(updatedSong.id)
         val currentQueue = _playbackState.value.queue.toMutableList()
         for (i in currentQueue.indices) {
             if (currentQueue[i].id == updatedSong.id) {
@@ -5798,6 +5988,56 @@ class PlaybackManager(
             com.example.widget.WidgetBitmapRenderer.invalidateSong(updatedSong.id)
             com.example.widget.WidgetUpdateManager.forceRefreshMetadata(context, _playbackState.value)
         }
+    }
+
+    fun reloadSongAfterFileEdit(
+        updatedSong: Song,
+        resumePositionMs: Long? = null,
+        wasPlaying: Boolean? = null,
+        forceMediaItemReload: Boolean = false
+    ) {
+        if (android.os.Looper.myLooper() != android.os.Looper.getMainLooper()) {
+            scope.launch(Dispatchers.Main) {
+                reloadSongAfterFileEdit(updatedSong, resumePositionMs, wasPlaying, forceMediaItemReload)
+            }
+            return
+        }
+        val previousSong = _playbackState.value.currentSong?.takeIf { it.id == updatedSong.id }
+            ?: _playbackState.value.queue.firstOrNull { it.id == updatedSong.id }
+        val sourceChanged = previousSong == null ||
+            previousSong.path != updatedSong.path ||
+            previousSong.contentUriString != updatedSong.contentUriString
+
+        updateSongInQueue(updatedSong)
+
+        val isCurrent = _playbackState.value.currentSong?.id == updatedSong.id
+        if (isCastPlaybackActive || !isCurrent || (!forceMediaItemReload && !sourceChanged)) {
+            return
+        }
+
+        try {
+            val activeIdx = player.currentMediaItemIndex
+            if (activeIdx in 0 until player.mediaItemCount &&
+                _playbackState.value.queue.getOrNull(activeIdx)?.id == updatedSong.id
+            ) {
+                val targetPos = (resumePositionMs ?: player.currentPosition).coerceAtLeast(0L)
+                val shouldPlay = wasPlaying ?: (_playbackState.value.isPlaying || player.playWhenReady)
+                cancelCrossfade(resetVolume = true)
+                val newItem = buildMediaItem(updatedSong, loadArtworkBytes = false)
+                player.replaceMediaItem(activeIdx, newItem)
+                player.seekTo(activeIdx, targetPos)
+                player.prepare()
+                if (shouldPlay) {
+                    player.playWhenReady = true
+                    player.play()
+                    startProgressTracker()
+                }
+                _playbackState.value = _playbackState.value.copy(
+                    playbackError = null,
+                    positionMs = targetPos
+                )
+            }
+        } catch (_: Exception) {}
     }
 
     fun updateCurrentSongArtwork(songId: Long, artworkUri: String, filePath: String? = null) {

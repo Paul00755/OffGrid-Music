@@ -9,6 +9,7 @@ data class CloudUserSettings(
     val lyricsLayout: String = "FLUID_GLOW",
     val showNowPlayingVolumeBar: Boolean = false,
     val showAdvancedSongInfo: Boolean = false,
+    val showCurrentLyricLineInNowPlaying: Boolean = false,
     val showNowPlayingSeekButtons: Boolean = false,
     val nowPlayingBackwardSeconds: Int = 10,
     val nowPlayingForwardSeconds: Int = 10,
@@ -106,6 +107,7 @@ data class CloudUserSettings(
         "lyricsLayout" to lyricsLayout,
         "showNowPlayingVolumeBar" to showNowPlayingVolumeBar,
         "showAdvancedSongInfo" to showAdvancedSongInfo,
+        "showCurrentLyricLineInNowPlaying" to showCurrentLyricLineInNowPlaying,
         "showNowPlayingSeekButtons" to showNowPlayingSeekButtons,
         "nowPlayingBackwardSeconds" to nowPlayingBackwardSeconds,
         "nowPlayingForwardSeconds" to nowPlayingForwardSeconds,
@@ -211,6 +213,7 @@ data class CloudUserSettings(
                 lyricsLayout = map["lyricsLayout"] as? String ?: "FLUID_GLOW",
                 showNowPlayingVolumeBar = map["showNowPlayingVolumeBar"] as? Boolean ?: false,
                 showAdvancedSongInfo = map["showAdvancedSongInfo"] as? Boolean ?: false,
+                showCurrentLyricLineInNowPlaying = map["showCurrentLyricLineInNowPlaying"] as? Boolean ?: false,
                 showNowPlayingSeekButtons = map["showNowPlayingSeekButtons"] as? Boolean ?: false,
                 nowPlayingBackwardSeconds = ((map["nowPlayingBackwardSeconds"] as? Number)?.toInt() ?: 10).let {
                     if (it in setOf(5, 10, 30)) it else 10

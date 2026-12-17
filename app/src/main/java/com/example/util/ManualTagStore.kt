@@ -332,6 +332,33 @@ object ManualTagStore {
             .apply()
     }
 
+    @Synchronized
+    fun migratePath(context: Context, songId: Long, oldPath: String, newPath: String) {
+        val normOld = normalizePath(oldPath)
+        val normNew = normalizePath(newPath)
+        if (normOld.isBlank() || normNew.isBlank() || normOld == normNew) return
+        val prefs = getPrefs(context)
+        val editor = prefs.edit()
+        val oldData = prefs.getString("$KEY_DATA_PATH$normOld", null)
+        val oldFlag = prefs.getBoolean("$KEY_PREFIX_PATH$normOld", false)
+        if (oldData != null) {
+            editor.putString("$KEY_DATA_PATH$normNew", oldData)
+            editor.remove("$KEY_DATA_PATH$normOld")
+        }
+        if (oldFlag) {
+            editor.putBoolean("$KEY_PREFIX_PATH$normNew", true)
+            editor.remove("$KEY_PREFIX_PATH$normOld")
+        }
+        parsedMetadataCache.remove("path:$normOld")?.let { cached ->
+            parsedMetadataCache["path:$normNew"] = cached
+        }
+        negativeLookupCache.remove("path:$normNew")
+        if (songId > 0L) {
+            negativeLookupCache.remove("id:$songId")
+        }
+        editor.apply()
+    }
+
     private fun normalizePath(rawPath: String): String {
         return rawPath.trim().lowercase().replace('\\', '/')
     }

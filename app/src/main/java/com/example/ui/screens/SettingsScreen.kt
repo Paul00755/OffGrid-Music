@@ -58,6 +58,8 @@ import androidx.compose.ui.window.DialogProperties
 import kotlin.math.roundToInt
 import com.example.BuildConfig
 import com.example.data.model.FolderInfo
+import com.example.service.NormalizationModeState
+import com.example.service.NormalizationRuntimeStatus
 import com.example.service.SleepTimerState
 import com.example.service.transcription.AudioTranscribeMode
 import com.example.service.transcription.TranscribeLanguage
@@ -72,6 +74,19 @@ data class DoubleToneGradientControl(
 )
 
 val LocalDoubleToneGradientControl = staticCompositionLocalOf { DoubleToneGradientControl() }
+
+data class NormalizeAudioUiState(
+    val enabled: Boolean = false,
+    val onSetEnabled: (Boolean) -> Unit = {},
+    val voiceBoostEnabled: Boolean = false,
+    val onSetVoiceBoostEnabled: (Boolean) -> Unit = {},
+    val status: NormalizationRuntimeStatus = NormalizationRuntimeStatus(),
+    val isEqualizerActive: Boolean = false,
+    val voiceBoostAutoDisabledMessage: String? = null,
+    val onDismissVoiceBoostAutoDisabledMessage: () -> Unit = {}
+)
+
+val LocalNormalizeAudioUiState = staticCompositionLocalOf { NormalizeAudioUiState() }
 
 enum class SettingsSection(val title: String, val icon: androidx.compose.ui.graphics.vector.ImageVector) {
     ALL("All", Icons.Default.Tune),
@@ -751,6 +766,8 @@ fun SettingsScreen(
     onSetShowNowPlayingVolumeBar: (Boolean) -> Unit = {},
     showAdvancedSongInfo: Boolean = false,
     onSetShowAdvancedSongInfo: (Boolean) -> Unit = {},
+    showCurrentLyricLineInNowPlaying: Boolean = false,
+    onSetShowCurrentLyricLineInNowPlaying: (Boolean) -> Unit = {},
     showNowPlayingSeekButtons: Boolean = false,
     onSetShowNowPlayingSeekButtons: (Boolean) -> Unit = {},
     nowPlayingBackwardSeconds: Int = 10,
@@ -827,10 +844,6 @@ fun SettingsScreen(
     livePreviewHomeStats: StudioHomeLiveStats = StudioHomeLiveStats(),
     gaplessPlayback: Boolean = true,
     onSetGaplessPlayback: (Boolean) -> Unit = {},
-    normalizeAudio: Boolean = false,
-    onSetNormalizeAudio: (Boolean) -> Unit = {},
-    voiceBoost: Boolean = false,
-    onSetVoiceBoost: (Boolean) -> Unit = {},
     autoPlayOnHeadphoneConnection: Boolean = false,
     onSetAutoPlayOnHeadphoneConnection: (Boolean) -> Unit = {},
     autoPlayOnAppStartup: Boolean = false,
@@ -1045,7 +1058,13 @@ fun SettingsScreen(
         }
     }
 
-    val listState = rememberLazyListState()
+    val searchTokens = remember(searchQuery) { tokenizeSettingsQuery(searchQuery) }
+    val isSearching = searchTokens.isNotEmpty()
+    val hubListState = rememberLazyListState()
+    val subScreenListState = remember(selectedSection, isSearching) {
+        androidx.compose.foundation.lazy.LazyListState(firstVisibleItemIndex = 0, firstVisibleItemScrollOffset = 0)
+    }
+    val activeListState = if (selectedSection == SettingsSection.ALL && !isSearching) hubListState else subScreenListState
 
     LaunchedEffect(initialTargetSection) {
         val rawTarget = initialTargetSection?.trim()?.uppercase()
@@ -1078,7 +1097,7 @@ fun SettingsScreen(
             highlightedSettingKey = highlightKey
             if (targetSection != SettingsSection.ALL) {
                 try {
-                    listState.scrollToItem(0)
+                    activeListState.scrollToItem(0)
                 } catch (_: Exception) {}
             }
             if (highlightKey != null) {
@@ -1771,8 +1790,7 @@ fun SettingsScreen(
         return
     }
 
-    val searchTokens = remember(searchQuery) { tokenizeSettingsQuery(searchQuery) }
-    val isHubSpacing = selectedSection == SettingsSection.ALL && searchTokens.isEmpty()
+    val isHubSpacing = selectedSection == SettingsSection.ALL && !isSearching
 
     val adaptiveMetrics = LocalAdaptiveMetrics.current
     Box(
@@ -1780,7 +1798,7 @@ fun SettingsScreen(
         contentAlignment = Alignment.TopCenter
     ) {
         LazyColumn(
-            state = listState,
+            state = activeListState,
             modifier = Modifier
                 .fillMaxHeight()
                 .fillMaxWidth()
@@ -1790,7 +1808,6 @@ fun SettingsScreen(
             contentPadding = PaddingValues(top = 10.dp, bottom = adaptiveMetrics.bottomBarClearance),
             verticalArrangement = Arrangement.spacedBy(if (isHubSpacing) 4.dp else 14.dp)
         ) {
-            val isSearching = searchTokens.isNotEmpty()
 
             // Account tile matcher
             val matchAccountTile = matchesSettingsTokens(
@@ -1825,7 +1842,8 @@ fun SettingsScreen(
             )
             val matchAudioNormalize = matchesSettingsTokens(
                 searchTokens,
-                "normalize", "normalization", "normalize audio", "loudness", "balance volume levels", "replaygain", "gain"
+                "normalize", "normalization", "normalize audio", "loudness", "balance volume levels",
+                "lufs", "dynamics", "how it works", "equalizer", "voice boost", "gain"
             )
             val matchAudioVoiceBoost = matchesSettingsTokens(
                 searchTokens,
@@ -1911,6 +1929,11 @@ fun SettingsScreen(
                 "advanced song information", "song info", "audio format", "bitrate", "frequency", "sample rate",
                 "bit depth", "128", "192", "320", "khz", "flac", "kbps"
             )
+            val matchUiCurrentLyricLine = matchesSettingsTokens(
+                searchTokens,
+                "current lyric", "lyric line", "show current lyric line", "synced lyric preview",
+                "mini lyrics", "now playing lyrics", "sufficient space"
+            )
             val matchUiSeekButtons = matchesSettingsTokens(
                 searchTokens,
                 "forward", "backward", "rewind", "fast forward", "seek", "seek buttons",
@@ -1933,7 +1956,7 @@ fun SettingsScreen(
             val anyUiItemMatches = matchUiScreenLayouts || matchUiDisplayMode ||
                 matchUiDisplayScale || matchUiAccentColor || matchUiDynamicArtwork || matchUiDarkColors ||
                 matchUiGradientGlass || matchUiHighResArtwork || matchUiLyricsAutoScroll || matchUiVolumeBar ||
-                matchUiAdvancedSongInfo || matchUiSeekButtons || matchUiWaveform || matchUiRefreshRate || matchUiMiniPlayer
+                matchUiAdvancedSongInfo || matchUiCurrentLyricLine || matchUiSeekButtons || matchUiWaveform || matchUiRefreshRate || matchUiMiniPlayer
 
             // Section 3: Organize & Order Your Feed granular matcher
             val matchHomeFeedItem = matchesSettingsTokens(
@@ -2603,14 +2626,15 @@ fun SettingsScreen(
                         Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                             SettingsSubGroupLabel(title = "VOLUME & AUDIO FOCUS")
                             SettingsCardContainer(accentGlow = BentoPrimary) {
+                                val normalizeUiState = LocalNormalizeAudioUiState.current
                                 if (!isSearching || matchAudioNormalize || broadAudioMatch) {
-                                    SettingsToggleRow(
-                                        title = "Normalize Audio",
-                                        subtitle = "Keep every song in the queue at a steady, consistent volume without affecting audio quality",
-                                        checked = normalizeAudio,
-                                        onCheckedChange = onSetNormalizeAudio,
-                                        icon = Icons.Default.GraphicEq,
-                                        accentColor = BentoPrimary
+                                    NormalizeAudioSettingsBlock(
+                                        normalizeAudio = normalizeUiState.enabled,
+                                        onSetNormalizeAudio = normalizeUiState.onSetEnabled,
+                                        normalizationStatus = normalizeUiState.status,
+                                        isEqualizerActive = normalizeUiState.isEqualizerActive,
+                                        voiceBoostAutoDisabledMessage = normalizeUiState.voiceBoostAutoDisabledMessage,
+                                        onDismissVoiceBoostAutoDisabledMessage = normalizeUiState.onDismissVoiceBoostAutoDisabledMessage
                                     )
                                     if (!isSearching || broadAudioMatch) SettingsDivider()
                                 }
@@ -2619,10 +2643,11 @@ fun SettingsScreen(
                                     SettingsToggleRow(
                                         title = "Voice Boost",
                                         subtitle = "Gently reduce background music & BGM while enhancing the singer's vocals cleanly",
-                                        checked = voiceBoost,
-                                        onCheckedChange = onSetVoiceBoost,
+                                        checked = normalizeUiState.voiceBoostEnabled,
+                                        onCheckedChange = normalizeUiState.onSetVoiceBoostEnabled,
                                         icon = Icons.Default.RecordVoiceOver,
-                                        accentColor = BentoPrimary
+                                        accentColor = BentoPrimary,
+                                        modifier = Modifier.testTag("voice_boost_switch")
                                     )
                                     if (!isSearching || broadAudioMatch) SettingsDivider()
                                 }
@@ -3668,6 +3693,18 @@ fun SettingsScreen(
                                         checked = showAdvancedSongInfo,
                                         onCheckedChange = onSetShowAdvancedSongInfo,
                                         icon = Icons.Default.GraphicEq,
+                                        accentColor = BentoPrimary
+                                    )
+                                    if (!isSearching || broadUiMatch) SettingsDivider()
+                                }
+
+                                if (!isSearching || matchUiCurrentLyricLine || broadUiMatch) {
+                                    SettingsToggleRow(
+                                        title = "Show current lyric line in Now-Playing screen",
+                                        subtitle = "Dynamically displays the active synced lyric line. Only works and displays when sufficient space is available.",
+                                        checked = showCurrentLyricLineInNowPlaying,
+                                        onCheckedChange = onSetShowCurrentLyricLineInNowPlaying,
+                                        icon = Icons.Default.Lyrics,
                                         accentColor = BentoPrimary
                                     )
                                     if (!isSearching || broadUiMatch) SettingsDivider()

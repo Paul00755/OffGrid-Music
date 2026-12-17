@@ -3,6 +3,13 @@ package com.example.data.local
 import androidx.room.*
 import kotlinx.coroutines.flow.Flow
 
+data class SongLocalSyncUpdate(
+    val songId: Long,
+    val newTitle: String,
+    val newPath: String,
+    val newContentUriString: String
+)
+
 @Dao
 interface SongDao {
     @Query("SELECT * FROM songs WHERE isMissing = 0 ORDER BY title ASC")
@@ -101,6 +108,9 @@ interface SongDao {
     @Query("DELETE FROM songs WHERE path = :path AND id != :keepSongId")
     suspend fun deleteConflictingSongAtPath(path: String, keepSongId: Long)
 
+    @Query("UPDATE songs SET title = :title, path = :path, contentUriString = :contentUriString WHERE id = :songId")
+    suspend fun updateSongTitlePathAndUri(songId: Long, title: String, path: String, contentUriString: String)
+
     @Transaction
     suspend fun updateSongsTitleAndPathBatch(updates: List<Triple<Long, String, String>>) {
         for ((songId, newTitle, newPath) in updates) {
@@ -110,6 +120,20 @@ interface SongDao {
             } catch (_: Exception) {
                 try {
                     updateSongTitleOnly(songId, newTitle)
+                } catch (_: Exception) {}
+            }
+        }
+    }
+
+    @Transaction
+    suspend fun updateSongsLocalSyncBatch(updates: List<SongLocalSyncUpdate>) {
+        for (item in updates) {
+            try {
+                deleteConflictingSongAtPath(item.newPath, item.songId)
+                updateSongTitlePathAndUri(item.songId, item.newTitle, item.newPath, item.newContentUriString)
+            } catch (_: Exception) {
+                try {
+                    updateSongTitleOnly(item.songId, item.newTitle)
                 } catch (_: Exception) {}
             }
         }

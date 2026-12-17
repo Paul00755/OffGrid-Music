@@ -90,6 +90,10 @@ fun HomeScreenHeroSpotlight(
     onOpenAuth: () -> Unit = {},
     waveformStyle: String = "SNAKE",
     onSeekTo: (Long) -> Unit = {},
+    onGoToAlbum: ((Song) -> Unit)? = null,
+    onGoToArtist: ((Song) -> Unit)? = null,
+    onOpenAlbum: ((String) -> Unit)? = null,
+    onOpenArtist: ((String) -> Unit)? = null,
     modifier: Modifier = Modifier
 ) {
     val context = LocalContext.current
@@ -321,7 +325,11 @@ fun HomeScreenHeroSpotlight(
                 getUniqueTrackCountBetween = getUniqueTrackCountBetween,
                 feedStyle = HomeFeedVisualStyle.HERO_SPOTLIGHT,
                 waveformStyle = waveformStyle,
-                onSeekTo = onSeekTo
+                onSeekTo = onSeekTo,
+                onGoToAlbum = onGoToAlbum,
+                onGoToArtist = onGoToArtist,
+                onOpenAlbum = onOpenAlbum,
+                onOpenArtist = onOpenArtist
             )
         }
     }

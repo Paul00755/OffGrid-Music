@@ -18,6 +18,7 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
+import androidx.compose.material.icons.automirrored.filled.QueueMusic
 import androidx.compose.material.icons.filled.*
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
@@ -25,6 +26,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusProperties
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
@@ -32,6 +34,7 @@ import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.input.nestedscroll.NestedScrollConnection
 import androidx.compose.ui.input.nestedscroll.NestedScrollSource
 import androidx.compose.ui.input.nestedscroll.nestedScroll
+import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
@@ -77,10 +80,15 @@ fun SearchScreen(
     onAddToPlaylist: (Song) -> Unit = {},
     onDeleteSong: (Song) -> Unit = {},
     onEditTags: ((Song) -> Unit)? = null,
+    onGoToAlbum: ((Song) -> Unit)? = null,
+    onGoToArtist: ((Song) -> Unit)? = null,
+    onOpenAlbum: ((String, List<Song>) -> Unit)? = null,
+    onOpenArtist: ((String, List<Song>) -> Unit)? = null,
     onOpenSettings: () -> Unit = {},
     onOpenFavorites: () -> Unit = {},
     onBackClick: () -> Unit = {},
     autoOpenKeyboard: Boolean = true,
+    suppressKeyboard: Boolean = false,
     modifier: Modifier = Modifier
 ) {
     var selectedFilter by remember { mutableStateOf(SearchFilter.ALL) }
@@ -89,20 +97,33 @@ fun SearchScreen(
 
     val searchFocusRequester = remember { FocusRequester() }
     val keyboardController = LocalSoftwareKeyboardController.current
+    val focusManager = LocalFocusManager.current
+    val latestSuppressKeyboard by rememberUpdatedState(suppressKeyboard)
 
     val searchResultsListState = rememberLazyListState()
     var isSearchHeaderVisible by remember { mutableStateOf(true) }
     var previousIndex by remember { mutableIntStateOf(0) }
     var previousScrollOffset by remember { mutableIntStateOf(0) }
 
-    LaunchedEffect(autoOpenKeyboard) {
-        if (autoOpenKeyboard && selectedAlbumForDetail == null && selectedArtistForDetail == null) {
+    LaunchedEffect(suppressKeyboard) {
+        if (suppressKeyboard) {
+            try {
+                focusManager.clearFocus(force = true)
+                keyboardController?.hide()
+            } catch (_: Exception) {}
+        }
+    }
+
+    LaunchedEffect(autoOpenKeyboard, suppressKeyboard, selectedAlbumForDetail, selectedArtistForDetail) {
+        if (!suppressKeyboard && autoOpenKeyboard && selectedAlbumForDetail == null && selectedArtistForDetail == null) {
             isSearchHeaderVisible = true
             kotlinx.coroutines.delay(90L)
-            try {
-                searchFocusRequester.requestFocus()
-                keyboardController?.show()
-            } catch (_: Exception) {}
+            if (!latestSuppressKeyboard) {
+                try {
+                    searchFocusRequester.requestFocus()
+                    keyboardController?.show()
+                } catch (_: Exception) {}
+            }
         }
     }
 
@@ -170,8 +191,9 @@ fun SearchScreen(
                 it.displayAlbum.contains(q, ignoreCase = true) ||
                 it.path.contains(q, ignoreCase = true)
         }
-        val matchedArtists = songsSource.asSequence().map { it.displayArtist }.distinct()
-            .filter { it.contains(q, ignoreCase = true) }.toList()
+        val matchedArtists = com.example.util.ArtistUtils.groupSongsByIndividualArtist(songsSource)
+            .keys
+            .filter { it.contains(q, ignoreCase = true) }
         val matchedAlbums = songsSource.asSequence().map { it.displayAlbum }.distinct()
             .filter { it.contains(q, ignoreCase = true) }.toList()
         val matchedFolders = songsSource.asSequence().map { java.io.File(it.path).parent ?: "" }.distinct()
@@ -296,11 +318,13 @@ fun SearchScreen(
                 } else {
                     Surface(
                         onClick = {
-                            isSearchHeaderVisible = true
-                            try {
-                                searchFocusRequester.requestFocus()
-                                keyboardController?.show()
-                            } catch (_: Exception) {}
+                            if (!latestSuppressKeyboard) {
+                                isSearchHeaderVisible = true
+                                try {
+                                    searchFocusRequester.requestFocus()
+                                    keyboardController?.show()
+                                } catch (_: Exception) {}
+                            }
                         },
                         shape = CircleShape,
                         color = BentoCardSurface,
@@ -413,6 +437,7 @@ fun SearchScreen(
                     shape = RoundedCornerShape(20.dp),
                     modifier = Modifier
                         .fillMaxWidth()
+                        .focusProperties { canFocus = !suppressKeyboard }
                         .focusRequester(searchFocusRequester)
                 )
 
@@ -656,6 +681,26 @@ fun SearchScreen(
                                                     onEditTags(song)
                                                 }
                                             } else null,
+                                            onGoToAlbum = {
+                                                if (searchQuery.isNotBlank()) onAddRecentSearch(searchQuery) else onAddRecentSearch(song.displayTitle)
+                                                if (onGoToAlbum != null) {
+                                                    onGoToAlbum(song)
+                                                } else {
+                                                    val alb = song.displayAlbum.ifBlank { "Unknown Album" }
+                                                    val albSongs = allSongs.filter { it.displayAlbum.equals(alb, ignoreCase = true) }.ifEmpty { listOf(song) }
+                                                    if (onOpenAlbum != null) onOpenAlbum(alb, albSongs) else selectedAlbumForDetail = alb to albSongs
+                                                }
+                                            },
+                                            onGoToArtist = {
+                                                if (searchQuery.isNotBlank()) onAddRecentSearch(searchQuery) else onAddRecentSearch(song.displayTitle)
+                                                if (onGoToArtist != null) {
+                                                    onGoToArtist(song)
+                                                } else {
+                                                    val art = com.example.util.ArtistUtils.primaryArtist(song.displayArtist)
+                                                    val artSongs = allSongs.filter { com.example.util.ArtistUtils.songMatchesArtist(it.displayArtist, art) }.ifEmpty { listOf(song) }
+                                                    if (onOpenArtist != null) onOpenArtist(art, artSongs) else selectedArtistForDetail = art to artSongs
+                                                }
+                                            },
                                             onDeleteSong = {
                                                 if (searchQuery.isNotBlank()) onAddRecentSearch(searchQuery) else onAddRecentSearch(song.displayTitle)
                                                 onDeleteSong(song)
@@ -677,14 +722,22 @@ fun SearchScreen(
                                 )
                             }
                             items(matchingArtists) { artist ->
-                                val artistSongs = allSongs.filter { it.displayArtist.equals(artist, ignoreCase = true) }
+                                val artistSongs = allSongs.filter {
+                                    com.example.util.ArtistUtils.songMatchesArtist(it.displayArtist, artist)
+                                }
                                 val firstArtistArt = artistSongs.firstOrNull { !it.artworkUri.isNullOrBlank() }?.artworkUri ?: artistSongs.firstOrNull()?.artworkUri
                                 BentoCard(
                                     modifier = Modifier
                                         .fillMaxWidth()
                                         .clickable {
                                             if (searchQuery.isNotBlank()) onAddRecentSearch(searchQuery)
-                                            if (artistSongs.isNotEmpty()) selectedArtistForDetail = artist to artistSongs
+                                            if (artistSongs.isNotEmpty()) {
+                                                if (onOpenArtist != null) {
+                                                    onOpenArtist(artist, artistSongs)
+                                                } else {
+                                                    selectedArtistForDetail = artist to artistSongs
+                                                }
+                                            }
                                         }
                                     ) {
                                         Row(
@@ -726,7 +779,13 @@ fun SearchScreen(
                                             .fillMaxWidth()
                                             .clickable {
                                                 if (searchQuery.isNotBlank()) onAddRecentSearch(searchQuery)
-                                                if (albumSongs.isNotEmpty()) selectedAlbumForDetail = album to albumSongs
+                                                if (albumSongs.isNotEmpty()) {
+                                                    if (onOpenAlbum != null) {
+                                                        onOpenAlbum(album, albumSongs)
+                                                    } else {
+                                                        selectedAlbumForDetail = album to albumSongs
+                                                    }
+                                                }
                                             }
                                     ) {
                                         Row(
@@ -836,7 +895,7 @@ fun SearchScreen(
                                             verticalAlignment = Alignment.CenterVertically
                                         ) {
                                             Icon(
-                                                imageVector = Icons.Default.QueueMusic,
+                                                imageVector = Icons.AutoMirrored.Filled.QueueMusic,
                                                 contentDescription = null,
                                                 tint = BentoPrimary,
                                                 modifier = Modifier.size(24.dp)

@@ -60,6 +60,7 @@ import kotlin.math.abs
 import kotlin.math.roundToInt
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 import java.util.Calendar
 
@@ -1760,9 +1761,13 @@ private fun ListeningActivityHeatmapCard(
     }
 
     val scrollState = rememberScrollState()
-    LaunchedEffect(weeksData.size) {
+    LaunchedEffect(weeksData) {
         if (weeksData.isNotEmpty()) {
-            scrollState.scrollTo(scrollState.maxValue)
+            val targetMax = snapshotFlow { scrollState.maxValue }
+                .first { it < Int.MAX_VALUE }
+            if (targetMax > 0) {
+                scrollState.scrollTo(targetMax)
+            }
         }
     }
 

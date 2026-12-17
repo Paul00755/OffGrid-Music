@@ -34,9 +34,9 @@ data class DlnaPlaybackStatus(
 class DlnaCastEngine(private val context: Context) {
 
     private val httpClient: OkHttpClient = OkHttpClient.Builder()
-        .connectTimeout(4, TimeUnit.SECONDS)
-        .readTimeout(5, TimeUnit.SECONDS)
-        .writeTimeout(5, TimeUnit.SECONDS)
+        .connectTimeout(7, TimeUnit.SECONDS)
+        .readTimeout(9, TimeUnit.SECONDS)
+        .writeTimeout(9, TimeUnit.SECONDS)
         .build()
 
     private val xmlMediaType = "text/xml; charset=\"utf-8\"".toMediaType()
@@ -64,19 +64,24 @@ class DlnaCastEngine(private val context: Context) {
                 broadcast = true
             }
             val multicastAddress = InetAddress.getByName("239.255.255.250")
-            for (st in searchTargets) {
-                val payload = buildString {
-                    append("M-SEARCH * HTTP/1.1\r\n")
-                    append("HOST: 239.255.255.250:1900\r\n")
-                    append("MAN: \"ssdp:discover\"\r\n")
-                    append("MX: 2\r\n")
-                    append("ST: $st\r\n")
-                    append("USER-AGENT: Android/OffGridMusic UPnP/1.1\r\n\r\n")
-                }.toByteArray(Charsets.UTF_8)
-                val packet = DatagramPacket(payload, payload.size, multicastAddress, 1900)
-                try {
-                    socket.send(packet)
-                } catch (_: Throwable) {}
+            repeat(2) { wave ->
+                for (st in searchTargets) {
+                    val payload = buildString {
+                        append("M-SEARCH * HTTP/1.1\r\n")
+                        append("HOST: 239.255.255.250:1900\r\n")
+                        append("MAN: \"ssdp:discover\"\r\n")
+                        append("MX: 2\r\n")
+                        append("ST: $st\r\n")
+                        append("USER-AGENT: Android/OffGridMusic UPnP/1.1\r\n\r\n")
+                    }.toByteArray(Charsets.UTF_8)
+                    val packet = DatagramPacket(payload, payload.size, multicastAddress, 1900)
+                    try {
+                        socket.send(packet)
+                    } catch (_: Throwable) {}
+                }
+                if (wave == 0) {
+                    kotlinx.coroutines.delay(150L)
+                }
             }
 
             val deadline = System.currentTimeMillis() + timeoutMs
@@ -250,18 +255,30 @@ class DlnaCastEngine(private val context: Context) {
             </u:SetAVTransportURI>
         """.trimIndent()
 
-        // Best-effort stop previous item before loading new URI
+        // Best-effort stop previous item before loading new URI, then give renderer a short settle pause
         sendSoapAction(
             controlUrl = controlUrl,
             serviceType = serviceType,
             action = "Stop",
             innerBody = "<u:Stop xmlns:u=\"$serviceType\"><InstanceID>0</InstanceID></u:Stop>"
         )
+        kotlinx.coroutines.delay(250L)
 
-        val setResult = sendSoapAction(controlUrl, serviceType, "SetAVTransportURI", setUriBody)
+        var setResult: Result<String> = Result.failure(IllegalStateException("SetAVTransportURI not attempted"))
+        for (attempt in 0 until 3) {
+            setResult = sendSoapAction(controlUrl, serviceType, "SetAVTransportURI", setUriBody)
+            if (setResult.isSuccess) break
+            if (attempt < 2) kotlinx.coroutines.delay(350L)
+        }
         if (setResult.isFailure) return@withContext Result.failure(setResult.exceptionOrNull()!!)
 
-        play(device)
+        var playResult: Result<Unit> = Result.failure(IllegalStateException("Play not attempted"))
+        for (attempt in 0 until 3) {
+            playResult = play(device)
+            if (playResult.isSuccess) return@withContext playResult
+            if (attempt < 2) kotlinx.coroutines.delay(350L)
+        }
+        playResult
     }
 
     suspend fun play(device: CastDevice): Result<Unit> = withContext(Dispatchers.IO) {

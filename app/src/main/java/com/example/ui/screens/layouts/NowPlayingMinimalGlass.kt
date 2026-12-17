@@ -68,6 +68,8 @@ fun NowPlayingMinimalGlass(
     forwardSeconds: Int = 10,
     onSeekBackward: () -> Unit = {},
     onSeekForward: () -> Unit = {},
+    showCurrentLyricLineInNowPlaying: Boolean = false,
+    lyricsSyncOffsetMs: Long = 0L,
     modifier: Modifier = Modifier
 ) {
     val song = playbackState.currentSong ?: return
@@ -109,17 +111,26 @@ fun NowPlayingMinimalGlass(
         val adaptiveMetrics = LocalAdaptiveMetrics.current
         val isDenseGlass = (showSeekButtons && showVolumeBar) || adaptiveMetrics.isShortScreen
         val glassHorizontalPad = if (adaptiveMetrics.isCompactNarrow) 16.dp else 24.dp
-        Column(
-            modifier = Modifier
-                .align(Alignment.Center)
-                .widthIn(max = adaptiveMetrics.playerContentMaxWidth)
-                .fillMaxSize()
-                .statusBarsPadding()
-                .navigationBarsPadding()
-                .padding(horizontal = glassHorizontalPad, vertical = if (isDenseGlass) 6.dp else 12.dp),
-            horizontalAlignment = Alignment.CenterHorizontally,
-            verticalArrangement = Arrangement.spacedBy(if (isDenseGlass) 5.dp else 10.dp)
+        BoxWithConstraints(
+            modifier = Modifier.fillMaxSize(),
+            contentAlignment = Alignment.Center
         ) {
+            val containerMaxHeight = maxHeight
+            val hasSpaceForCurrentLyric = showCurrentLyricLineInNowPlaying &&
+                !adaptiveMetrics.isShortScreen &&
+                !isDenseGlass &&
+                containerMaxHeight >= 600.dp
+            Column(
+                modifier = Modifier
+                    .align(Alignment.Center)
+                    .widthIn(max = adaptiveMetrics.playerContentMaxWidth)
+                    .fillMaxSize()
+                    .statusBarsPadding()
+                    .navigationBarsPadding()
+                    .padding(horizontal = glassHorizontalPad, vertical = if (isDenseGlass) 6.dp else 12.dp),
+                horizontalAlignment = Alignment.CenterHorizontally,
+                verticalArrangement = Arrangement.spacedBy(if (isDenseGlass) 5.dp else 10.dp)
+            ) {
             val effectiveCasting = isCastingToTv || audioRouteInfo.type == com.example.util.AudioDeviceType.TV_CAST
             // Header
             Row(
@@ -262,6 +273,23 @@ fun NowPlayingMinimalGlass(
                     )
                 }
             }
+
+            com.example.ui.components.NowPlayingCurrentLyricBanner(
+                enabled = showCurrentLyricLineInNowPlaying,
+                hasSufficientSpace = hasSpaceForCurrentLyric,
+                currentLyrics = currentLyrics,
+                positionMs = positionMs,
+                playbackPositionFlow = playbackPositionFlow,
+                lyricsSyncOffsetMs = lyricsSyncOffsetMs,
+                onClick = {
+                    HapticUtils.performClickHaptic(context)
+                    onOpenLyricsSheet()
+                },
+                inkColor = BentoTextPrimary,
+                accentColor = BentoPrimary,
+                containerColor = BentoCardSurface.copy(alpha = 0.65f),
+                modifier = Modifier.fillMaxWidth()
+            )
 
             // Waveform & Progress Seeker
             Column(modifier = Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(4.dp)) {
@@ -448,6 +476,7 @@ fun NowPlayingMinimalGlass(
                     Icon(Icons.Default.Lyrics, contentDescription = "Lyrics", tint = BentoTextSecondary, modifier = Modifier.size(20.dp))
                 }
             }
+        }
         }
     }
 }

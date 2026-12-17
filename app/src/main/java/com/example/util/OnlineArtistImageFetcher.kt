@@ -328,102 +328,368 @@ object OnlineArtistImageFetcher {
         } catch (_: Exception) {}
     }
 
-    fun getCachedArtistImageUrl(context: Context, artistName: String): String? {
-        val trimmed = artistName.trim()
-        if (trimmed.isBlank() || trimmed.equals("<unknown>", ignoreCase = true) || trimmed.equals("Unknown Artist", ignoreCase = true)) {
-            return null
+    data class ArtistAboutInfo(
+        val artistName: String,
+        val summary: String,
+        val subtitle: String = "",
+        val genres: List<String> = emptyList(),
+        val imageUrl: String? = null,
+        val sourceUrl: String? = null,
+        val fanCount: Long = 0L,
+        val albumCount: Int = 0
+    )
+
+    private val artistAboutCache = ConcurrentHashMap<String, ArtistAboutInfo>()
+    private val negativeArtistLookupTimestamp = ConcurrentHashMap<String, Long>()
+    private const val NEGATIVE_RETRY_COOLDOWN_MS = 10 * 60 * 1000L
+
+    private fun resolveArtistSearchCandidates(artistName: String): List<String> {
+        val split = ArtistUtils.splitArtists(artistName)
+        return buildList {
+            val cleanedFull = TagCleaner.cleanArtist(artistName).trim()
+            if (cleanedFull.isNotBlank() && !ArtistUtils.isUnknownArtist(cleanedFull)) {
+                add(cleanedFull)
+            }
+            for (part in split) {
+                val cleanPart = TagCleaner.cleanArtist(part).trim()
+                if (cleanPart.isNotBlank() && none { it.equals(cleanPart, ignoreCase = true) }) {
+                    add(cleanPart)
+                }
+            }
         }
-        val cacheKey = trimmed.lowercase()
-        artistCache[cacheKey]?.let { return it }
-        if (negativeArtistCache.contains(cacheKey)) return null
+    }
+
+    private fun scoreArtistNameMatch(query: String, candidate: String): Int {
+        val q = normalizeForMatch(query)
+        val c = normalizeForMatch(candidate)
+        if (q.isBlank() || c.isBlank()) return 0
+        if (q == c) return 100
+        if (c.contains(q) && q.length >= 3) return 75
+        if (q.contains(c) && c.length >= 3) return 65
+        val qTokens = significantTokens(q)
+        val cTokens = significantTokens(c)
+        val overlap = qTokens.intersect(cTokens).size
+        return if (overlap > 0 && qTokens.isNotEmpty()) {
+            (overlap * 50) / maxOf(qTokens.size, cTokens.size)
+        } else {
+            0
+        }
+    }
+
+    private fun fetchDeezerBestArtistMatch(query: String): Triple<String?, Long, Int>? {
         return try {
-            val prefs = context.applicationContext.getSharedPreferences("artist_images_cache", Context.MODE_PRIVATE)
-            val savedUrl = prefs.getString(cacheKey, null)
-            if (!savedUrl.isNullOrBlank()) {
-                artistCache[cacheKey] = savedUrl
-                savedUrl
-            } else null
-        } catch (_: Throwable) {
+            val encoded = URLEncoder.encode(query, "UTF-8")
+            val url = URL("https://api.deezer.com/search/artist?q=$encoded&limit=6")
+            val conn = url.openConnection() as HttpURLConnection
+            conn.connectTimeout = 4000
+            conn.readTimeout = 4000
+            conn.requestMethod = "GET"
+            conn.setRequestProperty("User-Agent", "OffGridMusic/1.0")
+            if (conn.responseCode == 200) {
+                val jsonStr = conn.inputStream.bufferedReader().use { it.readText() }
+                val data = JSONObject(jsonStr).optJSONArray("data")
+                if (data != null && data.length() > 0) {
+                    var bestScore = -1
+                    var bestPic: String? = null
+                    var bestFans = 0L
+                    var bestAlbums = 0
+                    for (i in 0 until data.length()) {
+                        val item = data.getJSONObject(i)
+                        val name = item.optString("name", "")
+                        val nameScore = scoreArtistNameMatch(query, name)
+                        if (nameScore < 45) continue
+                        val fans = item.optLong("nb_fan", 0L)
+                        val albums = item.optInt("nb_album", 0)
+                        val pic = item.optString("picture_xl")
+                            .ifBlank { item.optString("picture_big") }
+                            .ifBlank { item.optString("picture_medium") }
+                        val combinedScore = nameScore * 10 + (if (pic.startsWith("http")) 5 else 0) + minOf(20, (fans / 10_000L).toInt())
+                        if (combinedScore > bestScore) {
+                            bestScore = combinedScore
+                            bestPic = pic.takeIf { it.isNotBlank() && it.startsWith("http") }
+                            bestFans = fans
+                            bestAlbums = albums
+                        }
+                    }
+                    if (bestScore >= 0) {
+                        return Triple(bestPic, bestFans, bestAlbums)
+                    }
+                }
+            }
+            null
+        } catch (_: Exception) {
             null
         }
     }
 
-    fun isArtistLookupCachedOrNegative(artistName: String): Boolean {
-        val trimmed = artistName.trim()
-        if (trimmed.isBlank() || trimmed.equals("<unknown>", ignoreCase = true) || trimmed.equals("Unknown Artist", ignoreCase = true)) {
-            return true
+    private fun fetchWikipediaArtistSummary(artistName: String): ArtistAboutInfo? {
+        val suffixes = listOf("", " (musician)", " (singer)", " (band)", " (composer)")
+        for (suffix in suffixes) {
+            try {
+                val candidateTitle = (artistName.trim() + suffix).replace(" ", "_")
+                val encodedTitle = URLEncoder.encode(candidateTitle, "UTF-8").replace("+", "%20")
+                val url = URL("https://en.wikipedia.org/api/rest_v1/page/summary/$encodedTitle")
+                val conn = url.openConnection() as HttpURLConnection
+                conn.connectTimeout = 4500
+                conn.readTimeout = 4500
+                conn.requestMethod = "GET"
+                conn.setRequestProperty("Accept", "application/json")
+                conn.setRequestProperty("User-Agent", "OffGridMusic/1.0 (Android Music Player)")
+                if (conn.responseCode == 200) {
+                    val json = JSONObject(conn.inputStream.bufferedReader().use { it.readText() })
+                    val type = json.optString("type", "")
+                    if (type.equals("disambiguation", ignoreCase = true)) continue
+                    val extract = json.optString("extract", "").trim()
+                    val desc = json.optString("description", "").trim()
+                    val lowerCombined = "$desc $extract".lowercase()
+                    val looksMusical = suffix.isNotBlank() ||
+                        lowerCombined.contains("singer") ||
+                        lowerCombined.contains("musician") ||
+                        lowerCombined.contains("composer") ||
+                        lowerCombined.contains("band") ||
+                        lowerCombined.contains("rapper") ||
+                        lowerCombined.contains("artist") ||
+                        lowerCombined.contains("songwriter") ||
+                        lowerCombined.contains("producer") ||
+                        lowerCombined.contains("dj") ||
+                        lowerCombined.contains("vocalist") ||
+                        lowerCombined.contains("music") ||
+                        lowerCombined.contains("album")
+                    if (extract.isNotBlank() && looksMusical) {
+                        val thumb = json.optJSONObject("originalimage")?.optString("source").orEmpty()
+                            .ifBlank { json.optJSONObject("thumbnail")?.optString("source").orEmpty() }
+                            .takeIf { it.startsWith("http") }
+                        val pageUrl = json.optJSONObject("content_urls")
+                            ?.optJSONObject("mobile")
+                            ?.optString("page")
+                            ?.takeIf { it.startsWith("http") }
+                        val resolvedTitle = json.optString("title", artistName).ifBlank { artistName }
+                        return ArtistAboutInfo(
+                            artistName = resolvedTitle,
+                            summary = extract,
+                            subtitle = desc,
+                            imageUrl = thumb,
+                            sourceUrl = pageUrl
+                        )
+                    }
+                }
+            } catch (_: Exception) {
+            }
         }
-        val cacheKey = trimmed.lowercase()
-        return artistCache.containsKey(cacheKey) || negativeArtistCache.contains(cacheKey)
+        return null
+    }
+
+    fun getCachedArtistImageUrl(context: Context, artistName: String): String? {
+        if (ArtistUtils.isUnknownArtist(artistName)) return null
+        val candidates = resolveArtistSearchCandidates(artistName)
+        for (candidate in candidates) {
+            val cacheKey = candidate.lowercase()
+            artistCache[cacheKey]?.let { return it }
+            val prefs = try {
+                context.applicationContext.getSharedPreferences("artist_images_cache", Context.MODE_PRIVATE)
+            } catch (_: Throwable) {
+                null
+            }
+            val savedUrl = prefs?.getString(cacheKey, null)
+            if (!savedUrl.isNullOrBlank()) {
+                artistCache[cacheKey] = savedUrl
+                return savedUrl
+            }
+        }
+        return null
+    }
+
+    fun isArtistLookupCachedOrNegative(artistName: String): Boolean {
+        if (ArtistUtils.isUnknownArtist(artistName)) return true
+        val cacheKey = ArtistUtils.primaryArtist(artistName).lowercase()
+        if (artistCache.containsKey(cacheKey)) return true
+        val negAt = negativeArtistLookupTimestamp[cacheKey] ?: return false
+        return (System.currentTimeMillis() - negAt) < NEGATIVE_RETRY_COOLDOWN_MS
     }
 
     suspend fun getArtistImageUrl(context: Context, artistName: String): String? {
-        val trimmed = artistName.trim()
-        if (trimmed.isBlank() || trimmed.equals("<unknown>", ignoreCase = true) || trimmed.equals("Unknown Artist", ignoreCase = true)) {
+        if (ArtistUtils.isUnknownArtist(artistName)) return null
+
+        val primaryKey = ArtistUtils.primaryArtist(artistName).lowercase()
+        val cachedDirect = getCachedArtistImageUrl(context, artistName)
+        if (!cachedDirect.isNullOrBlank()) return cachedDirect
+
+        val lastFailedAt = negativeArtistLookupTimestamp[primaryKey]
+        if (lastFailedAt != null && (System.currentTimeMillis() - lastFailedAt) < NEGATIVE_RETRY_COOLDOWN_MS) {
             return null
         }
 
-        val cacheKey = trimmed.lowercase()
-        if (negativeArtistCache.contains(cacheKey)) return null
-        artistCache[cacheKey]?.let { return it }
-
-        // Check persistent disk cache in SharedPreferences
         val prefs = context.getSharedPreferences("artist_images_cache", Context.MODE_PRIVATE)
-        val savedUrl = prefs.getString(cacheKey, null)
-        if (!savedUrl.isNullOrBlank()) {
-            artistCache[cacheKey] = savedUrl
-            return savedUrl
+        val searchCandidates = resolveArtistSearchCandidates(artistName)
+
+        return withContext(Dispatchers.IO) {
+            try {
+                for (candidate in searchCandidates) {
+                    // 1. Deezer high-res scored artist portrait
+                    val deezer = fetchDeezerBestArtistMatch(candidate)
+                    val deezerPic = deezer?.first
+                    if (!deezerPic.isNullOrBlank()) {
+                        val key = candidate.lowercase()
+                        artistCache[key] = deezerPic
+                        artistCache[primaryKey] = deezerPic
+                        prefs.edit().putString(key, deezerPic).putString(primaryKey, deezerPic).apply()
+                        negativeArtistLookupTimestamp.remove(primaryKey)
+                        return@withContext deezerPic
+                    }
+
+                    // 2. Wikipedia musician summary image
+                    val wiki = fetchWikipediaArtistSummary(candidate)
+                    val wikiPic = wiki?.imageUrl
+                    if (!wikiPic.isNullOrBlank()) {
+                        val key = candidate.lowercase()
+                        artistCache[key] = wikiPic
+                        artistCache[primaryKey] = wikiPic
+                        prefs.edit().putString(key, wikiPic).putString(primaryKey, wikiPic).apply()
+                        negativeArtistLookupTimestamp.remove(primaryKey)
+                        return@withContext wikiPic
+                    }
+
+                    // 3. Fallback to iTunes Search API (song/artist validated artwork)
+                    val encoded = URLEncoder.encode(candidate, "UTF-8")
+                    val itunesUrl = URL("https://itunes.apple.com/search?term=$encoded&entity=album&limit=5")
+                    val itunesConn = itunesUrl.openConnection() as HttpURLConnection
+                    itunesConn.connectTimeout = 3500
+                    itunesConn.readTimeout = 3500
+                    if (itunesConn.responseCode == 200) {
+                        val jsonStr = itunesConn.inputStream.bufferedReader().use { it.readText() }
+                        val results = JSONObject(jsonStr).optJSONArray("results")
+                        if (results != null && results.length() > 0) {
+                            for (i in 0 until results.length()) {
+                                val item = results.getJSONObject(i)
+                                val candArtist = item.optString("artistName", "")
+                                if (scoreArtistNameMatch(candidate, candArtist) < 45) continue
+                                var pic = item.optString("artworkUrl100")
+                                if (pic.isNotBlank() && pic.startsWith("http")) {
+                                    pic = pic.replace("100x100bb", "600x600bb")
+                                    val key = candidate.lowercase()
+                                    artistCache[key] = pic
+                                    artistCache[primaryKey] = pic
+                                    prefs.edit().putString(key, pic).putString(primaryKey, pic).apply()
+                                    negativeArtistLookupTimestamp.remove(primaryKey)
+                                    return@withContext pic
+                                }
+                            }
+                        }
+                    }
+                }
+            } catch (_: Exception) {
+                // Network unavailable or timeout
+            }
+            negativeArtistLookupTimestamp[primaryKey] = System.currentTimeMillis()
+            null
+        }
+    }
+
+    suspend fun getArtistAboutInfo(context: Context, artistName: String): ArtistAboutInfo? {
+        if (ArtistUtils.isUnknownArtist(artistName)) return null
+        val targetArtist = ArtistUtils.primaryArtist(artistName)
+        val cacheKey = targetArtist.lowercase()
+        artistAboutCache[cacheKey]?.let { return it }
+
+        val prefs = context.getSharedPreferences("artist_about_cache", Context.MODE_PRIVATE)
+        val cachedJsonStr = prefs.getString(cacheKey, null)
+        if (!cachedJsonStr.isNullOrBlank()) {
+            try {
+                val obj = JSONObject(cachedJsonStr)
+                val genresArray = obj.optJSONArray("genres")
+                val genres = buildList {
+                    if (genresArray != null) {
+                        for (i in 0 until genresArray.length()) {
+                            val g = genresArray.optString(i).trim()
+                            if (g.isNotBlank()) add(g)
+                        }
+                    }
+                }
+                val cachedInfo = ArtistAboutInfo(
+                    artistName = obj.optString("artistName", targetArtist),
+                    summary = obj.optString("summary", ""),
+                    subtitle = obj.optString("subtitle", ""),
+                    genres = genres,
+                    imageUrl = obj.optString("imageUrl", "").takeIf { it.isNotBlank() },
+                    sourceUrl = obj.optString("sourceUrl", "").takeIf { it.isNotBlank() },
+                    fanCount = obj.optLong("fanCount", 0L),
+                    albumCount = obj.optInt("albumCount", 0)
+                )
+                if (cachedInfo.summary.isNotBlank()) {
+                    artistAboutCache[cacheKey] = cachedInfo
+                    return cachedInfo
+                }
+            } catch (_: Exception) {}
         }
 
         return withContext(Dispatchers.IO) {
             try {
-                // 1. Try Deezer Public API
-                val encoded = URLEncoder.encode(trimmed, "UTF-8")
-                val url = URL("https://api.deezer.com/search/artist?q=$encoded")
-                val conn = url.openConnection() as HttpURLConnection
-                conn.connectTimeout = 3000
-                conn.readTimeout = 3000
-                conn.requestMethod = "GET"
+                val wikiInfo = fetchWikipediaArtistSummary(targetArtist)
+                val deezerMatch = fetchDeezerBestArtistMatch(targetArtist)
 
-                if (conn.responseCode == 200) {
-                    val jsonStr = conn.inputStream.bufferedReader().use { it.readText() }
-                    val json = JSONObject(jsonStr)
-                    val data = json.optJSONArray("data")
-                    if (data != null && data.length() > 0) {
-                        val first = data.getJSONObject(0)
-                        val pic = first.optString("picture_big").ifBlank { first.optString("picture_medium") }
-                        if (pic.isNotBlank() && pic.startsWith("http")) {
-                            artistCache[cacheKey] = pic
-                            prefs.edit().putString(cacheKey, pic).apply()
-                            return@withContext pic
+                // Also fetch primary genre from iTunes artist search if available
+                val genres = mutableListOf<String>()
+                try {
+                    val encoded = URLEncoder.encode(targetArtist, "UTF-8")
+                    val genreUrl = URL("https://itunes.apple.com/search?term=$encoded&entity=musicArtist&limit=3")
+                    val conn = genreUrl.openConnection() as HttpURLConnection
+                    conn.connectTimeout = 3500
+                    conn.readTimeout = 3500
+                    if (conn.responseCode == 200) {
+                        val results = JSONObject(conn.inputStream.bufferedReader().use { it.readText() }).optJSONArray("results")
+                        if (results != null) {
+                            for (i in 0 until results.length()) {
+                                val obj = results.getJSONObject(i)
+                                if (scoreArtistNameMatch(targetArtist, obj.optString("artistName", "")) >= 60) {
+                                    val g = obj.optString("primaryGenreName", "").trim()
+                                    if (g.isNotBlank() && g !in genres) genres.add(g)
+                                    break
+                                }
+                            }
                         }
                     }
-                }
+                } catch (_: Exception) {}
 
-                // 2. Fallback to iTunes Search API
-                val itunesUrl = URL("https://itunes.apple.com/search?term=$encoded&entity=album&limit=1")
-                val itunesConn = itunesUrl.openConnection() as HttpURLConnection
-                itunesConn.connectTimeout = 3000
-                itunesConn.readTimeout = 3000
-                if (itunesConn.responseCode == 200) {
-                    val jsonStr = itunesConn.inputStream.bufferedReader().use { it.readText() }
-                    val json = JSONObject(jsonStr)
-                    val results = json.optJSONArray("results")
-                    if (results != null && results.length() > 0) {
-                        var pic = results.getJSONObject(0).optString("artworkUrl100")
-                        if (pic.isNotBlank() && pic.startsWith("http")) {
-                            pic = pic.replace("100x100bb", "600x600bb")
-                            artistCache[cacheKey] = pic
-                            prefs.edit().putString(cacheKey, pic).apply()
-                            return@withContext pic
+                val resolvedImage = deezerMatch?.first ?: wikiInfo?.imageUrl ?: getArtistImageUrl(context, targetArtist)
+                val summary = wikiInfo?.summary?.takeIf { it.isNotBlank() }
+                    ?: buildString {
+                        append("$targetArtist is a featured artist in your music library")
+                        if (genres.isNotEmpty()) {
+                            append(" known for ${genres.joinToString(", ")}")
                         }
+                        append(".")
                     }
+
+                val info = ArtistAboutInfo(
+                    artistName = targetArtist,
+                    summary = summary,
+                    subtitle = wikiInfo?.subtitle.orEmpty().ifBlank { genres.joinToString(" • ") },
+                    genres = genres,
+                    imageUrl = resolvedImage,
+                    sourceUrl = wikiInfo?.sourceUrl,
+                    fanCount = deezerMatch?.second ?: 0L,
+                    albumCount = deezerMatch?.third ?: 0
+                )
+
+                artistAboutCache[cacheKey] = info
+                if (!resolvedImage.isNullOrBlank()) {
+                    artistCache[cacheKey] = resolvedImage
                 }
-            } catch (e: Exception) {
-                // Network unavailable or timeout
+                val jsonObj = JSONObject().apply {
+                    put("artistName", info.artistName)
+                    put("summary", info.summary)
+                    put("subtitle", info.subtitle)
+                    put("imageUrl", info.imageUrl ?: "")
+                    put("sourceUrl", info.sourceUrl ?: "")
+                    put("fanCount", info.fanCount)
+                    put("albumCount", info.albumCount)
+                    put("genres", org.json.JSONArray(info.genres))
+                }
+                prefs.edit().putString(cacheKey, jsonObj.toString()).apply()
+                info
+            } catch (_: Exception) {
+                null
             }
-            negativeArtistCache.add(cacheKey)
-            null
         }
     }
 

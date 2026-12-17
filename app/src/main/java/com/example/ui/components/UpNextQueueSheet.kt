@@ -61,6 +61,8 @@ fun UpNextQueueSheet(
     onPlayNext: (Song) -> Unit = {},
     onAddToPlaylist: (Song) -> Unit = {},
     onEditTags: ((Song) -> Unit)? = null,
+    onGoToAlbum: ((Song) -> Unit)? = null,
+    onGoToArtist: ((Song) -> Unit)? = null,
     onSetSongRepeatCount: ((Song, Int) -> Unit)? = null,
     isTrackSleepTimerActive: Boolean = false,
     modifier: Modifier = Modifier
@@ -848,6 +850,18 @@ fun UpNextQueueSheet(
                                                     },
                                                     onEditTags = if (onEditTags != null) {
                                                         { onEditTags(song) }
+                                                    } else null,
+                                                    onGoToAlbum = if (onGoToAlbum != null) {
+                                                        {
+                                                            onDismiss()
+                                                            onGoToAlbum(song)
+                                                        }
+                                                    } else null,
+                                                    onGoToArtist = if (onGoToArtist != null) {
+                                                        {
+                                                            onDismiss()
+                                                            onGoToArtist(song)
+                                                        }
                                                     } else null,
                                                     activeRepeatCount = activeItemRepeatCount,
                                                     onRepeatSong = if (onSetSongRepeatCount != null) {

@@ -262,6 +262,10 @@ fun HomeScreen(
     onAddToPlaylist: (Song) -> Unit = {},
     onDeleteSong: (Song) -> Unit = {},
     onEditTags: ((Song) -> Unit)? = null,
+    onGoToAlbum: ((Song) -> Unit)? = null,
+    onGoToArtist: ((Song) -> Unit)? = null,
+    onOpenAlbum: ((String) -> Unit)? = null,
+    onOpenArtist: ((String) -> Unit)? = null,
     // Stats provider callbacks
     getDurationPlayedBetween: (Long, Long) -> kotlinx.coroutines.flow.Flow<Long>,
     getTrackCountBetween: (Long, Long) -> kotlinx.coroutines.flow.Flow<Int>,
@@ -337,9 +341,8 @@ fun HomeScreen(
         if (rawTopArtists.isNotEmpty()) {
             rawTopArtists
         } else {
-            allSongs
-                .filter { it.displayArtist.isNotBlank() && !it.displayArtist.equals("Unknown Artist", ignoreCase = true) }
-                .groupBy { it.displayArtist.trim() }
+            com.example.util.ArtistUtils.groupSongsByIndividualArtist(allSongs)
+                .filter { (artistName, _) -> !com.example.util.ArtistUtils.isUnknownArtist(artistName) }
                 .map { (artistName, songs) ->
                     ArtistStat(
                         name = artistName,
@@ -1077,6 +1080,10 @@ fun HomeScreen(
                     onOpenAuth = onOpenAuth,
                     waveformStyle = waveformStyle,
                     onSeekTo = onSeekTo,
+                    onGoToAlbum = onGoToAlbum,
+                    onGoToArtist = onGoToArtist,
+                    onOpenAlbum = onOpenAlbum,
+                    onOpenArtist = onOpenArtist,
                     modifier = modifier
                 )
             }
@@ -1127,6 +1134,10 @@ fun HomeScreen(
                     customAvatarUri = customAvatarUri,
                     onOpenAccount = onOpenAccount,
                     onOpenAuth = onOpenAuth,
+                    onGoToAlbum = onGoToAlbum,
+                    onGoToArtist = onGoToArtist,
+                    onOpenAlbum = onOpenAlbum,
+                    onOpenArtist = onOpenArtist,
                     modifier = modifier
                 )
             }
@@ -1178,6 +1189,10 @@ fun HomeScreen(
                     customAvatarUri = customAvatarUri,
                     onOpenAccount = onOpenAccount,
                     onOpenAuth = onOpenAuth,
+                    onGoToAlbum = onGoToAlbum,
+                    onGoToArtist = onGoToArtist,
+                    onOpenAlbum = onOpenAlbum,
+                    onOpenArtist = onOpenArtist,
                     modifier = modifier
                 )
             }
@@ -1443,7 +1458,11 @@ fun HomeScreen(
             onQuickShuffle = onQuickShuffle,
             getDurationPlayedBetween = getDurationPlayedBetween,
             getTrackCountBetween = getTrackCountBetween,
-            getUniqueTrackCountBetween = getUniqueTrackCountBetween
+            getUniqueTrackCountBetween = getUniqueTrackCountBetween,
+            onGoToAlbum = onGoToAlbum,
+            onGoToArtist = onGoToArtist,
+            onOpenAlbum = onOpenAlbum,
+            onOpenArtist = onOpenArtist
         )
 
         // Empty state call to action when no music history is present

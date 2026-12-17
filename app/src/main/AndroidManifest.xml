@@ -70,6 +70,27 @@
             </intent-filter>
         </activity>
 
+        <activity
+            android:name=".ExternalAudioPlayerActivity"
+            android:exported="true"
+            android:excludeFromRecents="true"
+            android:launchMode="singleTop"
+            android:taskAffinity="com.example.externalaudio"
+            android:theme="@style/Theme.OffGrid.ExternalAudioOverlay">
+            <intent-filter>
+                <action android:name="android.intent.action.VIEW" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <category android:name="android.intent.category.BROWSABLE" />
+                <data android:scheme="content" />
+                <data android:scheme="file" />
+                <data android:mimeType="audio/*" />
+                <data android:mimeType="application/ogg" />
+                <data android:mimeType="application/x-ogg" />
+                <data android:mimeType="application/flac" />
+                <data android:mimeType="application/x-flac" />
+            </intent-filter>
+        </activity>
+
         <service
             android:name=".service.MusicPlaybackService"
             android:foregroundServiceType="mediaPlayback"
@@ -79,6 +100,11 @@
                 <action android:name="android.intent.action.MEDIA_BUTTON" />
             </intent-filter>
         </service>
+
+        <service
+            android:name=".service.ExternalAudioPlaybackService"
+            android:foregroundServiceType="mediaPlayback"
+            android:exported="false" />
 
         <!-- Firebase Cloud Messaging for Stable Release Update Announcements -->
         <service

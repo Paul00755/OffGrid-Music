@@ -97,6 +97,8 @@ fun PlaylistDetailScreen(
     onPlayAll: ((List<Song>) -> Unit)? = null,
     onDeleteSong: (Song) -> Unit = {},
     onEditTags: ((Song) -> Unit)? = null,
+    onGoToAlbum: ((Song) -> Unit)? = null,
+    onGoToArtist: ((Song) -> Unit)? = null,
     onReorderSongs: ((List<Song>) -> Unit)? = null,
     modifier: Modifier = Modifier
 ) {
@@ -110,8 +112,11 @@ fun PlaylistDetailScreen(
 
     var selectedSortOrder by remember(playlist.id) { mutableStateOf(PlaylistSortOrder.CUSTOM) }
     var isAscending by remember(playlist.id) { mutableStateOf(true) }
+    var isSearchVisible by remember(playlist.id) { mutableStateOf(false) }
+    var searchQuery by remember(playlist.id) { mutableStateOf("") }
     var lastCommittedOrderIds by remember(playlist.id) { mutableStateOf<List<Long>?>(null) }
     val currentPlayingSongId = remember(playbackState.currentSong?.id) { playbackState.currentSong?.id }
+    val isSearchFiltering = searchQuery.isNotBlank()
 
     // Maintain a mutable list of entries for live drag-and-drop reordering with position-independent stable composite keys
     val initialEntries = remember(playlist.id) {
@@ -222,16 +227,26 @@ fun PlaylistDetailScreen(
         }
     }
 
-    val displayEntries by remember(selectedSortOrder, isAscending) {
+    val displayEntries by remember(selectedSortOrder, isAscending, searchQuery) {
         derivedStateOf {
             val snapshot = localEntries.toList()
+            val q = searchQuery.trim()
+            val filtered = if (q.isEmpty()) {
+                snapshot
+            } else {
+                snapshot.filter { entry ->
+                    entry.song.displayTitle.contains(q, ignoreCase = true) ||
+                        entry.song.displayArtist.contains(q, ignoreCase = true) ||
+                        entry.song.displayAlbum.contains(q, ignoreCase = true)
+                }
+            }
             val sorted = when (selectedSortOrder) {
-                PlaylistSortOrder.CUSTOM -> snapshot
-                PlaylistSortOrder.LATEST -> snapshot.sortedByDescending { it.song.dateAdded }
-                PlaylistSortOrder.TITLE -> snapshot.sortedWith(compareBy(String.CASE_INSENSITIVE_ORDER) { it.song.displayTitle })
-                PlaylistSortOrder.ARTIST -> snapshot.sortedWith(compareBy(String.CASE_INSENSITIVE_ORDER) { it.song.displayArtist })
-                PlaylistSortOrder.ALBUM -> snapshot.sortedWith(compareBy(String.CASE_INSENSITIVE_ORDER) { it.song.displayAlbum })
-                PlaylistSortOrder.DURATION -> snapshot.sortedBy { it.song.durationMs }
+                PlaylistSortOrder.CUSTOM -> filtered
+                PlaylistSortOrder.LATEST -> filtered.sortedByDescending { it.song.dateAdded }
+                PlaylistSortOrder.TITLE -> filtered.sortedWith(compareBy(String.CASE_INSENSITIVE_ORDER) { it.song.displayTitle })
+                PlaylistSortOrder.ARTIST -> filtered.sortedWith(compareBy(String.CASE_INSENSITIVE_ORDER) { it.song.displayArtist })
+                PlaylistSortOrder.ALBUM -> filtered.sortedWith(compareBy(String.CASE_INSENSITIVE_ORDER) { it.song.displayAlbum })
+                PlaylistSortOrder.DURATION -> filtered.sortedBy { it.song.durationMs }
             }
             if (!isAscending && selectedSortOrder != PlaylistSortOrder.CUSTOM) {
                 sorted.reversed()
@@ -244,6 +259,9 @@ fun PlaylistDetailScreen(
     val displaySongs by remember {
         derivedStateOf { displayEntries.map { it.song } }
     }
+    val canDragReorder = selectedSortOrder == PlaylistSortOrder.CUSTOM &&
+        !isSearchFiltering &&
+        localEntries.size > 1
 
     // Proactively pre-decode thumbnails ahead of the scroll viewport for 120fps scrolling
     // Keyed on playlist.id, playlistSongs.size, and selectedSortOrder so drag-reordering swaps
@@ -345,8 +363,12 @@ fun PlaylistDetailScreen(
             ),
             verticalArrangement = Arrangement.spacedBy(12.dp)
         ) {
-            // Top Bar
+            // Top Bar + Expandable Inline Search Box
             item(key = "playlist_top_bar") {
+                Column(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalArrangement = Arrangement.spacedBy(10.dp)
+                ) {
                 Row(
                     modifier = Modifier.fillMaxWidth(),
                     horizontalArrangement = Arrangement.SpaceBetween,
@@ -386,7 +408,33 @@ fun PlaylistDetailScreen(
                             .padding(horizontal = 8.dp)
                     )
 
-                    Box {
+                    Row(
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        IconButton(
+                            onClick = {
+                                if (isSearchVisible) {
+                                    searchQuery = ""
+                                    isSearchVisible = false
+                                } else {
+                                    isSearchVisible = true
+                                }
+                            },
+                            modifier = Modifier
+                                .size(40.dp)
+                                .clip(CircleShape)
+                                .background(if (isSearchVisible || isSearchFiltering) BentoPrimary.copy(alpha = 0.2f) else BentoCardDarkPurple)
+                                .testTag("playlist_search_toggle_button")
+                        ) {
+                            Icon(
+                                imageVector = if (isSearchVisible) Icons.Default.Close else Icons.Default.Search,
+                                contentDescription = if (isSearchVisible) "Close Search" else "Search Tracks",
+                                tint = if (isSearchVisible || isSearchFiltering) BentoPrimary else BentoTextPrimary
+                            )
+                        }
+
+                        Box {
                         IconButton(
                             onClick = { showOptionsMenu = true },
                             modifier = Modifier
@@ -420,6 +468,43 @@ fun PlaylistDetailScreen(
                                 fontWeight = FontWeight.Bold,
                                 letterSpacing = 0.9.sp,
                                 modifier = Modifier.padding(horizontal = 16.dp, vertical = 8.dp)
+                            )
+                            DropdownMenuItem(
+                                text = {
+                                    Text(
+                                        text = if (isSearchVisible) "Hide Search Box" else "Search Tracks",
+                                        color = BentoTextPrimary,
+                                        fontSize = 14.sp,
+                                        fontWeight = FontWeight.Medium
+                                    )
+                                },
+                                leadingIcon = {
+                                    Box(
+                                        modifier = Modifier
+                                            .size(32.dp)
+                                            .clip(RoundedCornerShape(10.dp))
+                                            .background(BentoPrimary.copy(alpha = 0.14f)),
+                                        contentAlignment = Alignment.Center
+                                    ) {
+                                        Icon(
+                                            imageVector = Icons.Default.Search,
+                                            contentDescription = null,
+                                            tint = BentoPrimary,
+                                            modifier = Modifier.size(18.dp)
+                                        )
+                                    }
+                                },
+                                contentPadding = PaddingValues(horizontal = 14.dp, vertical = 6.dp),
+                                modifier = Modifier.testTag("playlist_menu_search"),
+                                onClick = {
+                                    showOptionsMenu = false
+                                    if (isSearchVisible) {
+                                        searchQuery = ""
+                                        isSearchVisible = false
+                                    } else {
+                                        isSearchVisible = true
+                                    }
+                                }
                             )
                             DropdownMenuItem(
                                 text = {
@@ -629,7 +714,68 @@ fun PlaylistDetailScreen(
                                 }
                             )
                         }
+                        }
                     }
+                }
+
+                androidx.compose.animation.AnimatedVisibility(
+                    visible = isSearchVisible || isSearchFiltering
+                ) {
+                    OutlinedTextField(
+                        value = searchQuery,
+                        onValueChange = { searchQuery = it },
+                        placeholder = {
+                            Text(
+                                text = "Search tracks in ${playlist.name}...",
+                                color = BentoTextSecondary,
+                                fontSize = 13.5.sp,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                        },
+                        leadingIcon = {
+                            Icon(
+                                imageVector = Icons.Default.Search,
+                                contentDescription = null,
+                                tint = BentoPrimary,
+                                modifier = Modifier.size(19.dp)
+                            )
+                        },
+                        trailingIcon = {
+                            if (searchQuery.isNotEmpty() || isSearchVisible) {
+                                IconButton(
+                                    onClick = {
+                                        if (searchQuery.isNotEmpty()) {
+                                            searchQuery = ""
+                                        } else {
+                                            isSearchVisible = false
+                                        }
+                                    }
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Default.Close,
+                                        contentDescription = "Clear search",
+                                        tint = BentoTextSecondary,
+                                        modifier = Modifier.size(18.dp)
+                                    )
+                                }
+                            }
+                        },
+                        singleLine = true,
+                        shape = RoundedCornerShape(14.dp),
+                        colors = OutlinedTextFieldDefaults.colors(
+                            focusedTextColor = BentoTextPrimary,
+                            unfocusedTextColor = BentoTextPrimary,
+                            focusedContainerColor = BentoCardSurface,
+                            unfocusedContainerColor = BentoCardSurface,
+                            focusedBorderColor = BentoPrimary,
+                            unfocusedBorderColor = BentoBorder.copy(alpha = 0.45f)
+                        ),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .testTag("playlist_inline_search_input")
+                    )
+                }
                 }
             }
 
@@ -805,7 +951,7 @@ fun PlaylistDetailScreen(
                                     }
                                 } else {
                                     Text(
-                                        text = "Drag ≡ handle to reorder",
+                                        text = if (isSearchFiltering) "Clear search to drag-reorder" else "Drag ≡ handle to reorder",
                                         fontSize = 11.5.sp,
                                         color = BentoTextSecondary
                                     )
@@ -863,23 +1009,32 @@ fun PlaylistDetailScreen(
                             .padding(32.dp),
                         contentAlignment = Alignment.Center
                     ) {
-                        Text(
-                            text = "No songs in this playlist yet.",
-                            fontSize = 14.sp,
-                            color = BentoTextSecondary
-                        )
+                        Column(
+                            horizontalAlignment = Alignment.CenterHorizontally,
+                            verticalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            Text(
+                                text = if (isSearchFiltering) "No tracks match \"${searchQuery.trim()}\"" else "No songs in this playlist yet.",
+                                fontSize = 14.sp,
+                                color = BentoTextSecondary
+                            )
+                            if (isSearchFiltering) {
+                                TextButton(onClick = { searchQuery = "" }) {
+                                    Text("Clear Search", color = BentoPrimary, fontWeight = FontWeight.Bold)
+                                }
+                            }
+                        }
                     }
                 }
             } else {
                 itemsIndexed(
-                    items = if (selectedSortOrder == PlaylistSortOrder.CUSTOM) localEntries else displayEntries,
+                    items = if (canDragReorder) localEntries else displayEntries,
                     key = { _, entry -> entry.stableKey },
                     contentType = { _, _ -> "playlist_song_item" }
                 ) { index, entry ->
                     val song = entry.song
-                    val isCustomOrder = selectedSortOrder == PlaylistSortOrder.CUSTOM
-                    val isCurrentSong = currentPlayingSongId == song.id
-                    val isDragging = isCustomOrder && (
+                    val isCurrentSong = song.id == currentPlayingSongId
+                    val isDragging = canDragReorder && (
                         reorderableState.draggedKey == entry.stableKey ||
                             (reorderableState.draggedKey == null && reorderableState.draggedIndex == index)
                         )
@@ -943,14 +1098,14 @@ fun PlaylistDetailScreen(
                                 .clickable(
                                     enabled = !reorderableState.isDragging && !reorderableState.isSettling
                                 ) {
-                                    val playQueue = if (isCustomOrder) localEntries.map { it.song } else displaySongs
+                                    val playQueue = if (canDragReorder) localEntries.map { it.song } else displaySongs
                                     onSongClick(song, playQueue)
                                 }
                                 .padding(horizontal = 8.dp, vertical = 7.dp),
                             verticalAlignment = Alignment.CenterVertically
                         ) {
                             // Interactive Drag Handle (exact Up-Next Queue technique)
-                            if (isCustomOrder) {
+                            if (canDragReorder) {
                                 Box(
                                     modifier = Modifier
                                         .size(40.dp)
@@ -1090,6 +1245,8 @@ fun PlaylistDetailScreen(
             onAddToPlaylist = { songForAddToPlaylist = menuSong },
             onRemoveFromPlaylist = { onRemoveSongFromPlaylist(playlist.id, menuSong.id) },
             onEditTags = if (onEditTags != null) { { onEditTags(menuSong) } } else null,
+            onGoToAlbum = onGoToAlbum?.let { cb -> { cb(menuSong) } },
+            onGoToArtist = onGoToArtist?.let { cb -> { cb(menuSong) } },
             onDeleteSong = { onDeleteSong(menuSong) }
         )
     }

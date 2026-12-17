@@ -98,6 +98,8 @@ fun NowPlayingVinylTurntable(
     forwardSeconds: Int = 10,
     onSeekBackward: () -> Unit = {},
     onSeekForward: () -> Unit = {},
+    showCurrentLyricLineInNowPlaying: Boolean = false,
+    lyricsSyncOffsetMs: Long = 0L,
     modifier: Modifier = Modifier
 ) {
     val song = playbackState.currentSong ?: return
@@ -229,17 +231,26 @@ fun NowPlayingVinylTurntable(
         val adaptiveMetrics = LocalAdaptiveMetrics.current
         val effectiveDenseVinyl = isDenseLayout || adaptiveMetrics.isShortScreen
         val vinylHorizontalPad = if (adaptiveMetrics.isCompactNarrow) 14.dp else 22.dp
-        Column(
-            modifier = Modifier
-                .align(Alignment.Center)
-                .widthIn(max = adaptiveMetrics.playerContentMaxWidth)
-                .fillMaxSize()
-                .statusBarsPadding()
-                .navigationBarsPadding()
-                .padding(horizontal = vinylHorizontalPad, vertical = if (effectiveDenseVinyl) 4.dp else 10.dp),
-            horizontalAlignment = Alignment.CenterHorizontally,
-            verticalArrangement = Arrangement.spacedBy(if (effectiveDenseVinyl) 6.dp else 12.dp)
+        BoxWithConstraints(
+            modifier = Modifier.fillMaxSize(),
+            contentAlignment = Alignment.Center
         ) {
+            val containerMaxHeight = maxHeight
+            val hasSpaceForCurrentLyric = showCurrentLyricLineInNowPlaying &&
+                !adaptiveMetrics.isShortScreen &&
+                !effectiveDenseVinyl &&
+                containerMaxHeight >= 620.dp
+            Column(
+                modifier = Modifier
+                    .align(Alignment.Center)
+                    .widthIn(max = adaptiveMetrics.playerContentMaxWidth)
+                    .fillMaxSize()
+                    .statusBarsPadding()
+                    .navigationBarsPadding()
+                    .padding(horizontal = vinylHorizontalPad, vertical = if (effectiveDenseVinyl) 4.dp else 10.dp),
+                horizontalAlignment = Alignment.CenterHorizontally,
+                verticalArrangement = Arrangement.spacedBy(if (effectiveDenseVinyl) 6.dp else 12.dp)
+            ) {
             // 1. Minimal Audiophile Header
             Row(
                 modifier = Modifier.fillMaxWidth(),
@@ -837,6 +848,23 @@ fun NowPlayingVinylTurntable(
                     }
                 }
 
+                com.example.ui.components.NowPlayingCurrentLyricBanner(
+                    enabled = showCurrentLyricLineInNowPlaying,
+                    hasSufficientSpace = hasSpaceForCurrentLyric,
+                    currentLyrics = currentLyrics,
+                    positionMs = positionMs,
+                    playbackPositionFlow = playbackPositionFlow,
+                    lyricsSyncOffsetMs = lyricsSyncOffsetMs,
+                    onClick = {
+                        HapticUtils.performClickHaptic(context)
+                        onOpenLyricsSheet()
+                    },
+                    inkColor = inkPrimary,
+                    accentColor = luminousAccent,
+                    containerColor = frostedSurface,
+                    modifier = Modifier.fillMaxWidth()
+                )
+
                 // Waveform Scrubber + Timestamps
                 Column(
                     modifier = Modifier.fillMaxWidth(),
@@ -1085,6 +1113,7 @@ fun NowPlayingVinylTurntable(
                     )
                 }
             }
+        }
         }
     }
 }

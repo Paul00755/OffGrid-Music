@@ -88,6 +88,8 @@ fun NowPlayingNeonWaveform(
     forwardSeconds: Int = 10,
     onSeekBackward: () -> Unit = {},
     onSeekForward: () -> Unit = {},
+    showCurrentLyricLineInNowPlaying: Boolean = false,
+    lyricsSyncOffsetMs: Long = 0L,
     modifier: Modifier = Modifier
 ) {
     val song = playbackState.currentSong ?: return
@@ -212,16 +214,25 @@ fun NowPlayingNeonWaveform(
         val adaptiveMetrics = LocalAdaptiveMetrics.current
         val isDenseNeon = (showSeekButtons && showVolumeBar) || adaptiveMetrics.isShortScreen
         val neonHorizontalPad = if (adaptiveMetrics.isCompactNarrow) 16.dp else 24.dp
-        Column(
-            modifier = Modifier
-                .fillMaxSize()
-                .widthIn(max = adaptiveMetrics.playerContentMaxWidth)
-                .statusBarsPadding()
-                .navigationBarsPadding()
-                .padding(horizontal = neonHorizontalPad, vertical = if (isDenseNeon) 6.dp else 10.dp),
-            horizontalAlignment = Alignment.CenterHorizontally,
-            verticalArrangement = Arrangement.spacedBy(if (isDenseNeon) 4.dp else 8.dp)
+        BoxWithConstraints(
+            modifier = Modifier.fillMaxSize(),
+            contentAlignment = Alignment.Center
         ) {
+            val containerMaxHeight = maxHeight
+            val hasSpaceForCurrentLyric = showCurrentLyricLineInNowPlaying &&
+                !adaptiveMetrics.isShortScreen &&
+                !isDenseNeon &&
+                containerMaxHeight >= 600.dp
+            Column(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .widthIn(max = adaptiveMetrics.playerContentMaxWidth)
+                    .statusBarsPadding()
+                    .navigationBarsPadding()
+                    .padding(horizontal = neonHorizontalPad, vertical = if (isDenseNeon) 6.dp else 10.dp),
+                horizontalAlignment = Alignment.CenterHorizontally,
+                verticalArrangement = Arrangement.spacedBy(if (isDenseNeon) 4.dp else 8.dp)
+            ) {
             val effectiveCasting = isCastingToTv || audioRouteInfo.type == com.example.util.AudioDeviceType.TV_CAST
             // Subtle Top Handle & Collapse Affordance (+ Playing in TV status pill when casting)
             Box(
@@ -405,6 +416,25 @@ fun NowPlayingNeonWaveform(
                     )
                 }
             }
+
+            com.example.ui.components.NowPlayingCurrentLyricBanner(
+                enabled = showCurrentLyricLineInNowPlaying,
+                hasSufficientSpace = hasSpaceForCurrentLyric,
+                currentLyrics = currentLyrics,
+                positionMs = livePositionMs,
+                playbackPositionFlow = playbackPositionFlow,
+                lyricsSyncOffsetMs = lyricsSyncOffsetMs,
+                onClick = {
+                    HapticUtils.performClickHaptic(context)
+                    onOpenLyricsSheet()
+                },
+                inkColor = primaryInk,
+                accentColor = harmonizedTopAccent,
+                containerColor = Color.White.copy(alpha = 0.14f),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 8.dp)
+            )
 
             // Borderless Spacious 5-Icon Transport Row (Shuffle | FastRewind | Play/Pause | FastForward | Favorite)
             Row(
@@ -648,6 +678,7 @@ fun NowPlayingNeonWaveform(
                     )
                 }
             }
+        }
         }
     }
 }

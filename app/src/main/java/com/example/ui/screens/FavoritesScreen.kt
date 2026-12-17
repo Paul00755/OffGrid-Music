@@ -60,6 +60,8 @@ fun FavoritesScreen(
     onAddToPlaylist: (Song) -> Unit = {},
     onDeleteSong: (Song) -> Unit = {},
     onEditTags: ((Song) -> Unit)? = null,
+    onGoToAlbum: ((Song) -> Unit)? = null,
+    onGoToArtist: ((Song) -> Unit)? = null,
     modifier: Modifier = Modifier
 ) {
     val context = LocalContext.current
@@ -717,6 +719,8 @@ fun FavoritesScreen(
                 onAddToPlaylist = { onAddToPlaylist(menuSong) },
                 onFavoriteToggle = { onFavoriteToggle(menuSong) },
                 onEditTags = if (onEditTags != null) { { onEditTags(menuSong) } } else null,
+                onGoToAlbum = onGoToAlbum?.let { cb -> { cb(menuSong) } },
+                onGoToArtist = onGoToArtist?.let { cb -> { cb(menuSong) } },
                 onDeleteSong = { onDeleteSong(menuSong) }
             )
         }

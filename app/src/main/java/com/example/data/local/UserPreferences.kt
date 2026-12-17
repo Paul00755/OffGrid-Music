@@ -134,6 +134,7 @@ class UserPreferencesRepository(private val context: Context) {
         val LYRICS_LAYOUT = stringPreferencesKey("lyrics_layout") // "CLASSIC_DEFAULT", "FLUID_GLOW", "KARAOKE_SPOTLIGHT", "EDITORIAL_TIMELINE"
         val SHOW_NOW_PLAYING_VOLUME_BAR = booleanPreferencesKey("show_now_playing_volume_bar")
         val SHOW_ADVANCED_SONG_INFO = booleanPreferencesKey("show_advanced_song_info")
+        val SHOW_CURRENT_LYRIC_LINE_IN_NOW_PLAYING = booleanPreferencesKey("show_current_lyric_line_in_now_playing")
         val SHOW_NOW_PLAYING_SEEK_BUTTONS = booleanPreferencesKey("show_now_playing_seek_buttons")
         val NOW_PLAYING_BACKWARD_SECONDS = intPreferencesKey("now_playing_backward_seconds")
         val NOW_PLAYING_FORWARD_SECONDS = intPreferencesKey("now_playing_forward_seconds")
@@ -459,6 +460,7 @@ class UserPreferencesRepository(private val context: Context) {
             lyricsLayout = prefs[PreferenceKeys.LYRICS_LAYOUT] ?: readStringCached("lyrics_layout", "FLUID_GLOW"),
             showNowPlayingVolumeBar = prefs[PreferenceKeys.SHOW_NOW_PLAYING_VOLUME_BAR] ?: readBoolCached("show_now_playing_volume_bar", false),
             showAdvancedSongInfo = prefs[PreferenceKeys.SHOW_ADVANCED_SONG_INFO] ?: readBoolCached("show_advanced_song_info", false),
+            showCurrentLyricLineInNowPlaying = prefs[PreferenceKeys.SHOW_CURRENT_LYRIC_LINE_IN_NOW_PLAYING] ?: readBoolCached("show_current_lyric_line_in_now_playing", false),
             showNowPlayingSeekButtons = prefs[PreferenceKeys.SHOW_NOW_PLAYING_SEEK_BUTTONS] ?: readBoolCached("show_now_playing_seek_buttons", false),
             nowPlayingBackwardSeconds = sanitizeSeekIntervalSeconds(prefs[PreferenceKeys.NOW_PLAYING_BACKWARD_SECONDS] ?: readIntCached("now_playing_backward_seconds", 10)),
             nowPlayingForwardSeconds = sanitizeSeekIntervalSeconds(prefs[PreferenceKeys.NOW_PLAYING_FORWARD_SECONDS] ?: readIntCached("now_playing_forward_seconds", 10)),
@@ -563,6 +565,7 @@ class UserPreferencesRepository(private val context: Context) {
                 prefs[PreferenceKeys.LYRICS_LAYOUT] = cloud.lyricsLayout
                 prefs[PreferenceKeys.SHOW_NOW_PLAYING_VOLUME_BAR] = cloud.showNowPlayingVolumeBar
                 prefs[PreferenceKeys.SHOW_ADVANCED_SONG_INFO] = cloud.showAdvancedSongInfo
+                prefs[PreferenceKeys.SHOW_CURRENT_LYRIC_LINE_IN_NOW_PLAYING] = cloud.showCurrentLyricLineInNowPlaying
                 prefs[PreferenceKeys.SHOW_NOW_PLAYING_SEEK_BUTTONS] = cloud.showNowPlayingSeekButtons
                 prefs[PreferenceKeys.NOW_PLAYING_BACKWARD_SECONDS] = sanitizeSeekIntervalSeconds(cloud.nowPlayingBackwardSeconds)
                 prefs[PreferenceKeys.NOW_PLAYING_FORWARD_SECONDS] = sanitizeSeekIntervalSeconds(cloud.nowPlayingForwardSeconds)
@@ -677,6 +680,7 @@ class UserPreferencesRepository(private val context: Context) {
                         .putString("pref_lyrics_layout", cloud.lyricsLayout)
                         .putBoolean("pref_show_now_playing_volume_bar", cloud.showNowPlayingVolumeBar)
                         .putBoolean("pref_show_advanced_song_info", cloud.showAdvancedSongInfo)
+                        .putBoolean("pref_show_current_lyric_line_in_now_playing", cloud.showCurrentLyricLineInNowPlaying)
                         .putBoolean("pref_show_now_playing_seek_buttons", cloud.showNowPlayingSeekButtons)
                         .putInt("pref_now_playing_backward_seconds", sanitizeSeekIntervalSeconds(cloud.nowPlayingBackwardSeconds))
                         .putInt("pref_now_playing_forward_seconds", sanitizeSeekIntervalSeconds(cloud.nowPlayingForwardSeconds))
@@ -1210,6 +1214,13 @@ class UserPreferencesRepository(private val context: Context) {
         prefs[PreferenceKeys.SHOW_ADVANCED_SONG_INFO] ?: readBoolCached("show_advanced_song_info", false)
     }
     fun getShowAdvancedSongInfoSync(): Boolean = readBoolCached("show_advanced_song_info", false)
+
+    val showCurrentLyricLineInNowPlaying: Flow<Boolean> = safeData.map { prefs ->
+        prefs[PreferenceKeys.SHOW_CURRENT_LYRIC_LINE_IN_NOW_PLAYING]
+            ?: readBoolCached("show_current_lyric_line_in_now_playing", false)
+    }
+    fun getShowCurrentLyricLineInNowPlayingSync(): Boolean =
+        readBoolCached("show_current_lyric_line_in_now_playing", false)
 
     private fun sanitizeSeekIntervalSeconds(seconds: Int): Int =
         if (seconds == 5 || seconds == 10 || seconds == 15 || seconds == 30) seconds else 10
@@ -2515,6 +2526,15 @@ class UserPreferencesRepository(private val context: Context) {
         }
     }
 
+    suspend fun setShowCurrentLyricLineInNowPlaying(enabled: Boolean) {
+        val now = System.currentTimeMillis()
+        writeBoolCached("show_current_lyric_line_in_now_playing", enabled, now)
+        context.dataStore.edit { prefs ->
+            prefs[PreferenceKeys.SHOW_CURRENT_LYRIC_LINE_IN_NOW_PLAYING] = enabled
+            prefs[PreferenceKeys.SETTINGS_LAST_UPDATED_AT] = now
+        }
+    }
+
     suspend fun setShowNowPlayingSeekButtons(enabled: Boolean) {
         val now = System.currentTimeMillis()
         writeBoolCached("show_now_playing_seek_buttons", enabled, now)
@@ -3150,6 +3170,7 @@ class UserPreferencesRepository(private val context: Context) {
             prefs[PreferenceKeys.LYRICS_LAYOUT] = "FLUID_GLOW"
             prefs[PreferenceKeys.SHOW_NOW_PLAYING_VOLUME_BAR] = false
             prefs[PreferenceKeys.SHOW_ADVANCED_SONG_INFO] = false
+            prefs[PreferenceKeys.SHOW_CURRENT_LYRIC_LINE_IN_NOW_PLAYING] = false
             prefs[PreferenceKeys.SHOW_NOW_PLAYING_SEEK_BUTTONS] = false
             prefs[PreferenceKeys.NOW_PLAYING_BACKWARD_SECONDS] = 10
             prefs[PreferenceKeys.NOW_PLAYING_FORWARD_SECONDS] = 10

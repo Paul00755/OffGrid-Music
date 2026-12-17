@@ -15,6 +15,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.HelpOutline
+import androidx.compose.material.icons.automirrored.filled.ScreenShare
 import androidx.compose.material.icons.automirrored.filled.VolumeDown
 import androidx.compose.material.icons.automirrored.filled.VolumeUp
 import androidx.compose.material.icons.filled.*
@@ -481,7 +482,7 @@ private fun CastDevicesMainContent(
                         onClick = {
                             if (isSelected && castState.isConnected) {
                                 onDisconnectCast()
-                            } else {
+                            } else if (!isConnectingThis) {
                                 onSelectCastDevice(device)
                             }
                         }
@@ -577,7 +578,7 @@ private fun CastDevicesMainContent(
                 verticalAlignment = Alignment.CenterVertically
             ) {
                 Icon(
-                    imageVector = Icons.Default.ScreenShare,
+                    imageVector = Icons.AutoMirrored.Filled.ScreenShare,
                     contentDescription = "System Cast",
                     tint = BentoTextSecondary,
                     modifier = Modifier.size(19.dp)

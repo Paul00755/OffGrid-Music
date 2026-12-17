@@ -315,6 +315,17 @@ class MainActivity : ComponentActivity() {
                     val signInSyncWorkflowState by viewModel.signInSyncWorkflowState.collectAsStateWithLifecycle()
                     val updateCheckResult by viewModel.updateCheckResult.collectAsStateWithLifecycle()
                     val forceShowUpdateDialog by viewModel.forceShowUpdateDialog.collectAsStateWithLifecycle()
+                    val selectedAlbumPage by viewModel.selectedAlbumPage.collectAsStateWithLifecycle()
+                    val selectedArtistPage by viewModel.selectedArtistPage.collectAsStateWithLifecycle()
+                    val selectedArtistAboutName by viewModel.selectedArtistAboutName.collectAsStateWithLifecycle()
+                    val artistChooserForSong by viewModel.artistChooserForSong.collectAsStateWithLifecycle()
+                    var artistOpenedAfterAlbum by remember { mutableStateOf(false) }
+                    LaunchedEffect(selectedArtistPage) {
+                        if (selectedArtistPage != null) artistOpenedAfterAlbum = true
+                    }
+                    LaunchedEffect(selectedAlbumPage) {
+                        if (selectedAlbumPage != null) artistOpenedAfterAlbum = false
+                    }
 
                     LaunchedEffect(signInSyncWorkflowState) {
                         val completed = signInSyncWorkflowState as? com.example.data.sync.SignInSyncWorkflowState.Completed
@@ -408,6 +419,16 @@ class MainActivity : ComponentActivity() {
                         val selectedSmartVal = viewModel.selectedSmartPlaylist.value
                         if (showNowPlaying) {
                             viewModel.showNowPlaying.value = false
+                        } else if (artistChooserForSong != null) {
+                            viewModel.dismissArtistChooser()
+                        } else if (selectedArtistAboutName != null) {
+                            viewModel.closeArtistAbout()
+                        } else if (artistOpenedAfterAlbum && selectedArtistPage != null) {
+                            viewModel.closeArtistPage()
+                        } else if (selectedAlbumPage != null) {
+                            viewModel.closeAlbumPage()
+                        } else if (selectedArtistPage != null) {
+                            viewModel.closeArtistPage()
                         } else if (showAuthScreen) {
                             viewModel.closeAuthScreen()
                         } else if (showAccountScreen) {
@@ -633,6 +654,9 @@ class MainActivity : ComponentActivity() {
                                                     onTabSelected = {
                                                         viewModel.closeAccountScreen()
                                                         viewModel.closeAuthScreen()
+                                                        viewModel.closeArtistAbout()
+                                                        viewModel.closeAlbumPage()
+                                                        viewModel.closeArtistPage()
                                                         viewModel.selectPlaylist(null)
                                                         viewModel.selectSmartPlaylist(null)
                                                         viewModel.navigateToTab(it)
@@ -740,6 +764,8 @@ class MainActivity : ComponentActivity() {
                                             },
                                             onDeleteSong = { song -> executeDeleteSong(song) },
                                             onEditTags = { songForTagEditing = it },
+                                            onGoToAlbum = { viewModel.openAlbumForSong(it) },
+                                            onGoToArtist = { viewModel.openArtistForSong(it) },
                                             onReorderSongs = { updatedSongs ->
                                                 viewModel.reorderPlaylistSongs(currentPlaylist.id, updatedSongs)
                                             }
@@ -782,7 +808,9 @@ class MainActivity : ComponentActivity() {
                                             onAddToQueue = { viewModel.addToQueue(it) },
                                             onAddToPlaylist = { songForAddToPlaylist = it },
                                             onDeleteSong = { song -> executeDeleteSong(song) },
-                                            onEditTags = { songForTagEditing = it }
+                                            onEditTags = { songForTagEditing = it },
+                                            onGoToAlbum = { viewModel.openAlbumForSong(it) },
+                                            onGoToArtist = { viewModel.openArtistForSong(it) }
                                         )
                                     } else {
                                         when (selectedTab) {
@@ -816,6 +844,10 @@ class MainActivity : ComponentActivity() {
                                                 onAddToPlaylist = { songForAddToPlaylist = it },
                                                 onDeleteSong = { song -> executeDeleteSong(song) },
                                                 onEditTags = { songForTagEditing = it },
+                                                onGoToAlbum = { viewModel.openAlbumForSong(it) },
+                                                onGoToArtist = { viewModel.openArtistForSong(it) },
+                                                onOpenAlbum = { albumName -> viewModel.openAlbumPage(albumName) },
+                                                onOpenArtist = { artistName -> viewModel.openArtistPage(artistName) },
                                                 getDurationPlayedBetween = { start, end -> viewModel.getTotalDurationPlayedBetween(start, end) },
                                                 getTrackCountBetween = { start, end -> viewModel.getTrackCountBetween(start, end) },
                                                 getUniqueTrackCountBetween = { start, end -> viewModel.getUniqueTrackCountBetween(start, end) },
@@ -868,6 +900,10 @@ class MainActivity : ComponentActivity() {
                                                 onCreateNewPlaylist = { name -> viewModel.createPlaylist(name) },
                                                 onDeleteSong = { song -> executeDeleteSong(song) },
                                                 onEditTags = { songForTagEditing = it },
+                                                onGoToAlbum = { viewModel.openAlbumForSong(it) },
+                                                onGoToArtist = { viewModel.openArtistForSong(it) },
+                                                onOpenAlbum = { albumName, songs -> viewModel.openAlbumPage(albumName, songs) },
+                                                onOpenArtist = { artistName, songs -> viewModel.openArtistPage(artistName, songs) },
                                                 allPlaylists = allPlaylists,
                                                 onGetPlaylistsContainingSong = { viewModel.getPlaylistsContainingSong(it) },
                                                 onRemoveFromPlaylist = { playlistId, songId -> viewModel.removeSongFromPlaylist(playlistId, songId) },
@@ -970,6 +1006,10 @@ class MainActivity : ComponentActivity() {
                                                 onAddToPlaylist = { songForAddToPlaylist = it },
                                                 onDeleteSong = { song -> executeDeleteSong(song) },
                                                 onEditTags = { songForTagEditing = it },
+                                                onGoToAlbum = { viewModel.openAlbumForSong(it) },
+                                                onGoToArtist = { viewModel.openArtistForSong(it) },
+                                                onOpenAlbum = { albumName, songs -> viewModel.openAlbumPage(albumName, songs) },
+                                                onOpenArtist = { artistName, songs -> viewModel.openArtistPage(artistName, songs) },
                                                 onOpenSettings = { viewModel.openSettings() },
                                                 onOpenFavorites = { viewModel.navigateToTab(NavTab.FAVORITES) },
                                                 onBackClick = {
@@ -977,7 +1017,18 @@ class MainActivity : ComponentActivity() {
                                                         viewModel.selectedTab.value = NavTab.HOME
                                                     }
                                                 },
-                                                autoOpenKeyboard = autoOpenSearchKeyboard
+                                                autoOpenKeyboard = autoOpenSearchKeyboard,
+                                                suppressKeyboard = showNowPlaying ||
+                                                    showCastSheet ||
+                                                    songForAddToPlaylist != null ||
+                                                    songForTagEditing != null ||
+                                                    selectedAlbumPage != null ||
+                                                    selectedArtistPage != null ||
+                                                    selectedArtistAboutName != null ||
+                                                    artistChooserForSong != null ||
+                                                    showAuthScreen ||
+                                                    showAccountScreen ||
+                                                    showStoragePermissionDialog
                                             )
                                             NavTab.FAVORITES -> FavoritesScreen(
                                                 favoriteSongs = favoriteSongs,
@@ -1005,7 +1056,9 @@ class MainActivity : ComponentActivity() {
                                                 onAddToQueue = { viewModel.addToQueue(it) },
                                                 onAddToPlaylist = { songForAddToPlaylist = it },
                                                 onDeleteSong = { song -> executeDeleteSong(song) },
-                                                onEditTags = { songForTagEditing = it }
+                                                onEditTags = { songForTagEditing = it },
+                                                onGoToAlbum = { viewModel.openAlbumForSong(it) },
+                                                onGoToArtist = { viewModel.openArtistForSong(it) }
                                             )
                                             NavTab.RECENTLY_PLAYED -> RecentlyPlayedScreen(
                                                 recentlyPlayedSongs = recentlyPlayed,
@@ -1021,6 +1074,8 @@ class MainActivity : ComponentActivity() {
                                                 onAddToPlaylist = { songForAddToPlaylist = it },
                                                 onDeleteSong = { song -> executeDeleteSong(song) },
                                                 onEditTags = { songForTagEditing = it },
+                                                onGoToAlbum = { viewModel.openAlbumForSong(it) },
+                                                onGoToArtist = { viewModel.openArtistForSong(it) },
                                                 dailyStats = dailyStats7Days,
                                                 onOpenStatsDetail = { viewModel.navigateToTab(NavTab.STATS_DETAIL) }
                                             )
@@ -1094,6 +1149,7 @@ class MainActivity : ComponentActivity() {
                                 val currentLyricsOffsetMs by viewModel.currentLyricsOffsetMs.collectAsStateWithLifecycle()
                                 val showNowPlayingVolumeBar by viewModel.showNowPlayingVolumeBar.collectAsStateWithLifecycle()
                                 val showAdvancedSongInfo by viewModel.showAdvancedSongInfo.collectAsStateWithLifecycle()
+                                val showCurrentLyricLineInNowPlaying by viewModel.showCurrentLyricLineInNowPlaying.collectAsStateWithLifecycle()
                                 val showRemainingTime by viewModel.showRemainingTime.collectAsStateWithLifecycle()
                                 val showNowPlayingSeekButtons by viewModel.showNowPlayingSeekButtons.collectAsStateWithLifecycle()
                                 val nowPlayingBackwardSeconds by viewModel.nowPlayingBackwardSeconds.collectAsStateWithLifecycle()
@@ -1127,6 +1183,7 @@ class MainActivity : ComponentActivity() {
                                     lyricsLayout = lyricsLayout,
                                     showVolumeBar = showNowPlayingVolumeBar,
                                     showAdvancedSongInfo = showAdvancedSongInfo,
+                                    showCurrentLyricLineInNowPlaying = showCurrentLyricLineInNowPlaying,
                                     showRemainingTime = showRemainingTime,
                                     onToggleShowRemainingTime = { viewModel.toggleShowRemainingTime() },
                                     showSeekButtons = showNowPlayingSeekButtons,
@@ -1193,7 +1250,154 @@ class MainActivity : ComponentActivity() {
                                     onTranslateLyrics = { song, lang -> viewModel.translateLyricsForSong(song, lang) },
                                     onTranscribeAudio = { song, lang -> viewModel.transcribeAudioForSong(song, lang) },
                                     onUndoLyricsChanges = { songId -> viewModel.undoLyricsChanges(songId) },
-                                    onClearTranscribeError = { viewModel.clearTranscribeError() }
+                                    onClearTranscribeError = { viewModel.clearTranscribeError() },
+                                    onCancelTranscribeTranslate = { viewModel.cancelTranscribeOrTranslate() },
+                                    onGoToAlbum = { targetSong ->
+                                        viewModel.showNowPlaying.value = false
+                                        viewModel.openAlbumForSong(targetSong)
+                                    },
+                                    onGoToArtist = { targetSong ->
+                                        viewModel.showNowPlaying.value = false
+                                        viewModel.openArtistForSong(targetSong)
+                                    }
+                                )
+                            }
+
+                            // Dedicated Separate Pages: Album Detail, Artist Detail & Artist About
+                            @Composable
+                            fun RenderAlbumPageOverlay(albumPage: MusicViewModel.AlbumPageSelection) {
+                                com.example.ui.screens.AlbumDetailScreen(
+                                    albumName = albumPage.albumName,
+                                    artistName = albumPage.artistName,
+                                    albumSongs = albumPage.songs,
+                                    playbackState = playbackState,
+                                    onBackClick = { viewModel.closeAlbumPage() },
+                                    onSongClick = { song, queue -> viewModel.playSong(song, queue, sourceContext = "ALBUM") },
+                                    onPlayAll = { queue -> viewModel.playAll(queue, sourceContext = "ALBUM") },
+                                    onShufflePlay = { queue -> viewModel.shuffleAndPlay(queue, sourceContext = "ALBUM") },
+                                    onArtistClick = { targetSong -> viewModel.openArtistForSong(targetSong) },
+                                    onFavoriteToggle = { viewModel.toggleFavorite(it) },
+                                    onPlayNext = { viewModel.playNext(it) },
+                                    onAddToQueue = { viewModel.addToQueue(it) },
+                                    onAddToPlaylist = { songForAddToPlaylist = it },
+                                    onDeleteSong = { executeDeleteSong(it) },
+                                    onEditTags = { songForTagEditing = it },
+                                    onGoToArtist = { targetSong -> viewModel.openArtistForSong(targetSong) }
+                                )
+                            }
+
+                            @Composable
+                            fun RenderArtistPageOverlay(artistPage: MusicViewModel.ArtistPageSelection) {
+                                com.example.ui.screens.ArtistDetailScreen(
+                                    artistName = artistPage.artistName,
+                                    artistSongs = artistPage.songs,
+                                    playbackState = playbackState,
+                                    onBackClick = { viewModel.closeArtistPage() },
+                                    onOpenAbout = { artist -> viewModel.openArtistAbout(artist) },
+                                    onOpenAlbum = { albumTitle, songsForAlbum ->
+                                        viewModel.openAlbumPage(albumName = albumTitle, customSongs = songsForAlbum)
+                                    },
+                                    onOpenArtist = { nextArtist -> viewModel.openArtistPage(nextArtist) },
+                                    onSongClick = { song, queue -> viewModel.playSong(song, queue, sourceContext = "ARTIST") },
+                                    onPlayAll = { queue -> viewModel.playAll(queue, sourceContext = "ARTIST") },
+                                    onShufflePlay = { queue -> viewModel.shuffleAndPlay(queue, sourceContext = "ARTIST") },
+                                    onFavoriteToggle = { viewModel.toggleFavorite(it) },
+                                    onPlayNext = { viewModel.playNext(it) },
+                                    onAddToQueue = { viewModel.addToQueue(it) },
+                                    onAddToPlaylist = { songForAddToPlaylist = it },
+                                    onDeleteSong = { executeDeleteSong(it) },
+                                    onEditTags = { songForTagEditing = it },
+                                    onGoToAlbum = { targetSong -> viewModel.openAlbumForSong(targetSong) },
+                                    onGoToArtist = { targetSong -> viewModel.openArtistForSong(targetSong) }
+                                )
+                            }
+
+                            if (!showNowPlaying) {
+                                if (artistOpenedAfterAlbum) {
+                                    selectedAlbumPage?.let { RenderAlbumPageOverlay(it) }
+                                    selectedArtistPage?.let { RenderArtistPageOverlay(it) }
+                                } else {
+                                    selectedArtistPage?.let { RenderArtistPageOverlay(it) }
+                                    selectedAlbumPage?.let { RenderAlbumPageOverlay(it) }
+                                }
+
+                                selectedArtistAboutName?.let { aboutArtist ->
+                                    val aboutArtistSongs = remember(aboutArtist, allSongs, selectedArtistPage) {
+                                        selectedArtistPage?.takeIf { it.artistName.equals(aboutArtist, ignoreCase = true) }?.songs
+                                            ?: allSongs.filter { com.example.util.ArtistUtils.songMatchesArtist(it.displayArtist, aboutArtist) }
+                                    }
+                                    com.example.ui.screens.ArtistAboutScreen(
+                                        artistName = aboutArtist,
+                                        artistSongs = aboutArtistSongs,
+                                        onBackClick = { viewModel.closeArtistAbout() },
+                                        onOpenAlbum = { albumTitle, songsForAlbum ->
+                                            viewModel.openAlbumPage(albumName = albumTitle, customSongs = songsForAlbum)
+                                        },
+                                        onOpenArtist = { nextArtist -> viewModel.openArtistPage(nextArtist) }
+                                    )
+                                }
+                            }
+
+                            artistChooserForSong?.let { (chooserSong, artists) ->
+                                AlertDialog(
+                                    onDismissRequest = { viewModel.dismissArtistChooser() },
+                                    title = {
+                                        Text(
+                                            text = "Choose Artist",
+                                            color = BentoTextPrimary,
+                                            fontWeight = androidx.compose.ui.text.font.FontWeight.Bold
+                                        )
+                                    },
+                                    text = {
+                                        Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                                            Text(
+                                                text = "Multiple artists appear on \"${chooserSong.displayTitle}\". Select an artist profile to open:",
+                                                fontSize = 13.sp,
+                                                color = BentoTextSecondary
+                                            )
+                                            artists.forEach { individualArtist ->
+                                                Surface(
+                                                    onClick = {
+                                                        viewModel.openArtistPage(
+                                                            artistName = individualArtist,
+                                                            fallbackSong = chooserSong
+                                                        )
+                                                    },
+                                                    shape = androidx.compose.foundation.shape.RoundedCornerShape(14.dp),
+                                                    color = BentoCardDarkPurple,
+                                                    border = androidx.compose.foundation.BorderStroke(1.dp, BentoBorder.copy(alpha = 0.35f)),
+                                                    modifier = Modifier
+                                                        .fillMaxWidth()
+                                                        .defaultMinSize(minHeight = 48.dp)
+                                                ) {
+                                                    Row(
+                                                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
+                                                        verticalAlignment = Alignment.CenterVertically,
+                                                        horizontalArrangement = Arrangement.spacedBy(10.dp)
+                                                    ) {
+                                                        com.example.ui.components.ArtistAvatar(
+                                                            artistName = individualArtist,
+                                                            modifier = Modifier.size(34.dp)
+                                                        )
+                                                        Text(
+                                                            text = individualArtist,
+                                                            color = BentoTextPrimary,
+                                                            fontSize = 14.sp,
+                                                            fontWeight = androidx.compose.ui.text.font.FontWeight.SemiBold,
+                                                            modifier = Modifier.weight(1f)
+                                                        )
+                                                    }
+                                                }
+                                            }
+                                        }
+                                    },
+                                    confirmButton = {
+                                        TextButton(onClick = { viewModel.dismissArtistChooser() }) {
+                                            Text("Cancel", color = BentoTextSecondary)
+                                        }
+                                    },
+                                    containerColor = BentoCardSurface,
+                                    shape = androidx.compose.foundation.shape.RoundedCornerShape(20.dp)
                                 )
                             }
 

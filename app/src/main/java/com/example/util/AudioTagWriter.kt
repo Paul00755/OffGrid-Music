@@ -37,6 +37,7 @@ object AudioTagWriter {
         newYear: Int? = null,
         newTrackNumber: Int? = null
     ): Boolean {
+        invalidateVerifiedSyncForPath(context, songPath)
         var success = false
         val scanPaths = mutableListOf<String>()
         if (songPath.isNotBlank()) scanPaths.add(songPath)
@@ -44,8 +45,9 @@ object AudioTagWriter {
         try {
             val audioFile = File(songPath)
             if (audioFile.exists()) {
+                val originalLastModified = try { audioFile.lastModified() } catch (_: Exception) { 0L }
                 val ext = audioFile.extension.lowercase()
-                if (ext == "mp3") {
+                val fileWriteOk = if (ext == "mp3") {
                     writeMp3Tags(
                         file = audioFile,
                         title = newTitle,
@@ -59,6 +61,8 @@ object AudioTagWriter {
                         contentUriString = contentUriString,
                         context = context
                     )
+                } else {
+                    true
                 }
 
                 // Write/update companion .lrc file if lyrics provided (preserving user offset & cleaning old files)
@@ -68,7 +72,13 @@ object AudioTagWriter {
                 // Save companion artwork image into dedicated .thumbnail directory with unique per-track filename
                 updateCompanionArtworkFile(audioFile, songId, newArtworkUri, context)
 
-                success = true
+                if (originalLastModified > 0L && audioFile.exists()) {
+                    try { audioFile.setLastModified(originalLastModified) } catch (_: Exception) {}
+                }
+
+                if (fileWriteOk) {
+                    success = true
+                }
             }
         } catch (e: Exception) {
             Log.e(TAG, "Error writing physical file tags: ${e.message}", e)
@@ -76,7 +86,7 @@ object AudioTagWriter {
 
         // Update MediaStore columns
         try {
-            updateMediaStoreTags(context, songId, contentUriString, newTitle, newArtist, newAlbum, newGenre, newYear, newTrackNumber)
+            updateMediaStoreTags(context, songId, songPath, contentUriString, newTitle, newArtist, newAlbum, newGenre, newYear, newTrackNumber)
             success = true
         } catch (e: Exception) {
             Log.e(TAG, "Error updating MediaStore tags: ${e.message}", e)
@@ -205,6 +215,7 @@ object AudioTagWriter {
     private fun updateMediaStoreTags(
         context: Context,
         songId: Long,
+        songPath: String,
         contentUriString: String?,
         newTitle: String,
         newArtist: String,
@@ -217,6 +228,7 @@ object AudioTagWriter {
             put(MediaStore.Audio.Media.TITLE, newTitle)
             put(MediaStore.Audio.Media.ARTIST, newArtist)
             put(MediaStore.Audio.Media.ALBUM, newAlbum)
+            @Suppress("DEPRECATION")
             if (newYear != null && newYear > 0) put(MediaStore.Audio.Media.YEAR, newYear)
             if (newTrackNumber != null && newTrackNumber > 0) put(MediaStore.Audio.Media.TRACK, newTrackNumber)
             if (!newGenre.isNullOrBlank() && Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
@@ -232,7 +244,15 @@ object AudioTagWriter {
             } catch (_: Exception) {}
         }
 
-        if (songId > 0) {
+        val resolvedByPath = resolveMediaStoreUriByPath(context, songPath)
+        if (resolvedByPath != null) {
+            try {
+                context.contentResolver.update(resolvedByPath, values, null, null)
+                return
+            } catch (_: Exception) {}
+        }
+
+        if (songId in 1 until 1_000_000_000_000L) {
             try {
                 val mediaStoreUri = ContentUris.withAppendedId(
                     MediaStore.Audio.Media.EXTERNAL_CONTENT_URI,
@@ -242,6 +262,190 @@ object AudioTagWriter {
             } catch (_: Exception) {}
         }
     }
+
+    internal data class Mp3AudioBounds(
+        val audioStart: Long,
+        val audioEnd: Long
+    )
+
+    internal fun findMp3AudioBounds(file: File): Mp3AudioBounds? {
+        val fileLength = file.length()
+        if (fileLength < 10L) return null
+
+        var audioEndOffset = fileLength
+        if (fileLength >= 128L) {
+            try {
+                RandomAccessFile(file, "r").use { raf ->
+                    raf.seek(fileLength - 128L)
+                    val id3v1Header = ByteArray(3)
+                    raf.readFully(id3v1Header)
+                    if (id3v1Header[0] == 'T'.code.toByte() &&
+                        id3v1Header[1] == 'A'.code.toByte() &&
+                        id3v1Header[2] == 'G'.code.toByte()
+                    ) {
+                        audioEndOffset = fileLength - 128L
+                    }
+                }
+            } catch (_: Exception) {}
+        }
+        if (audioEndOffset <= 0L) return null
+
+        var candidateOffset = 0L
+        var bigEndianAltOffset: Long? = null
+        try {
+            FileInputStream(file).use { fis ->
+                val header = ByteArray(10)
+                if (fis.read(header) == 10 &&
+                    header[0] == 'I'.code.toByte() &&
+                    header[1] == 'D'.code.toByte() &&
+                    header[2] == '3'.code.toByte()
+                ) {
+                    val versionMajor = header[3].toInt() and 0xFF
+                    val flags = header[5].toInt() and 0xFF
+                    val syncsafeSize = ((header[6].toInt() and 0x7F) shl 21) or
+                        ((header[7].toInt() and 0x7F) shl 14) or
+                        ((header[8].toInt() and 0x7F) shl 7) or
+                        (header[9].toInt() and 0x7F)
+                    val footerSize = if (versionMajor == 4 && (flags and 0x10) != 0) 10L else 0L
+                    candidateOffset = 10L + syncsafeSize + footerSize
+
+                    if (versionMajor == 3) {
+                        val beSize = ((header[6].toInt() and 0xFF).toLong() shl 24) or
+                            ((header[7].toInt() and 0xFF).toLong() shl 16) or
+                            ((header[8].toInt() and 0xFF).toLong() shl 8) or
+                            (header[9].toInt() and 0xFF).toLong()
+                        val alt = 10L + beSize
+                        if (alt != candidateOffset && alt in 10L until audioEndOffset) {
+                            bigEndianAltOffset = alt
+                        }
+                    }
+                }
+            }
+        } catch (_: Exception) {
+            return null
+        }
+
+        val resolvedStart = try {
+            RandomAccessFile(file, "r").use { raf ->
+                val safeCandidate = candidateOffset.coerceIn(0L, audioEndOffset)
+                // 1. Scan forward from reported ID3 end (handles padding, v2.4 footers, minor junk bytes)
+                scanForMpegAudioStart(raf, safeCandidate, audioEndOffset, maxScanBytes = 256L * 1024L, requireTwoFrames = true)
+                    ?: bigEndianAltOffset?.let { alt ->
+                        scanForMpegAudioStart(raf, alt, audioEndOffset, maxScanBytes = 64L * 1024L, requireTwoFrames = true)
+                    }
+                    // 2. If a previous buggy tag write prepended duplicate ID3 headers, scan up to 2MB from start
+                    ?: scanForMpegAudioStart(raf, 0L, audioEndOffset, maxScanBytes = 2L * 1024L * 1024L, requireTwoFrames = true)
+                    // 3. Fallback for ultra-short clips that only contain a single valid MPEG frame right at candidateOffset
+                    ?: scanForMpegAudioStart(raf, safeCandidate, audioEndOffset, maxScanBytes = 4L * 1024L, requireTwoFrames = false)
+            }
+        } catch (_: Exception) {
+            null
+        } ?: return null
+
+        if (resolvedStart >= audioEndOffset) return null
+        return Mp3AudioBounds(audioStart = resolvedStart, audioEnd = audioEndOffset)
+    }
+
+    private fun scanForMpegAudioStart(
+        raf: RandomAccessFile,
+        startOffset: Long,
+        audioEndOffset: Long,
+        maxScanBytes: Long,
+        requireTwoFrames: Boolean
+    ): Long? {
+        if (startOffset < 0L || startOffset + 4L > audioEndOffset) return null
+        val scanLimit = minOf(audioEndOffset, startOffset + maxScanBytes)
+        val totalWindow = (scanLimit - startOffset).toInt()
+        if (totalWindow < 4) return null
+
+        val chunkSize = minOf(totalWindow + 5120, 64 * 1024)
+        val buffer = ByteArray(chunkSize)
+        var cursor = startOffset
+        while (cursor < scanLimit) {
+            val readLen = minOf(buffer.size.toLong(), audioEndOffset - cursor).toInt()
+            if (readLen < 4) break
+            raf.seek(cursor)
+            raf.readFully(buffer, 0, readLen)
+            val usableEnd = minOf(readLen - 4, (scanLimit - cursor).toInt() - 1)
+            for (i in 0..usableEnd) {
+                val frameLen = parseMpegFrameLength(buffer, i, readLen)
+                if (frameLen <= 0) continue
+                if (!requireTwoFrames) {
+                    return cursor + i
+                }
+                val nextPos = i + frameLen
+                if (nextPos + 4 <= readLen) {
+                    if (parseMpegFrameLength(buffer, nextPos, readLen) > 0) {
+                        return cursor + i
+                    }
+                } else {
+                    val absNext = cursor + nextPos
+                    if (absNext + 4 <= audioEndOffset) {
+                        val nextHdr = ByteArray(4)
+                        val savedPos = cursor
+                        raf.seek(absNext)
+                        raf.readFully(nextHdr)
+                        if (parseMpegFrameLength(nextHdr, 0, 4) > 0) {
+                            return savedPos + i
+                        }
+                    }
+                }
+            }
+            val step = (readLen - 4612).coerceAtLeast(4096)
+            cursor += step
+        }
+        return null
+    }
+
+    private fun parseMpegFrameLength(buf: ByteArray, pos: Int, validLen: Int): Int {
+        if (pos < 0 || pos + 4 > validLen) return -1
+        val b0 = buf[pos].toInt() and 0xFF
+        val b1 = buf[pos + 1].toInt() and 0xFF
+        if (b0 != 0xFF || (b1 and 0xE0) != 0xE0) return -1
+
+        val versionBits = (b1 ushr 3) and 0x03 // 0=2.5, 1=reserved, 2=2, 3=1
+        val layerBits = (b1 ushr 1) and 0x03   // 0=reserved, 1=III, 2=II, 3=I
+        if (versionBits == 1 || layerBits == 0) return -1
+
+        val b2 = buf[pos + 2].toInt() and 0xFF
+        val bitrateIdx = (b2 ushr 4) and 0x0F
+        val sampleRateIdx = (b2 ushr 2) and 0x03
+        val padding = (b2 ushr 1) and 0x01
+        if (bitrateIdx == 0 || bitrateIdx == 15 || sampleRateIdx == 3) return -1
+
+        val bitrateKbps = when {
+            versionBits == 3 && layerBits == 3 -> MPEG1_L1_BITRATES[bitrateIdx]
+            versionBits == 3 && layerBits == 2 -> MPEG1_L2_BITRATES[bitrateIdx]
+            versionBits == 3 && layerBits == 1 -> MPEG1_L3_BITRATES[bitrateIdx]
+            versionBits != 3 && layerBits == 3 -> MPEG2_L1_BITRATES[bitrateIdx]
+            else -> MPEG2_L23_BITRATES[bitrateIdx]
+        }
+        val sampleRate = when (versionBits) {
+            3 -> MPEG1_SAMPLE_RATES[sampleRateIdx]
+            2 -> MPEG2_SAMPLE_RATES[sampleRateIdx]
+            0 -> MPEG25_SAMPLE_RATES[sampleRateIdx]
+            else -> 0
+        }
+        if (bitrateKbps <= 0 || sampleRate <= 0) return -1
+
+        val bitrateBps = bitrateKbps * 1000
+        val frameLength = when {
+            layerBits == 3 -> ((12 * bitrateBps) / sampleRate + padding) * 4
+            versionBits == 3 -> (144 * bitrateBps) / sampleRate + padding
+            layerBits == 2 -> (144 * bitrateBps) / sampleRate + padding
+            else -> (72 * bitrateBps) / sampleRate + padding
+        }
+        return if (frameLength in 24..4608) frameLength else -1
+    }
+
+    private val MPEG1_SAMPLE_RATES = intArrayOf(44100, 48000, 32000, 0)
+    private val MPEG2_SAMPLE_RATES = intArrayOf(22050, 24000, 16000, 0)
+    private val MPEG25_SAMPLE_RATES = intArrayOf(11025, 12000, 8000, 0)
+    private val MPEG1_L1_BITRATES = intArrayOf(0, 32, 64, 96, 128, 160, 192, 224, 256, 288, 320, 352, 384, 416, 448, 0)
+    private val MPEG1_L2_BITRATES = intArrayOf(0, 32, 48, 56, 64, 80, 96, 112, 128, 160, 192, 224, 256, 320, 384, 0)
+    private val MPEG1_L3_BITRATES = intArrayOf(0, 32, 40, 48, 56, 64, 80, 96, 112, 128, 160, 192, 224, 256, 320, 0)
+    private val MPEG2_L1_BITRATES = intArrayOf(0, 32, 48, 56, 64, 80, 96, 112, 128, 144, 160, 176, 192, 224, 256, 0)
+    private val MPEG2_L23_BITRATES = intArrayOf(0, 8, 16, 24, 32, 40, 48, 56, 64, 80, 96, 112, 128, 144, 160, 0)
 
     private fun writeMp3Tags(
         file: File,
@@ -255,42 +459,16 @@ object AudioTagWriter {
         lyrics: String?,
         contentUriString: String?,
         context: Context
-    ) {
-        val fileLength = file.length()
-        if (fileLength < 10) return
-
-        var audioStartOffset = 0L
-        var audioEndOffset = fileLength
-
-        // 1. Check existing ID3v2 header
-        FileInputStream(file).use { fis ->
-            val header = ByteArray(10)
-            val read = fis.read(header)
-            if (read == 10 && header[0] == 'I'.code.toByte() && header[1] == 'D'.code.toByte() && header[2] == '3'.code.toByte()) {
-                val tagSize = ((header[6].toInt() and 0x7F) shl 21) or
-                        ((header[7].toInt() and 0x7F) shl 14) or
-                        ((header[8].toInt() and 0x7F) shl 7) or
-                        (header[9].toInt() and 0x7F)
-                audioStartOffset = 10L + tagSize
-            }
+    ): Boolean {
+        val bounds = findMp3AudioBounds(file)
+        if (bounds == null) {
+            Log.w(TAG, "Refusing to rewrite MP3 without valid MPEG audio stream: ${file.absolutePath}")
+            return false
         }
-
-        // 2. Check existing ID3v1 tag at the end (128 bytes)
-        if (fileLength >= 128) {
-            RandomAccessFile(file, "r").use { raf ->
-                raf.seek(fileLength - 128)
-                val id3v1Header = ByteArray(3)
-                raf.readFully(id3v1Header)
-                if (id3v1Header[0] == 'T'.code.toByte() && id3v1Header[1] == 'A'.code.toByte() && id3v1Header[2] == 'G'.code.toByte()) {
-                    audioEndOffset = fileLength - 128
-                }
-            }
-        }
-
-        if (audioStartOffset >= audioEndOffset) {
-            audioStartOffset = 0L
-            audioEndOffset = fileLength
-        }
+        val audioStartOffset = bounds.audioStart
+        val audioEndOffset = bounds.audioEnd
+        val expectedAudioBytes = audioEndOffset - audioStartOffset
+        if (expectedAudioBytes <= 0L) return false
 
         // 3. Build new ID3v2.3 tag
         val id3v2Bytes = buildId3v23Tag(title, artist, album, genre, year, trackNumber, artworkUri, lyrics, context, file.absolutePath)
@@ -298,56 +476,83 @@ object AudioTagWriter {
         // 4. Build ID3v1 tag
         val id3v1Bytes = buildId3v1Tag(title, artist, album, year, trackNumber)
 
-        // 5. Write to temporary file
-        val tempFile = File(file.parentFile, "${file.name}.tmp_${System.currentTimeMillis()}")
+        // 5. Write to temporary staging file and validate completely before touching original file
+        val stagingDir = file.parentFile?.takeIf { it.exists() && it.canWrite() } ?: context.cacheDir
+        val tempFile = File(stagingDir, "${file.name}.tmp_${System.nanoTime()}")
         var writeSuccess = false
 
         try {
+            var copiedAudioBytes = 0L
             FileOutputStream(tempFile).use { fos ->
                 fos.write(id3v2Bytes)
 
                 RandomAccessFile(file, "r").use { raf ->
                     raf.seek(audioStartOffset)
                     val buffer = ByteArray(64 * 1024)
-                    var bytesRemaining = audioEndOffset - audioStartOffset
-                    while (bytesRemaining > 0) {
+                    var bytesRemaining = expectedAudioBytes
+                    while (bytesRemaining > 0L) {
                         val toRead = minOf(buffer.size.toLong(), bytesRemaining).toInt()
                         val bytesRead = raf.read(buffer, 0, toRead)
                         if (bytesRead <= 0) break
                         fos.write(buffer, 0, bytesRead)
+                        copiedAudioBytes += bytesRead
                         bytesRemaining -= bytesRead
                     }
                 }
 
                 fos.write(id3v1Bytes)
                 fos.flush()
+                try { fos.fd.sync() } catch (_: Exception) {}
             }
 
-            // Replace original file
-            if (tempFile.exists() && tempFile.length() > id3v2Bytes.size) {
-                if (file.delete()) {
-                    writeSuccess = tempFile.renameTo(file)
-                } else {
-                    // Try direct stream copy
-                    FileInputStream(tempFile).use { src ->
-                        FileOutputStream(file).use { dst ->
-                            src.copyTo(dst)
-                            writeSuccess = true
+            val expectedTotalLen = id3v2Bytes.size.toLong() + expectedAudioBytes + id3v1Bytes.size.toLong()
+            val stagedValid = tempFile.exists() &&
+                copiedAudioBytes == expectedAudioBytes &&
+                tempFile.length() == expectedTotalLen
+
+            if (!stagedValid) {
+                Log.w(TAG, "Staged MP3 verification failed (copied=$copiedAudioBytes, expected=$expectedAudioBytes)")
+                return false
+            }
+
+            // CRITICAL: NEVER delete the original file (preserves MediaStore _ID and never loses the track on rename failure).
+            // Overwrite in-place via RandomAccessFile whenever file is writable.
+            if (file.canWrite()) {
+                try {
+                    RandomAccessFile(file, "rw").use { raf ->
+                        raf.seek(0L)
+                        FileInputStream(tempFile).use { src ->
+                            val buf = ByteArray(64 * 1024)
+                            while (true) {
+                                val r = src.read(buf)
+                                if (r <= 0) break
+                                raf.write(buf, 0, r)
+                            }
                         }
+                        raf.setLength(expectedTotalLen)
+                        try { raf.fd.sync() } catch (_: Exception) {}
                     }
-                    tempFile.delete()
+                    writeSuccess = file.exists() && file.length() == expectedTotalLen
+                } catch (e: Exception) {
+                    Log.w(TAG, "In-place MP3 overwrite failed (${e.message}), trying ContentResolver fallback")
                 }
             }
 
             // Fallback via Scoped Storage ContentResolver if file was not writable directly
-            if (!writeSuccess && !contentUriString.isNullOrBlank() && tempFile.exists()) {
+            if (!writeSuccess && !contentUriString.isNullOrBlank()) {
                 try {
                     val uri = Uri.parse(contentUriString)
-                    context.contentResolver.openOutputStream(uri, "wt")?.use { dst ->
+                    val outStream = try {
+                        context.contentResolver.openOutputStream(uri, "rwt")
+                    } catch (_: Exception) {
+                        context.contentResolver.openOutputStream(uri, "wt")
+                    }
+                    outStream?.use { dst ->
                         FileInputStream(tempFile).use { src ->
                             src.copyTo(dst)
-                            writeSuccess = true
                         }
+                        dst.flush()
+                        writeSuccess = true
                     }
                 } catch (_: Exception) {}
             }
@@ -362,6 +567,7 @@ object AudioTagWriter {
         if (!writeSuccess) {
             Log.w(TAG, "Could not rewrite MP3 directly, updated MediaStore metadata.")
         }
+        return writeSuccess
     }
 
     private fun buildId3v23Tag(
@@ -416,8 +622,10 @@ object AudioTagWriter {
         // APIC (Artwork)
         writeArtworkFrame(framesStream, artworkUri, context, fallbackFilePath)
 
+        // Add 256 bytes of ID3v2 padding so future in-place title updates succeed without full file rewrite
         val framesBytes = framesStream.toByteArray()
-        val tagSize = framesBytes.size
+        val paddingBytes = 256
+        val tagSize = framesBytes.size + paddingBytes
 
         // Build 10-byte ID3v2.3 header
         val header = ByteArray(10)
@@ -437,24 +645,31 @@ object AudioTagWriter {
         val fullTagStream = ByteArrayOutputStream(10 + tagSize)
         fullTagStream.write(header)
         fullTagStream.write(framesBytes)
+        fullTagStream.write(ByteArray(paddingBytes))
         return fullTagStream.toByteArray()
     }
 
     private fun writeTextFrame(out: ByteArrayOutputStream, frameId: String, text: String) {
-        val textBytes = text.toByteArray(StandardCharsets.UTF_8)
-        val frameBody = ByteArray(1 + textBytes.size)
-        frameBody[0] = 0x03.toByte() // UTF-8 encoding
-        System.arraycopy(textBytes, 0, frameBody, 1, textBytes.size)
+        // ID3v2.3 spec supports 0x00 (ISO-8859-1) and 0x01 (UTF-16 with BOM); 0x03 UTF-8 is ID3v2.4-only
+        val textBytes = text.toByteArray(Charsets.UTF_16LE)
+        val frameBody = ByteArray(3 + textBytes.size)
+        frameBody[0] = 0x01.toByte()
+        frameBody[1] = 0xFF.toByte()
+        frameBody[2] = 0xFE.toByte()
+        System.arraycopy(textBytes, 0, frameBody, 3, textBytes.size)
 
         writeFrame(out, frameId, frameBody)
     }
 
     private fun writeLyricsFrame(out: ByteArrayOutputStream, lyrics: String) {
-        val lyricsBytes = lyrics.toByteArray(StandardCharsets.UTF_8)
+        val lyricsBytes = lyrics.toByteArray(Charsets.UTF_16LE)
         val bodyStream = ByteArrayOutputStream()
-        bodyStream.write(0x03) // UTF-8 encoding
+        bodyStream.write(0x01) // UTF-16 with BOM (valid in ID3v2.3 & ID3v2.4)
         bodyStream.write("eng".toByteArray(StandardCharsets.ISO_8859_1)) // Language
-        bodyStream.write(0x00) // Content descriptor terminator (empty description)
+        bodyStream.write(0x00) // UTF-16 empty content descriptor null terminator (2 bytes)
+        bodyStream.write(0x00)
+        bodyStream.write(0xFF) // UTF-16LE BOM for lyrics text
+        bodyStream.write(0xFE)
         bodyStream.write(lyricsBytes)
 
         writeFrame(out, "USLT", bodyStream.toByteArray())
@@ -509,6 +724,15 @@ object AudioTagWriter {
 
             if (imageBytes == null || imageBytes.isEmpty()) return
 
+            // Bound oversized embedded covers (e.g. > 1.5MB) so ID3v2 stays compact and fast for MediaExtractor
+            if (imageBytes.size > 1_500_000) {
+                val downscaled = downscaleArtworkBytes(imageBytes, maxDim = 1024)
+                if (downscaled != null && downscaled.isNotEmpty()) {
+                    imageBytes = downscaled
+                    mimeType = "image/jpeg"
+                }
+            }
+
             val bodyStream = ByteArrayOutputStream()
             bodyStream.write(0x00) // ISO-8859-1 for MIME
             bodyStream.write(mimeType.toByteArray(StandardCharsets.ISO_8859_1))
@@ -519,6 +743,39 @@ object AudioTagWriter {
 
             writeFrame(out, "APIC", bodyStream.toByteArray())
         } catch (_: Exception) {}
+    }
+
+    private fun downscaleArtworkBytes(rawBytes: ByteArray, maxDim: Int): ByteArray? {
+        return try {
+            val bounds = android.graphics.BitmapFactory.Options().apply { inJustDecodeBounds = true }
+            android.graphics.BitmapFactory.decodeByteArray(rawBytes, 0, rawBytes.size, bounds)
+            if (bounds.outWidth <= 0 || bounds.outHeight <= 0) return null
+            var inSample = 1
+            while (bounds.outWidth / inSample > maxDim * 2 || bounds.outHeight / inSample > maxDim * 2) {
+                inSample *= 2
+            }
+            val opts = android.graphics.BitmapFactory.Options().apply { inSampleSize = inSample }
+            val bmp = android.graphics.BitmapFactory.decodeByteArray(rawBytes, 0, rawBytes.size, opts) ?: return null
+            val scale = minOf(maxDim.toFloat() / bmp.width, maxDim.toFloat() / bmp.height).coerceAtMost(1f)
+            val targetBmp = if (scale < 1f) {
+                android.graphics.Bitmap.createScaledBitmap(
+                    bmp,
+                    (bmp.width * scale).toInt().coerceAtLeast(1),
+                    (bmp.height * scale).toInt().coerceAtLeast(1),
+                    true
+                ).also {
+                    if (it !== bmp) bmp.recycle()
+                }
+            } else {
+                bmp
+            }
+            val out = ByteArrayOutputStream()
+            targetBmp.compress(android.graphics.Bitmap.CompressFormat.JPEG, 88, out)
+            targetBmp.recycle()
+            out.toByteArray()
+        } catch (_: Throwable) {
+            null
+        }
     }
 
     private fun writeFrame(out: ByteArrayOutputStream, frameId: String, frameData: ByteArray) {
@@ -581,7 +838,8 @@ object AudioTagWriter {
     data class LocalSongSyncResult(
         val updated: Boolean,
         val newTitle: String,
-        val newPath: String
+        val newPath: String,
+        val newContentUriString: String = ""
     )
 
     /**
@@ -616,6 +874,32 @@ object AudioTagWriter {
             } finally {
                 isSyncedCacheLoaded = true
             }
+        }
+    }
+
+    fun invalidateVerifiedSyncForPath(context: Context?, path: String) {
+        if (path.isBlank()) return
+        ensureSyncedCacheLoaded(context)
+        val prefix = "${path.lowercase()}|"
+        var removedAny = false
+        val iter = verifiedSyncedSignatures.iterator()
+        while (iter.hasNext()) {
+            if (iter.next().startsWith(prefix)) {
+                iter.remove()
+                removedAny = true
+            }
+        }
+        val unrenIter = sessionUnrenamablePaths.iterator()
+        while (unrenIter.hasNext()) {
+            if (unrenIter.next().startsWith(prefix)) {
+                unrenIter.remove()
+            }
+        }
+        if (removedAny && context != null) {
+            try {
+                val prefs = context.applicationContext.getSharedPreferences(LOCAL_SYNC_PREFS, Context.MODE_PRIVATE)
+                prefs.edit().putStringSet(KEY_VERIFIED_SYNCED_SET, HashSet(verifiedSyncedSignatures)).apply()
+            } catch (_: Exception) {}
         }
     }
 
@@ -852,17 +1136,21 @@ object AudioTagWriter {
             currentFile.extension.equals("mp3", ignoreCase = true) &&
             (readMp3EmbeddedTitleFast(currentFile)?.let { it != targetTitle } ?: true)
 
+        val existingEmbeddedLyrics = if (currentFile.exists() && currentFile.extension.equals("mp3", ignoreCase = true)) {
+            readMp3EmbeddedLyricsFast(currentFile)
+        } else null
+
         try {
             if (currentFile.exists() && currentFile.canWrite()) {
                 // 1. Update embedded MP3 tags whenever on-disk embedded title differs from cleaned indexed title
-                if ((titleNeededDbUpdate || embeddedTitleMismatch || desiredTargetFile != null) &&
+                if ((titleNeededDbUpdate || embeddedTitleMismatch) &&
                     currentFile.extension.equals("mp3", ignoreCase = true)
                 ) {
                     val patchedInPlace = tryUpdateMp3TitleInPlace(currentFile, targetTitle)
                     if (patchedInPlace) {
                         embeddedTagUpdated = true
                     } else if (currentFile.length() in 1..(40L * 1024L * 1024L)) {
-                        writeMp3Tags(
+                        embeddedTagUpdated = writeMp3Tags(
                             file = currentFile,
                             title = targetTitle,
                             artist = targetArtist,
@@ -871,11 +1159,10 @@ object AudioTagWriter {
                             year = song.year.takeIf { it > 0 },
                             trackNumber = song.trackNumber.takeIf { it > 0 },
                             artworkUri = song.artworkUri,
-                            lyrics = null,
+                            lyrics = existingEmbeddedLyrics,
                             contentUriString = song.contentUriString,
                             context = context
                         )
-                        embeddedTagUpdated = true
                     }
                 }
 
@@ -965,7 +1252,7 @@ object AudioTagWriter {
             // Only skip retries within the current app session — never permanently blacklist across restarts
             sessionUnrenamablePaths.add("${song.path.lowercase()}|$sanitizedBase")
         } else if (currentFile.exists()) {
-            // Verified clean on disk — store signature so future checks are O(1)
+            invalidateVerifiedSyncForPath(context, song.path)
             val verifiedSig = buildVerifiedSyncSignature(finalPath, currentFile, targetTitle, targetArtist, targetAlbum)
             markSongVerifiedSynced(context, verifiedSig)
         }
@@ -978,11 +1265,100 @@ object AudioTagWriter {
             } catch (_: Exception) {}
         }
 
-        return LocalSongSyncResult(
-            updated = actuallyUpdated,
-            newTitle = targetTitle,
-            newPath = finalPath
+        val finalContentUri = resolvePlayableContentUri(
+            context = context,
+            songId = song.id,
+            filePath = finalPath,
+            fallbackContentUriString = song.contentUriString
         )
+
+        return LocalSongSyncResult(
+            updated = actuallyUpdated || finalContentUri != song.contentUriString,
+            newTitle = targetTitle,
+            newPath = finalPath,
+            newContentUriString = finalContentUri
+        )
+    }
+
+    private fun readMp3EmbeddedLyricsFast(file: File): String? {
+        if (!file.exists() || !file.canRead() || !file.extension.equals("mp3", ignoreCase = true)) return null
+        val fileLen = file.length()
+        if (fileLen < 20L) return null
+        return try {
+            RandomAccessFile(file, "r").use { raf ->
+                val header = ByteArray(10)
+                if (raf.read(header) != 10 ||
+                    header[0] != 'I'.code.toByte() ||
+                    header[1] != 'D'.code.toByte() ||
+                    header[2] != '3'.code.toByte()
+                ) {
+                    return@use null
+                }
+                val versionMajor = header[3].toInt() and 0xFF
+                val tagSize = ((header[6].toInt() and 0x7F) shl 21) or
+                    ((header[7].toInt() and 0x7F) shl 14) or
+                    ((header[8].toInt() and 0x7F) shl 7) or
+                    (header[9].toInt() and 0x7F)
+                val readLen = minOf(tagSize, 512 * 1024).coerceAtLeast(0)
+                if (versionMajor !in 3..4 || readLen < 10 || 10L + readLen > fileLen) return@use null
+                val data = ByteArray(readLen)
+                raf.readFully(data)
+                var offset = 0
+                while (offset + 10 <= data.size) {
+                    val b0 = data[offset].toInt() and 0xFF
+                    val b1 = data[offset + 1].toInt() and 0xFF
+                    val b2 = data[offset + 2].toInt() and 0xFF
+                    val b3 = data[offset + 3].toInt() and 0xFF
+                    if (b0 == 0 && b1 == 0 && b2 == 0 && b3 == 0) break
+                    if (!isValidFrameIdChar(b0) || !isValidFrameIdChar(b1) ||
+                        !isValidFrameIdChar(b2) || !isValidFrameIdChar(b3)
+                    ) break
+                    val frameId = String(data, offset, 4, StandardCharsets.ISO_8859_1)
+                    val frameSize = if (versionMajor == 4) {
+                        ((data[offset + 4].toInt() and 0x7F) shl 21) or
+                            ((data[offset + 5].toInt() and 0x7F) shl 14) or
+                            ((data[offset + 6].toInt() and 0x7F) shl 7) or
+                            (data[offset + 7].toInt() and 0x7F)
+                    } else {
+                        ((data[offset + 4].toInt() and 0xFF) shl 24) or
+                            ((data[offset + 5].toInt() and 0xFF) shl 16) or
+                            ((data[offset + 6].toInt() and 0xFF) shl 8) or
+                            (data[offset + 7].toInt() and 0xFF)
+                    }
+                    if (frameSize <= 0 || offset + 10 + frameSize > data.size) break
+                    if (frameId == "USLT" && frameSize > 5) {
+                        val enc = data[offset + 10].toInt() and 0xFF
+                        var textStart = offset + 14 // skip 1B encoding + 3B language
+                        val frameEnd = offset + 10 + frameSize
+                        if (enc == 1 || enc == 2) {
+                            while (textStart + 1 < frameEnd && !(data[textStart] == 0.toByte() && data[textStart + 1] == 0.toByte())) {
+                                textStart += 2
+                            }
+                            textStart += 2
+                        } else {
+                            while (textStart < frameEnd && data[textStart] != 0.toByte()) {
+                                textStart++
+                            }
+                            textStart++
+                        }
+                        if (textStart < frameEnd) {
+                            val len = frameEnd - textStart
+                            val decoded = when (enc) {
+                                0 -> String(data, textStart, len, StandardCharsets.ISO_8859_1)
+                                1 -> String(data, textStart, len, Charsets.UTF_16)
+                                2 -> String(data, textStart, len, StandardCharsets.UTF_16BE)
+                                else -> String(data, textStart, len, StandardCharsets.UTF_8)
+                            }.trim('\u0000', '\uFEFF')
+                            if (decoded.isNotBlank()) return@use decoded
+                        }
+                    }
+                    offset += 10 + frameSize
+                }
+                null
+            }
+        } catch (_: Exception) {
+            null
+        }
     }
 
     internal fun resolveCollisionSafeTargetFile(
@@ -1013,24 +1389,11 @@ object AudioTagWriter {
     private fun tryUpdateMp3TitleInPlace(file: File, newTitle: String): Boolean {
         val fileLength = file.length()
         if (fileLength < 128) return false
+        val originalLastModified = try { file.lastModified() } catch (_: Exception) { 0L }
 
         try {
             RandomAccessFile(file, "rw").use { raf ->
-                // Update ID3v1 title at tail if present
-                raf.seek(fileLength - 128)
-                val id3v1Sig = ByteArray(3)
-                raf.readFully(id3v1Sig)
-                if (id3v1Sig[0] == 'T'.code.toByte() &&
-                    id3v1Sig[1] == 'A'.code.toByte() &&
-                    id3v1Sig[2] == 'G'.code.toByte()
-                ) {
-                    val titleBytes = ByteArray(30)
-                    writeFixedString(titleBytes, 0, 30, newTitle)
-                    raf.seek(fileLength - 125)
-                    raf.write(titleBytes)
-                }
-
-                // Check ID3v2 header at start
+                // Check ID3v2 header at start first before modifying ID3v1
                 raf.seek(0)
                 val header = ByteArray(10)
                 if (raf.read(header) != 10) return false
@@ -1043,8 +1406,8 @@ object AudioTagWriter {
 
                 val versionMajor = header[3].toInt() and 0xFF
                 val flags = header[5].toInt() and 0xFF
-                // Skip in-place if unsynchronisation or extended header flags are set
-                if (versionMajor !in 3..4 || (flags and 0xC0) != 0) {
+                // Skip in-place if extended header, unsynchronisation, or v2.4 footer flags are set
+                if (versionMajor !in 3..4 || (flags and 0xD0) != 0) {
                     return false
                 }
 
@@ -1061,11 +1424,22 @@ object AudioTagWriter {
                 raf.readFully(existingTagData)
 
                 val rebuiltFrames = ByteArrayOutputStream(tagSize)
-                // Write updated TIT2 frame first
-                val titleUtf8 = newTitle.toByteArray(StandardCharsets.UTF_8)
-                val tit2Body = ByteArray(1 + titleUtf8.size)
-                tit2Body[0] = 0x03.toByte() // UTF-8
-                System.arraycopy(titleUtf8, 0, tit2Body, 1, titleUtf8.size)
+                // Write updated TIT2 frame first using version-appropriate encoding
+                val tit2Body = if (versionMajor == 4) {
+                    val utf8 = newTitle.toByteArray(StandardCharsets.UTF_8)
+                    ByteArray(1 + utf8.size).apply {
+                        this[0] = 0x03.toByte()
+                        System.arraycopy(utf8, 0, this, 1, utf8.size)
+                    }
+                } else {
+                    val utf16 = newTitle.toByteArray(Charsets.UTF_16LE)
+                    ByteArray(3 + utf16.size).apply {
+                        this[0] = 0x01.toByte()
+                        this[1] = 0xFF.toByte()
+                        this[2] = 0xFE.toByte()
+                        System.arraycopy(utf16, 0, this, 3, utf16.size)
+                    }
+                }
                 writeFrameWithVersion(rebuiltFrames, "TIT2", tit2Body, versionMajor)
 
                 var offset = 0
@@ -1075,11 +1449,14 @@ object AudioTagWriter {
                     val b2 = existingTagData[offset + 2].toInt() and 0xFF
                     val b3 = existingTagData[offset + 3].toInt() and 0xFF
                     if (b0 == 0 && b1 == 0 && b2 == 0 && b3 == 0) {
-                        break // Reached padding
+                        break // Reached valid padding
                     }
                     val isValidId = isValidFrameIdChar(b0) && isValidFrameIdChar(b1) &&
                         isValidFrameIdChar(b2) && isValidFrameIdChar(b3)
-                    if (!isValidId) break
+                    if (!isValidId) {
+                        // Do NOT silently drop remaining frames on unrecognized structure; fall back to full tag rebuild
+                        return false
+                    }
 
                     val frameId = String(existingTagData, offset, 4, StandardCharsets.ISO_8859_1)
                     val frameSize = if (versionMajor == 4) {
@@ -1113,6 +1490,25 @@ object AudioTagWriter {
                 System.arraycopy(newFramesBytes, 0, paddedBlock, 0, newFramesBytes.size)
                 raf.seek(10)
                 raf.write(paddedBlock)
+
+                // Update ID3v1 title at tail if present
+                raf.seek(fileLength - 128)
+                val id3v1Sig = ByteArray(3)
+                raf.readFully(id3v1Sig)
+                if (id3v1Sig[0] == 'T'.code.toByte() &&
+                    id3v1Sig[1] == 'A'.code.toByte() &&
+                    id3v1Sig[2] == 'G'.code.toByte()
+                ) {
+                    val titleBytes = ByteArray(30)
+                    writeFixedString(titleBytes, 0, 30, newTitle)
+                    raf.seek(fileLength - 125)
+                    raf.write(titleBytes)
+                }
+
+                try { raf.fd.sync() } catch (_: Exception) {}
+                if (originalLastModified > 0L) {
+                    try { file.setLastModified(originalLastModified) } catch (_: Exception) {}
+                }
                 return true
             }
         } catch (_: Exception) {
@@ -1149,6 +1545,58 @@ object AudioTagWriter {
         out.write(frameData)
     }
 
+    fun resolvePlayableContentUri(
+        context: Context,
+        songId: Long,
+        filePath: String,
+        fallbackContentUriString: String
+    ): String {
+        if (filePath.isBlank()) return fallbackContentUriString
+        val file = File(filePath)
+        val mediaUri = resolveMediaStoreUriByPath(context, filePath)
+        if (mediaUri != null) {
+            return mediaUri.toString()
+        }
+        if (fallbackContentUriString.startsWith("content://")) {
+            val queriedPath = queryMediaStorePathByUri(context, Uri.parse(fallbackContentUriString))
+            if (queriedPath != null && queriedPath.equals(filePath, ignoreCase = true)) {
+                return fallbackContentUriString
+            }
+        }
+        if (songId in 1 until 1_000_000_000_000L) {
+            val candidateUri = ContentUris.withAppendedId(MediaStore.Audio.Media.EXTERNAL_CONTENT_URI, songId)
+            val queriedPath = queryMediaStorePathByUri(context, candidateUri)
+            if (queriedPath != null && queriedPath.equals(filePath, ignoreCase = true)) {
+                return candidateUri.toString()
+            }
+        }
+        return if (file.exists() && file.canRead() && file.length() > 0L) {
+            Uri.fromFile(file).toString()
+        } else {
+            fallbackContentUriString
+        }
+    }
+
+    private fun queryMediaStorePathByUri(context: Context, uri: Uri): String? {
+        return try {
+            @Suppress("DEPRECATION")
+            context.contentResolver.query(
+                uri,
+                arrayOf(MediaStore.Audio.Media.DATA),
+                null,
+                null,
+                null
+            )?.use { cursor ->
+                if (cursor.moveToFirst()) {
+                    val col = cursor.getColumnIndex(MediaStore.Audio.Media.DATA)
+                    if (col >= 0) cursor.getString(col) else null
+                } else null
+            }
+        } catch (_: Exception) {
+            null
+        }
+    }
+
     private fun resolveMediaStoreUriByPath(context: Context, filePath: String): Uri? {
         if (filePath.isBlank()) return null
         return try {
@@ -1181,12 +1629,12 @@ object AudioTagWriter {
         newFile: File?,
         originalLastModifiedMs: Long
     ): String? {
-        val targetUri: Uri? = when {
-            !contentUriString.isNullOrBlank() && contentUriString.startsWith("content://") -> Uri.parse(contentUriString)
-            songId in 1 until 1_000_000_000_000L -> ContentUris.withAppendedId(MediaStore.Audio.Media.EXTERNAL_CONTENT_URI, songId)
-            else -> resolveMediaStoreUriByPath(context, originalPath)
-                ?: newFile?.let { resolveMediaStoreUriByPath(context, it.absolutePath) }
-        }
+        val targetUri: Uri? = resolveMediaStoreUriByPath(context, originalPath)
+            ?: when {
+                !contentUriString.isNullOrBlank() && contentUriString.startsWith("content://") -> Uri.parse(contentUriString)
+                songId in 1 until 1_000_000_000_000L -> ContentUris.withAppendedId(MediaStore.Audio.Media.EXTERNAL_CONTENT_URI, songId)
+                else -> newFile?.let { resolveMediaStoreUriByPath(context, it.absolutePath) }
+            }
 
         if (targetUri != null) {
             val values = ContentValues().apply {
@@ -1244,20 +1692,7 @@ object AudioTagWriter {
                     }
                 }
                 if (rows > 0) {
-                    context.contentResolver.query(
-                        targetUri,
-                        arrayOf(MediaStore.Audio.Media.DATA),
-                        null,
-                        null,
-                        null
-                    )?.use { cursor ->
-                        if (cursor.moveToFirst()) {
-                            val col = cursor.getColumnIndex(MediaStore.Audio.Media.DATA)
-                            if (col >= 0) {
-                                return cursor.getString(col)
-                            }
-                        }
-                    }
+                    queryMediaStorePathByUri(context, targetUri)?.let { return it }
                 }
             } catch (_: Exception) {}
         }

@@ -46,6 +46,8 @@ fun NowPlayingActionMenu(
     onChooseLrc: () -> Unit,
     onSearchOnlineLyrics: () -> Unit,
     onEditTags: (() -> Unit)? = null,
+    onGoToAlbum: (() -> Unit)? = null,
+    onGoToArtist: (() -> Unit)? = null,
     onOpenSonicStudio: (() -> Unit)? = null,
     activeRepeatCount: Int = 0,
     onRepeatSong: (() -> Unit)? = null,
@@ -446,6 +448,42 @@ fun NowPlayingActionMenu(
                 containerColor = cardBg,
                 borderColor = cardBorder
             ) {
+                if (onGoToAlbum != null) {
+                    NowPlayingMenuOptionRow(
+                        icon = Icons.Default.Album,
+                        title = "Go to Album",
+                        subtitle = song.displayAlbum,
+                        iconTint = BentoPrimary,
+                        modifier = Modifier.testTag("now_playing_menu_go_to_album"),
+                        onClick = {
+                            HapticUtils.performClickHaptic(context)
+                            onDismissRequest()
+                            onGoToAlbum()
+                        }
+                    )
+                    HorizontalDivider(
+                        color = BentoTextSecondary.copy(alpha = 0.12f),
+                        modifier = Modifier.padding(horizontal = 14.dp)
+                    )
+                }
+                if (onGoToArtist != null) {
+                    NowPlayingMenuOptionRow(
+                        icon = Icons.Default.Person,
+                        title = "Go to Artist",
+                        subtitle = song.displayArtist,
+                        iconTint = BentoPrimary,
+                        modifier = Modifier.testTag("now_playing_menu_go_to_artist"),
+                        onClick = {
+                            HapticUtils.performClickHaptic(context)
+                            onDismissRequest()
+                            onGoToArtist()
+                        }
+                    )
+                    HorizontalDivider(
+                        color = BentoTextSecondary.copy(alpha = 0.12f),
+                        modifier = Modifier.padding(horizontal = 14.dp)
+                    )
+                }
                 NowPlayingMenuOptionRow(
                     icon = Icons.Default.RemoveCircleOutline,
                     title = "Remove from Playlist",

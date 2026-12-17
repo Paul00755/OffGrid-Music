@@ -142,7 +142,11 @@ fun LazyListScope.renderHomeFeedSections(
     getUniqueTrackCountBetween: (Long, Long) -> Flow<Int>,
     feedStyle: HomeFeedVisualStyle = HomeFeedVisualStyle.BENTO_DEFAULT,
     waveformStyle: String = "SNAKE",
-    onSeekTo: (Long) -> Unit = {}
+    onSeekTo: (Long) -> Unit = {},
+    onGoToAlbum: ((Song) -> Unit)? = null,
+    onGoToArtist: ((Song) -> Unit)? = null,
+    onOpenAlbum: ((String) -> Unit)? = null,
+    onOpenArtist: ((String) -> Unit)? = null
 ) {
     val currentPlayingSongId = playbackState.currentSong?.id
     homeSections.map { normalizeHomeSectionKey(it) }.distinct().forEach { sectionKey ->
@@ -553,6 +557,8 @@ fun LazyListScope.renderHomeFeedSections(
                                         onAddToPlaylist = { onAddToPlaylist(continueSong) },
                                         onFavoriteToggle = { onFavoriteToggle(continueSong) },
                                         onEditTags = if (onEditTags != null) { { onEditTags(continueSong) } } else null,
+                                        onGoToAlbum = onGoToAlbum?.let { cb -> { cb(continueSong) } },
+                                        onGoToArtist = onGoToArtist?.let { cb -> { cb(continueSong) } },
                                         onDeleteSong = { onDeleteSong(continueSong) }
                                     )
                                 }
@@ -1433,6 +1439,8 @@ fun LazyListScope.renderHomeFeedSections(
                                     onAddToPlaylist = { onAddToPlaylist(song) },
                                     onFavoriteToggle = { onFavoriteToggle(song) },
                                     onEditTags = if (onEditTags != null) { { onEditTags(song) } } else null,
+                                    onGoToAlbum = onGoToAlbum?.let { cb -> { cb(song) } },
+                                    onGoToArtist = onGoToArtist?.let { cb -> { cb(song) } },
                                     onDeleteSong = { onDeleteSong(song) }
                                 )
                             }
@@ -1956,7 +1964,11 @@ fun LazyListScope.renderHomeFeedSections(
                                 when (feedStyle) {
                                     HomeFeedVisualStyle.BENTO_DEFAULT -> {
                                         BentoCard(
-                                            modifier = Modifier.width(130.dp),
+                                            modifier = Modifier
+                                                .width(130.dp)
+                                                .then(
+                                                    if (onOpenArtist != null) Modifier.clickable { onOpenArtist(artist.name) } else Modifier
+                                                ),
                                             backgroundColor = BentoCardSurface
                                         ) {
                                             Column(
@@ -1988,7 +2000,8 @@ fun LazyListScope.renderHomeFeedSections(
                                         Surface(
                                             shape = RoundedCornerShape(14.dp),
                                             color = BentoCardSurface,
-                                            border = BorderStroke(1.dp, BentoBorder.copy(alpha = 0.45f))
+                                            border = BorderStroke(1.dp, BentoBorder.copy(alpha = 0.45f)),
+                                            modifier = if (onOpenArtist != null) Modifier.clickable { onOpenArtist(artist.name) } else Modifier
                                         ) {
                                             Row(
                                                 modifier = Modifier.padding(horizontal = 10.dp, vertical = 8.dp),
@@ -2024,7 +2037,11 @@ fun LazyListScope.renderHomeFeedSections(
                                     }
                                     else -> {
                                         Column(
-                                            modifier = Modifier.width(104.dp),
+                                            modifier = Modifier
+                                                .width(104.dp)
+                                                .then(
+                                                    if (onOpenArtist != null) Modifier.clickable { onOpenArtist(artist.name) } else Modifier
+                                                ),
                                             horizontalAlignment = Alignment.CenterHorizontally
                                         ) {
                                             Box(
@@ -2117,7 +2134,11 @@ fun LazyListScope.renderHomeFeedSections(
                                 when (feedStyle) {
                                     HomeFeedVisualStyle.BENTO_DEFAULT -> {
                                         BentoCard(
-                                            modifier = Modifier.width(130.dp),
+                                            modifier = Modifier
+                                                .width(130.dp)
+                                                .then(
+                                                    if (onOpenAlbum != null) Modifier.clickable { onOpenAlbum(album.name) } else Modifier
+                                                ),
                                             backgroundColor = BentoCardSurface
                                         ) {
                                             Column(horizontalAlignment = Alignment.CenterHorizontally) {
@@ -2148,7 +2169,11 @@ fun LazyListScope.renderHomeFeedSections(
                                             shape = RoundedCornerShape(22.dp),
                                             color = BentoCardSurface,
                                             border = BorderStroke(1.dp, BentoBorder.copy(alpha = 0.50f)),
-                                            modifier = Modifier.width(134.dp)
+                                            modifier = Modifier
+                                                .width(134.dp)
+                                                .then(
+                                                    if (onOpenAlbum != null) Modifier.clickable { onOpenAlbum(album.name) } else Modifier
+                                                )
                                         ) {
                                             Column(modifier = Modifier.padding(10.dp)) {
                                                 AlbumArtView(
@@ -2178,7 +2203,13 @@ fun LazyListScope.renderHomeFeedSections(
                                         }
                                     }
                                     else -> {
-                                        Column(modifier = Modifier.width(112.dp)) {
+                                        Column(
+                                            modifier = Modifier
+                                                .width(112.dp)
+                                                .then(
+                                                    if (onOpenAlbum != null) Modifier.clickable { onOpenAlbum(album.name) } else Modifier
+                                                )
+                                        ) {
                                             AlbumArtView(
                                                 song = dummySongForArt,
                                                 modifier = Modifier.size(112.dp),

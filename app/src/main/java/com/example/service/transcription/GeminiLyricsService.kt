@@ -20,6 +20,10 @@ import java.net.SocketTimeoutException
 import java.util.Locale
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicReference
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.ensureActive
+import kotlin.coroutines.coroutineContext
 
 class GeminiLyricsService(
     private val context: Context? = null,
@@ -28,6 +32,11 @@ class GeminiLyricsService(
     private val modelResponseTimeoutMs: Long = MODEL_RESPONSE_TIMEOUT_MS,
     private val finalFallbackReadTimeoutMs: Long = FINAL_FALLBACK_READ_TIMEOUT_MS
 ) {
+    private val activeCallRef = AtomicReference<okhttp3.Call?>(null)
+
+    fun cancelActiveOperations() {
+        activeCallRef.getAndSet(null)?.cancel()
+    }
     companion object {
         internal const val BASE_URL = "https://generativelanguage.googleapis.com/v1beta/models/"
         internal const val MODEL_RESPONSE_TIMEOUT_MS = 15_000L
@@ -342,8 +351,10 @@ class GeminiLyricsService(
         }
 
         val models = try {
-            onStatusUpdate?.invoke("Selecting best Gemini model...")
+            onStatusUpdate?.invoke("Preparing translation...")
             resolveSupportedModels(cleanKey)
+        } catch (e: CancellationException) {
+            throw e
         } catch (e: SecurityException) {
             return@withContext Result.failure(e)
         }
@@ -353,11 +364,16 @@ class GeminiLyricsService(
         var lastError: Exception? = null
 
         for ((index, model) in models.withIndex()) {
+            coroutineContext.ensureActive()
             val isLastModel = index == models.lastIndex
             val timeoutMs = if (isLastModel) finalFallbackReadTimeoutMs else modelResponseTimeoutMs
             try {
                 onStatusUpdate?.invoke(
-                    if (isCorrectionPass) "Refining lyrics with $model..." else "Translating lyrics with $model..."
+                    if (isCorrectionPass) {
+                        "Refining translated lyrics..."
+                    } else {
+                        "Translating lyrics to ${targetLanguage.englishName}..."
+                    }
                 )
                 val responseText = executeGeminiTextRequest(
                     model = model,
@@ -374,14 +390,16 @@ class GeminiLyricsService(
                         return@withContext Result.success(Pair(plain ?: cleanResponse, alignedSyncedJson))
                     }
                 }
+            } catch (e: CancellationException) {
+                throw e
             } catch (e: SecurityException) {
                 return@withContext Result.failure(e)
             } catch (e: Exception) {
+                coroutineContext.ensureActive()
                 lastError = e
                 val nextModel = models.getOrNull(index + 1)
                 if (nextModel != null && shouldFallbackToNextModel(e)) {
-                    val reason = if (isTimeoutException(e)) "took >${modelResponseTimeoutMs / 1000}s" else "unavailable"
-                    onStatusUpdate?.invoke("$model $reason — switching to $nextModel...")
+                    onStatusUpdate?.invoke("Retrying translation...")
                     continue
                 }
                 break
@@ -418,8 +436,10 @@ class GeminiLyricsService(
         }
 
         val models = try {
-            onStatusUpdate?.invoke("Selecting best vocal transcription model...")
+            onStatusUpdate?.invoke("Preparing vocal transcription...")
             resolveSupportedModels(cleanKey)
+        } catch (e: CancellationException) {
+            throw e
         } catch (e: SecurityException) {
             return@withContext Result.failure(e)
         }
@@ -438,14 +458,15 @@ class GeminiLyricsService(
         var lastError: Exception? = null
 
         for ((index, model) in models.withIndex()) {
+            coroutineContext.ensureActive()
             val isLastModel = index == models.lastIndex
             val timeoutMs = if (isLastModel) finalFallbackReadTimeoutMs else modelResponseTimeoutMs
             try {
                 onStatusUpdate?.invoke(
                     if (isCorrectionPass) {
-                        "Deep vocal re-transcription with $model..."
+                        "Refining vocal transcription..."
                     } else {
-                        "Transcribing vocals with $model..."
+                        "Transcribing vocals..."
                     }
                 )
                 val responseText = executeGeminiAudioRequest(
@@ -467,14 +488,16 @@ class GeminiLyricsService(
                         return@withContext Result.success(Pair(plain ?: normalizedLrc, syncedJson))
                     }
                 }
+            } catch (e: CancellationException) {
+                throw e
             } catch (e: SecurityException) {
                 return@withContext Result.failure(e)
             } catch (e: Exception) {
+                coroutineContext.ensureActive()
                 lastError = e
                 val nextModel = models.getOrNull(index + 1)
                 if (nextModel != null && shouldFallbackToNextModel(e)) {
-                    val reason = if (isTimeoutException(e)) "took >${modelResponseTimeoutMs / 1000}s" else "unavailable"
-                    onStatusUpdate?.invoke("$model $reason — switching to $nextModel...")
+                    onStatusUpdate?.invoke("Retrying transcription...")
                     continue
                 }
                 break
@@ -929,9 +952,11 @@ $languageInstruction
             .build()
 
         val call = perAttemptClient.newCall(request)
+        activeCallRef.set(call)
         val startedAtMs = System.currentTimeMillis()
 
-        call.execute().use { response ->
+        try {
+            call.execute().use { response ->
             if (!response.isSuccessful) {
                 val errBody = response.body?.string().orEmpty()
                 if (response.code == 401 || response.code == 403 ||
@@ -976,7 +1001,7 @@ $languageInstruction
                     // Enforce strict first-token deadline so slow thinking/stalled models fail over at 15s
                     if (!receivedAnyText && (System.currentTimeMillis() - startedAtMs) > responseTimeoutMs) {
                         call.cancel()
-                        throw SocketTimeoutException("Model $model did not start responding within ${responseTimeoutMs}ms")
+                        throw SocketTimeoutException("Service timed out waiting for response within ${responseTimeoutMs}ms")
                     }
                 }
             }
@@ -986,6 +1011,9 @@ $languageInstruction
             }
             val fallbackRaw = rawFallbackBuffer.toString().trim()
             return if (fallbackRaw.isNotEmpty()) extractTextFromGeminiResponse(fallbackRaw) else ""
+        }
+        } finally {
+            activeCallRef.compareAndSet(call, null)
         }
     }
 

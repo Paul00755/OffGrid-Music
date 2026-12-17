@@ -21,6 +21,7 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
+import androidx.compose.material.icons.automirrored.filled.TrendingUp
 import androidx.compose.material.icons.filled.*
 import androidx.compose.material.icons.outlined.*
 import androidx.compose.material3.*
@@ -69,6 +70,8 @@ fun RecentlyPlayedScreen(
     onAddToPlaylist: (Song) -> Unit = {},
     onDeleteSong: (Song) -> Unit = {},
     onEditTags: ((Song) -> Unit)? = null,
+    onGoToAlbum: ((Song) -> Unit)? = null,
+    onGoToArtist: ((Song) -> Unit)? = null,
     dailyStats: List<com.example.data.model.DailyListeningStat> = emptyList(),
     onOpenStatsDetail: () -> Unit = {},
     modifier: Modifier = Modifier
@@ -516,7 +519,7 @@ fun RecentlyPlayedScreen(
                                         },
                                         leadingIcon = {
                                             Icon(
-                                                imageVector = Icons.Default.TrendingUp,
+                                                imageVector = Icons.AutoMirrored.Filled.TrendingUp,
                                                 contentDescription = null,
                                                 modifier = Modifier.size(14.dp)
                                             )
@@ -676,7 +679,9 @@ fun RecentlyPlayedScreen(
             onAddToPlaylist = { onAddToPlaylist(song) },
             onFavoriteToggle = { onFavoriteToggle(song) },
             onDeleteSong = { onDeleteSong(song) },
-            onEditTags = onEditTags?.let { { it(song) } }
+            onEditTags = onEditTags?.let { { it(song) } },
+            onGoToAlbum = onGoToAlbum?.let { cb -> { cb(song) } },
+            onGoToArtist = onGoToArtist?.let { cb -> { cb(song) } }
         )
     }
 

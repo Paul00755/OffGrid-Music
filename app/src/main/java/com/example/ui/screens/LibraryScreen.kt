@@ -125,6 +125,10 @@ fun LibraryScreen(
     onCreateNewPlaylist: (String) -> Unit = {},
     onDeleteSong: (Song) -> Unit = {},
     onEditTags: ((Song) -> Unit)? = null,
+    onGoToAlbum: ((Song) -> Unit)? = null,
+    onGoToArtist: ((Song) -> Unit)? = null,
+    onOpenAlbum: ((String, List<Song>) -> Unit)? = null,
+    onOpenArtist: ((String, List<Song>) -> Unit)? = null,
     allPlaylists: List<Playlist> = emptyList(),
     onGetPlaylistsContainingSong: suspend (Long) -> List<Playlist> = { emptyList() },
     onRemoveFromPlaylist: (Long, Long) -> Unit = { _, _ -> },
@@ -367,7 +371,11 @@ fun LibraryScreen(
     }
 
     val artists = remember(processedSongs, selectedCategory) {
-        if (selectedCategory == LibraryCategory.ARTISTS) processedSongs.groupBy { it.displayArtist } else emptyMap()
+        if (selectedCategory == LibraryCategory.ARTISTS) {
+            com.example.util.ArtistUtils.groupSongsByIndividualArtist(processedSongs)
+        } else {
+            emptyMap()
+        }
     }
 
     val folders = remember(processedSongs, selectedCategory) {
@@ -923,7 +931,11 @@ fun LibraryScreen(
                                         .fillMaxWidth()
                                         .clickable {
                                             if (searchQuery.isNotBlank()) onAddRecentSearch(searchQuery)
-                                            selectedAlbumForSheet = albumName to songs
+                                            if (onOpenAlbum != null) {
+                                                onOpenAlbum(albumName, songs)
+                                            } else {
+                                                selectedAlbumForSheet = albumName to songs
+                                            }
                                         },
                                     backgroundColor = BentoCardSurface
                                 ) {
@@ -961,7 +973,11 @@ fun LibraryScreen(
                                         .fillMaxWidth()
                                         .clickable {
                                             if (searchQuery.isNotBlank()) onAddRecentSearch(searchQuery)
-                                            selectedArtistForSheet = artistName to songs
+                                            if (onOpenArtist != null) {
+                                                onOpenArtist(artistName, songs)
+                                            } else {
+                                                selectedArtistForSheet = artistName to songs
+                                            }
                                         },
                                     backgroundColor = BentoCardSurface
                                 ) {
@@ -1069,6 +1085,26 @@ fun LibraryScreen(
                         onEditTags(menuSong)
                     }
                 } else null,
+                onGoToAlbum = {
+                    if (searchQuery.isNotBlank()) onAddRecentSearch(searchQuery)
+                    if (onGoToAlbum != null) {
+                        onGoToAlbum(menuSong)
+                    } else {
+                        val alb = menuSong.displayAlbum.ifBlank { "Unknown Album" }
+                        val albSongs = allSongs.filter { it.displayAlbum.equals(alb, ignoreCase = true) }.ifEmpty { listOf(menuSong) }
+                        if (onOpenAlbum != null) onOpenAlbum(alb, albSongs) else selectedAlbumForSheet = alb to albSongs
+                    }
+                },
+                onGoToArtist = {
+                    if (searchQuery.isNotBlank()) onAddRecentSearch(searchQuery)
+                    if (onGoToArtist != null) {
+                        onGoToArtist(menuSong)
+                    } else {
+                        val art = com.example.util.ArtistUtils.primaryArtist(menuSong.displayArtist)
+                        val artSongs = allSongs.filter { com.example.util.ArtistUtils.songMatchesArtist(it.displayArtist, art) }.ifEmpty { listOf(menuSong) }
+                        if (onOpenArtist != null) onOpenArtist(art, artSongs) else selectedArtistForSheet = art to artSongs
+                    }
+                },
                 onDeleteSong = {
                     if (searchQuery.isNotBlank()) onAddRecentSearch(searchQuery)
                     onDeleteSong(menuSong)

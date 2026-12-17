@@ -51,6 +51,7 @@ fun NowPlayingScreenHost(
         val lyricsLayout by viewModel.lyricsLayout.collectAsState()
         val showNowPlayingVolumeBar by viewModel.showNowPlayingVolumeBar.collectAsState()
         val showAdvancedSongInfo by viewModel.showAdvancedSongInfo.collectAsState()
+        val showCurrentLyricLineInNowPlaying by viewModel.showCurrentLyricLineInNowPlaying.collectAsState()
         val showNowPlayingSeekButtons by viewModel.showNowPlayingSeekButtons.collectAsState()
         val nowPlayingBackwardSeconds by viewModel.nowPlayingBackwardSeconds.collectAsState()
         val nowPlayingForwardSeconds by viewModel.nowPlayingForwardSeconds.collectAsState()
@@ -85,6 +86,7 @@ fun NowPlayingScreenHost(
             lyricsLayout = lyricsLayout,
             showVolumeBar = showNowPlayingVolumeBar,
             showAdvancedSongInfo = showAdvancedSongInfo,
+            showCurrentLyricLineInNowPlaying = showCurrentLyricLineInNowPlaying,
             showSeekButtons = showNowPlayingSeekButtons,
             backwardSeconds = nowPlayingBackwardSeconds,
             forwardSeconds = nowPlayingForwardSeconds,
@@ -149,7 +151,16 @@ fun NowPlayingScreenHost(
             onTranslateLyrics = { song, lang -> viewModel.translateLyricsForSong(song, lang) },
             onTranscribeAudio = { song, lang -> viewModel.transcribeAudioForSong(song, lang) },
             onUndoLyricsChanges = { songId -> viewModel.undoLyricsChanges(songId) },
-            onClearTranscribeError = { viewModel.clearTranscribeError() }
+            onClearTranscribeError = { viewModel.clearTranscribeError() },
+            onCancelTranscribeTranslate = { viewModel.cancelTranscribeOrTranslate() },
+            onGoToAlbum = { targetSong ->
+                onDismiss()
+                viewModel.openAlbumForSong(targetSong)
+            },
+            onGoToArtist = { targetSong ->
+                onDismiss()
+                viewModel.openArtistForSong(targetSong)
+            }
         )
     }
 }

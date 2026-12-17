@@ -1,0 +1,488 @@
+package com.example.service
+
+import android.app.Notification
+import android.app.NotificationChannel
+import android.app.NotificationManager
+import android.app.PendingIntent
+import android.app.Service
+import android.content.Context
+import android.content.Intent
+import android.content.pm.ServiceInfo
+import android.graphics.Bitmap
+import android.graphics.BitmapFactory
+import android.media.MediaMetadataRetriever
+import android.net.Uri
+import android.os.Build
+import android.os.IBinder
+import android.provider.OpenableColumns
+import androidx.core.app.NotificationCompat
+import androidx.core.app.ServiceCompat
+import androidx.media3.common.AudioAttributes
+import androidx.media3.common.C
+import androidx.media3.common.MediaItem
+import androidx.media3.common.MediaMetadata
+import androidx.media3.common.Player
+import androidx.media3.exoplayer.ExoPlayer
+import androidx.media3.session.MediaSession
+import com.example.ExternalAudioPlayerActivity
+import com.example.R
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.cancel
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.isActive
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+
+data class ExternalAudioUiState(
+    val uriString: String? = null,
+    val title: String = "External Audio",
+    val subtitle: String = "Audio Preview",
+    val isPlaying: Boolean = false,
+    val isPrepared: Boolean = false,
+    val currentPositionMs: Long = 0L,
+    val durationMs: Long = 0L,
+    val artworkBitmap: Bitmap? = null,
+    val errorMessage: String? = null
+)
+
+/**
+ * Isolated background playback service dedicated strictly to external audio files opened via
+ * Android Files / system chooser. Never touches [PlaybackManager], the main app queue,
+ * library database, or [MusicPlaybackService].
+ */
+class ExternalAudioPlaybackService : Service() {
+
+    private val serviceScope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
+    private var player: ExoPlayer? = null
+    private var mediaSession: MediaSession? = null
+    private var positionJob: Job? = null
+    private var metadataJob: Job? = null
+
+    override fun onCreate() {
+        super.onCreate()
+        createNotificationChannel()
+
+        val audioAttributes = AudioAttributes.Builder()
+            .setContentType(C.AUDIO_CONTENT_TYPE_MUSIC)
+            .setUsage(C.USAGE_MEDIA)
+            .build()
+
+        val exoPlayer = ExoPlayer.Builder(this)
+            .setAudioAttributes(audioAttributes, true)
+            .setHandleAudioBecomingNoisy(true)
+            .build()
+
+        exoPlayer.addListener(object : Player.Listener {
+            override fun onIsPlayingChanged(isPlaying: Boolean) {
+                updateStateFromPlayer()
+                updateForegroundNotification()
+            }
+
+            override fun onPlaybackStateChanged(playbackState: Int) {
+                updateStateFromPlayer()
+                if (playbackState == Player.STATE_ENDED) {
+                    exoPlayer.pause()
+                    exoPlayer.seekTo(0L)
+                    updateStateFromPlayer()
+                }
+                updateForegroundNotification()
+            }
+
+            override fun onPlayerError(error: androidx.media3.common.PlaybackException) {
+                _uiState.value = _uiState.value.copy(
+                    isPlaying = false,
+                    errorMessage = error.localizedMessage ?: "Unable to play this audio file"
+                )
+                updateForegroundNotification()
+            }
+        })
+
+        player = exoPlayer
+        mediaSession = MediaSession.Builder(this, exoPlayer)
+            .setId(MEDIA_SESSION_ID)
+            .build()
+
+        startPositionPolling()
+    }
+
+    override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
+        when (intent?.action) {
+            ACTION_PLAY_URI -> {
+                val uriStr = intent.getStringExtra(EXTRA_URI_STRING)
+                    ?: intent.data?.toString()
+                if (!uriStr.isNullOrBlank()) {
+                    loadAndPlayUri(uriStr)
+                }
+            }
+            ACTION_TOGGLE_PLAY_PAUSE -> {
+                val exo = player
+                if (exo != null) {
+                    if (exo.isPlaying) {
+                        exo.pause()
+                    } else {
+                        if (exo.playbackState == Player.STATE_ENDED) {
+                            exo.seekTo(0L)
+                        }
+                        exo.play()
+                    }
+                    updateStateFromPlayer()
+                    updateForegroundNotification()
+                }
+            }
+            ACTION_SEEK_TO -> {
+                val targetMs = intent.getLongExtra(EXTRA_SEEK_POSITION_MS, 0L).coerceAtLeast(0L)
+                player?.let { exo ->
+                    val clamped = if (exo.duration > 0L) targetMs.coerceIn(0L, exo.duration) else targetMs
+                    exo.seekTo(clamped)
+                    _uiState.value = _uiState.value.copy(currentPositionMs = clamped)
+                }
+            }
+            ACTION_SEEK_BY -> {
+                val deltaMs = intent.getLongExtra(EXTRA_SEEK_DELTA_MS, 0L)
+                player?.let { exo ->
+                    val dur = exo.duration.takeIf { it > 0L } ?: Long.MAX_VALUE
+                    val target = (exo.currentPosition + deltaMs).coerceIn(0L, dur)
+                    exo.seekTo(target)
+                    _uiState.value = _uiState.value.copy(currentPositionMs = target)
+                }
+            }
+            ACTION_STOP -> {
+                stopAndShutdown()
+                return START_NOT_STICKY
+            }
+        }
+        return START_NOT_STICKY
+    }
+
+    private fun loadAndPlayUri(uriStr: String) {
+        val exo = player ?: return
+        val parsedUri = runCatching { Uri.parse(uriStr) }.getOrNull() ?: return
+
+        val fallbackName = resolveFileDisplayName(this, parsedUri)
+        _uiState.value = ExternalAudioUiState(
+            uriString = uriStr,
+            title = fallbackName,
+            subtitle = "External Audio",
+            isPlaying = true,
+            isPrepared = false,
+            currentPositionMs = 0L,
+            durationMs = 0L,
+            artworkBitmap = null,
+            errorMessage = null
+        )
+
+        val mediaItem = MediaItem.Builder()
+            .setUri(parsedUri)
+            .setMediaMetadata(
+                MediaMetadata.Builder()
+                    .setTitle(fallbackName)
+                    .setArtist("External Audio")
+                    .build()
+            )
+            .build()
+
+        exo.setMediaItem(mediaItem)
+        exo.prepare()
+        exo.play()
+        promoteForegroundNotification()
+
+        metadataJob?.cancel()
+        metadataJob = serviceScope.launch {
+            val extracted = extractExternalMetadata(this@ExternalAudioPlaybackService, parsedUri, fallbackName)
+            _uiState.value = _uiState.value.copy(
+                title = extracted.title,
+                subtitle = extracted.subtitle,
+                durationMs = extracted.durationMs.takeIf { it > 0L } ?: _uiState.value.durationMs,
+                artworkBitmap = extracted.artwork
+            )
+            updateForegroundNotification()
+        }
+    }
+
+    private fun startPositionPolling() {
+        positionJob?.cancel()
+        positionJob = serviceScope.launch {
+            while (isActive) {
+                val exo = player
+                if (exo != null && (exo.isPlaying || exo.playbackState == Player.STATE_READY)) {
+                    val pos = exo.currentPosition.coerceAtLeast(0L)
+                    val dur = exo.duration.takeIf { it > 0L } ?: _uiState.value.durationMs
+                    if (_uiState.value.currentPositionMs != pos || _uiState.value.durationMs != dur) {
+                        _uiState.value = _uiState.value.copy(
+                            currentPositionMs = pos,
+                            durationMs = dur,
+                            isPlaying = exo.isPlaying,
+                            isPrepared = true
+                        )
+                    }
+                }
+                delay(250L)
+            }
+        }
+    }
+
+    private fun updateStateFromPlayer() {
+        val exo = player ?: return
+        val dur = exo.duration.takeIf { it > 0L } ?: _uiState.value.durationMs
+        _uiState.value = _uiState.value.copy(
+            isPlaying = exo.isPlaying,
+            isPrepared = exo.playbackState == Player.STATE_READY || exo.playbackState == Player.STATE_BUFFERING,
+            currentPositionMs = exo.currentPosition.coerceAtLeast(0L),
+            durationMs = dur
+        )
+    }
+
+    private fun promoteForegroundNotification() {
+        val notification = buildNotification()
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+            ServiceCompat.startForeground(
+                this,
+                NOTIFICATION_ID,
+                notification,
+                ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PLAYBACK
+            )
+        } else {
+            startForeground(NOTIFICATION_ID, notification)
+        }
+    }
+
+    private fun updateForegroundNotification() {
+        val manager = getSystemService(Context.NOTIFICATION_SERVICE) as? NotificationManager ?: return
+        manager.notify(NOTIFICATION_ID, buildNotification())
+    }
+
+    private fun buildNotification(): Notification {
+        val state = _uiState.value
+
+        val openOverlayIntent = Intent(this, ExternalAudioPlayerActivity::class.java).apply {
+            flags = Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_NEW_TASK
+            state.uriString?.let { putExtra(EXTRA_URI_STRING, it) }
+        }
+        val contentPendingIntent = PendingIntent.getActivity(
+            this,
+            2001,
+            openOverlayIntent,
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+        )
+
+        val playPauseIntent = Intent(this, ExternalAudioPlaybackService::class.java).apply {
+            action = ACTION_TOGGLE_PLAY_PAUSE
+        }
+        val playPausePendingIntent = PendingIntent.getService(
+            this,
+            2002,
+            playPauseIntent,
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+        )
+
+        val stopIntent = Intent(this, ExternalAudioPlaybackService::class.java).apply {
+            action = ACTION_STOP
+        }
+        val stopPendingIntent = PendingIntent.getService(
+            this,
+            2003,
+            stopIntent,
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+        )
+
+        return NotificationCompat.Builder(this, CHANNEL_ID)
+            .setSmallIcon(R.drawable.ic_notification)
+            .setContentTitle(state.title)
+            .setContentText(state.subtitle)
+            .setLargeIcon(state.artworkBitmap)
+            .setContentIntent(contentPendingIntent)
+            .setOngoing(state.isPlaying)
+            .setOnlyAlertOnce(true)
+            .setVisibility(NotificationCompat.VISIBILITY_PUBLIC)
+            .setCategory(NotificationCompat.CATEGORY_TRANSPORT)
+            .addAction(
+                if (state.isPlaying) android.R.drawable.ic_media_pause else android.R.drawable.ic_media_play,
+                if (state.isPlaying) "Pause" else "Play",
+                playPausePendingIntent
+            )
+            .addAction(
+                android.R.drawable.ic_menu_close_clear_cancel,
+                "Stop",
+                stopPendingIntent
+            )
+            .build()
+    }
+
+    private fun stopAndShutdown() {
+        player?.stop()
+        player?.clearMediaItems()
+        _uiState.value = ExternalAudioUiState()
+        ServiceCompat.stopForeground(this, ServiceCompat.STOP_FOREGROUND_REMOVE)
+        stopSelf()
+    }
+
+    private fun createNotificationChannel() {
+        val manager = getSystemService(Context.NOTIFICATION_SERVICE) as? NotificationManager ?: return
+        val channel = NotificationChannel(
+            CHANNEL_ID,
+            "External Audio Playback",
+            NotificationManager.IMPORTANCE_LOW
+        ).apply {
+            description = "Background playback controls for audio opened from external file managers"
+            setShowBadge(false)
+        }
+        manager.createNotificationChannel(channel)
+    }
+
+    override fun onDestroy() {
+        positionJob?.cancel()
+        metadataJob?.cancel()
+        mediaSession?.release()
+        mediaSession = null
+        player?.release()
+        player = null
+        _uiState.value = ExternalAudioUiState()
+        serviceScope.cancel()
+        super.onDestroy()
+    }
+
+    override fun onBind(intent: Intent?): IBinder? = null
+
+    private data class ExtractedExternalMeta(
+        val title: String,
+        val subtitle: String,
+        val durationMs: Long,
+        val artwork: Bitmap?
+    )
+
+    companion object {
+        const val CHANNEL_ID = "offgrid_external_audio_channel"
+        const val NOTIFICATION_ID = 49210
+        private const val MEDIA_SESSION_ID = "offgrid_external_audio_session"
+
+        const val ACTION_PLAY_URI = "com.example.externalaudio.PLAY_URI"
+        const val ACTION_TOGGLE_PLAY_PAUSE = "com.example.externalaudio.TOGGLE_PLAY_PAUSE"
+        const val ACTION_SEEK_TO = "com.example.externalaudio.SEEK_TO"
+        const val ACTION_SEEK_BY = "com.example.externalaudio.SEEK_BY"
+        const val ACTION_STOP = "com.example.externalaudio.STOP"
+
+        const val EXTRA_URI_STRING = "extra_uri_string"
+        const val EXTRA_SEEK_POSITION_MS = "extra_seek_position_ms"
+        const val EXTRA_SEEK_DELTA_MS = "extra_seek_delta_ms"
+
+        private val _uiState = MutableStateFlow(ExternalAudioUiState())
+        val uiState: StateFlow<ExternalAudioUiState> = _uiState.asStateFlow()
+
+        fun startPlayUri(context: Context, uri: Uri) {
+            val intent = Intent(context, ExternalAudioPlaybackService::class.java).apply {
+                action = ACTION_PLAY_URI
+                putExtra(EXTRA_URI_STRING, uri.toString())
+            }
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                context.startForegroundService(intent)
+            } else {
+                context.startService(intent)
+            }
+        }
+
+        fun togglePlayPause(context: Context) {
+            context.startService(
+                Intent(context, ExternalAudioPlaybackService::class.java).apply {
+                    action = ACTION_TOGGLE_PLAY_PAUSE
+                }
+            )
+        }
+
+        fun seekTo(context: Context, positionMs: Long) {
+            context.startService(
+                Intent(context, ExternalAudioPlaybackService::class.java).apply {
+                    action = ACTION_SEEK_TO
+                    putExtra(EXTRA_SEEK_POSITION_MS, positionMs)
+                }
+            )
+        }
+
+        fun seekBy(context: Context, deltaMs: Long) {
+            context.startService(
+                Intent(context, ExternalAudioPlaybackService::class.java).apply {
+                    action = ACTION_SEEK_BY
+                    putExtra(EXTRA_SEEK_DELTA_MS, deltaMs)
+                }
+            )
+        }
+
+        fun stopPlayback(context: Context) {
+            context.startService(
+                Intent(context, ExternalAudioPlaybackService::class.java).apply {
+                    action = ACTION_STOP
+                }
+            )
+        }
+
+        internal fun resolveFileDisplayName(context: Context, uri: Uri): String {
+            try {
+                if (uri.scheme == "content") {
+                    context.contentResolver.query(
+                        uri,
+                        arrayOf(OpenableColumns.DISPLAY_NAME),
+                        null,
+                        null,
+                        null
+                    )?.use { cursor ->
+                        if (cursor.moveToFirst()) {
+                            val name = cursor.getString(0)
+                            if (!name.isNullOrBlank()) {
+                                return name.substringBeforeLast('.').ifBlank { name }
+                            }
+                        }
+                    }
+                }
+            } catch (_: Exception) {}
+            val segment = uri.lastPathSegment?.substringAfterLast('/') ?: "External Audio"
+            return segment.substringBeforeLast('.').ifBlank { segment }
+        }
+
+        private suspend fun extractExternalMetadata(
+            context: Context,
+            uri: Uri,
+            fallbackName: String
+        ): ExtractedExternalMeta = withContext(Dispatchers.IO) {
+            val retriever = MediaMetadataRetriever()
+            try {
+                retriever.setDataSource(context, uri)
+                val title = retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_TITLE)
+                    ?.trim()?.takeIf { it.isNotBlank() } ?: fallbackName
+                val artist = retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_ARTIST)
+                    ?.trim()?.takeIf { it.isNotBlank() }
+                val album = retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_ALBUM)
+                    ?.trim()?.takeIf { it.isNotBlank() }
+                val subtitle = listOfNotNull(artist, album).joinToString(" · ")
+                    .ifBlank { "External Audio" }
+                val dur = retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_DURATION)
+                    ?.toLongOrNull() ?: 0L
+                val artBytes = retriever.embeddedPicture
+                val bmp = if (artBytes != null && artBytes.isNotEmpty()) {
+                    BitmapFactory.decodeByteArray(artBytes, 0, artBytes.size)
+                } else null
+                ExtractedExternalMeta(
+                    title = title,
+                    subtitle = subtitle,
+                    durationMs = dur,
+                    artwork = bmp
+                )
+            } catch (_: Exception) {
+                ExtractedExternalMeta(
+                    title = fallbackName,
+                    subtitle = "External Audio",
+                    durationMs = 0L,
+                    artwork = null
+                )
+            } finally {
+                try {
+                    retriever.release()
+                } catch (_: Exception) {}
+            }
+        }
+    }
+}
