@@ -213,26 +213,34 @@ fun NowPlayingNeonWaveform(
         contentAlignment = Alignment.Center
     ) {
         val adaptiveMetrics = LocalAdaptiveMetrics.current
-        val allControlsOn = showSeekButtons && showVolumeBar
-        val isDenseNeon = allControlsOn || adaptiveMetrics.isShortScreen
         val neonHorizontalPad = if (adaptiveMetrics.isCompactNarrow) 16.dp else 24.dp
         BoxWithConstraints(
             modifier = Modifier.fillMaxSize(),
             contentAlignment = Alignment.Center
         ) {
             val containerMaxHeight = maxHeight
-            val hasSpaceForCurrentLyric = showCurrentLyricLineInNowPlaying &&
-                adaptiveMetrics.usableHeightDp >= 540.dp &&
-                containerMaxHeight >= 560.dp
+            val spaceBudget = com.example.ui.components.resolveNowPlayingSpaceBudget(
+                availableHeightDp = containerMaxHeight.value,
+                baseRequiredHeightDp = 520f,
+                wantSeekButtons = showSeekButtons,
+                wantVolumeBar = showVolumeBar,
+                wantAdvancedInfo = showAdvancedSongInfo,
+                wantCurrentLyric = showCurrentLyricLineInNowPlaying,
+                seekRowHeightDp = 46f,
+                volumeBarHeightDp = 34f,
+                advancedInfoHeightDp = 22f,
+                currentLyricHeightDp = 32f
+            )
+            val isCompactNeon = containerMaxHeight < 640.dp || adaptiveMetrics.isShortScreen
             Column(
                 modifier = Modifier
                     .fillMaxSize()
                     .widthIn(max = adaptiveMetrics.playerContentMaxWidth)
                     .statusBarsPadding()
                     .navigationBarsPadding()
-                    .padding(horizontal = neonHorizontalPad, vertical = if (isDenseNeon) 4.dp else 8.dp),
+                    .padding(horizontal = neonHorizontalPad, vertical = if (isCompactNeon) 5.dp else 9.dp),
                 horizontalAlignment = Alignment.CenterHorizontally,
-                verticalArrangement = Arrangement.spacedBy(if (isDenseNeon) 4.dp else 7.dp)
+                verticalArrangement = Arrangement.spacedBy(if (isCompactNeon) 4.dp else 7.dp)
             ) {
             val effectiveCasting = isCastingToTv || audioRouteInfo.type == com.example.util.AudioDeviceType.TV_CAST
             // Subtle Top Handle & Collapse Affordance (+ Playing in TV status pill when casting)
@@ -335,7 +343,7 @@ fun NowPlayingNeonWaveform(
             // Current Lyric Banner tucked neatly in the gap right below Artwork & above Seekbar/Details
             com.example.ui.components.NowPlayingCurrentLyricBanner(
                 enabled = showCurrentLyricLineInNowPlaying,
-                hasSufficientSpace = hasSpaceForCurrentLyric,
+                hasSufficientSpace = spaceBudget.showCurrentLyric,
                 currentLyrics = currentLyrics,
                 positionMs = livePositionMs,
                 playbackPositionFlow = playbackPositionFlow,
@@ -358,8 +366,8 @@ fun NowPlayingNeonWaveform(
             Column(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .padding(top = if (isDenseNeon) 0.dp else 2.dp),
-                verticalArrangement = Arrangement.spacedBy(if (isDenseNeon) 2.dp else 4.dp)
+                    .padding(top = if (isCompactNeon) 0.dp else 2.dp),
+                verticalArrangement = Arrangement.spacedBy(if (isCompactNeon) 2.dp else 4.dp)
             ) {
                 com.example.ui.components.NowPlayingWaveformVisualizer(
                     trackId = song.id,
@@ -372,7 +380,7 @@ fun NowPlayingNeonWaveform(
                     playbackPositionFlow = playbackPositionFlow,
                     modifier = Modifier
                         .fillMaxWidth()
-                        .height(if (isDenseNeon) 30.dp else 34.dp)
+                        .height(if (isCompactNeon) 30.dp else 34.dp)
                         .testTag("neon_studio_waveform_visualizer")
                 )
 
@@ -411,7 +419,7 @@ fun NowPlayingNeonWaveform(
             ) {
                 Text(
                     text = song.displayTitle,
-                    fontSize = if (isDenseNeon) 20.sp else 23.sp,
+                    fontSize = if (isCompactNeon) 20.sp else 23.sp,
                     fontWeight = FontWeight.Bold,
                     color = primaryInk,
                     textAlign = TextAlign.Center,
@@ -421,7 +429,7 @@ fun NowPlayingNeonWaveform(
                 )
                 Text(
                     text = song.displayArtist,
-                    fontSize = if (isDenseNeon) 14.sp else 15.sp,
+                    fontSize = if (isCompactNeon) 14.sp else 15.sp,
                     fontWeight = FontWeight.Normal,
                     color = secondaryInk,
                     textAlign = TextAlign.Center,
@@ -433,7 +441,7 @@ fun NowPlayingNeonWaveform(
                         .padding(horizontal = 8.dp, vertical = 1.dp)
                         .testTag("now_playing_artist_name")
                 )
-                if (showAdvancedSongInfo && audioTechnicalInfo != null) {
+                if (spaceBudget.showAdvancedInfo && audioTechnicalInfo != null) {
                     AdvancedSongInfoRow(
                         info = audioTechnicalInfo,
                         inkColor = secondaryInk,
@@ -530,11 +538,10 @@ fun NowPlayingNeonWaveform(
                 }
             }
 
-            if (showSeekButtons) {
+            if (spaceBudget.showSeekButtons) {
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .height(34.dp)
                         .padding(horizontal = 4.dp),
                     horizontalArrangement = Arrangement.SpaceBetween,
                     verticalAlignment = Alignment.CenterVertically
@@ -544,22 +551,22 @@ fun NowPlayingNeonWaveform(
                         isForward = false,
                         onClick = onSeekBackward,
                         tint = primaryInk,
-                        iconSize = 23.dp,
-                        touchSize = 36.dp
+                        iconSize = 25.dp,
+                        touchSize = 44.dp
                     )
                     com.example.ui.components.SeekIntervalButton(
                         seconds = forwardSeconds,
                         isForward = true,
                         onClick = onSeekForward,
                         tint = primaryInk,
-                        iconSize = 23.dp,
-                        touchSize = 36.dp
+                        iconSize = 25.dp,
+                        touchSize = 44.dp
                     )
                 }
             }
 
             // Optional Sleek Volume Seekbar
-            if (showVolumeBar) {
+            if (spaceBudget.showVolumeBar) {
                 NowPlayingVolumeBar(
                     inkColor = primaryInk,
                     accentColor = harmonizedTopAccent,

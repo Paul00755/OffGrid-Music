@@ -39,6 +39,51 @@ import com.example.util.AudioTechnicalInfo
 import kotlin.math.roundToInt
 
 /**
+ * Computed visibility budget for optional Now Playing UI elements based strictly on the
+ * live container height so full-screen phones keep all enabled extras while split-screen,
+ * floating-window, and minimized states gracefully drop lower-priority extras instead of
+ * cramming or clipping core artwork and playback controls.
+ */
+internal data class NowPlayingSpaceBudget(
+    val showSeekButtons: Boolean,
+    val showVolumeBar: Boolean,
+    val showAdvancedInfo: Boolean,
+    val showCurrentLyric: Boolean
+)
+
+internal fun resolveNowPlayingSpaceBudget(
+    availableHeightDp: Float,
+    baseRequiredHeightDp: Float,
+    wantSeekButtons: Boolean,
+    wantVolumeBar: Boolean,
+    wantAdvancedInfo: Boolean,
+    wantCurrentLyric: Boolean,
+    seekRowHeightDp: Float = 46f,
+    volumeBarHeightDp: Float = 34f,
+    advancedInfoHeightDp: Float = 22f,
+    currentLyricHeightDp: Float = 32f
+): NowPlayingSpaceBudget {
+    var remaining = (availableHeightDp - baseRequiredHeightDp).coerceAtLeast(0f)
+
+    val fitSeek = wantSeekButtons && availableHeightDp >= baseRequiredHeightDp && remaining >= seekRowHeightDp
+    if (fitSeek) remaining -= seekRowHeightDp
+
+    val fitVolume = wantVolumeBar && remaining >= volumeBarHeightDp
+    if (fitVolume) remaining -= volumeBarHeightDp
+
+    val fitAdvancedInfo = wantAdvancedInfo && remaining >= advancedInfoHeightDp
+    if (fitAdvancedInfo) remaining -= advancedInfoHeightDp
+
+    val fitLyric = wantCurrentLyric && remaining >= currentLyricHeightDp
+    return NowPlayingSpaceBudget(
+        showSeekButtons = fitSeek,
+        showVolumeBar = fitVolume,
+        showAdvancedInfo = fitAdvancedInfo,
+        showCurrentLyric = fitLyric
+    )
+}
+
+/**
  * Sleek hardware-synced media volume seekbar for all 4 Now Playing screens.
  * Uses local drag state and only invokes AudioManager.setStreamVolume when
  * the discrete integer volume step changes to keep 60/120fps drag silky smooth.

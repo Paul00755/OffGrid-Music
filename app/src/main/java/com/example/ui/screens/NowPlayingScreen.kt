@@ -1713,6 +1713,18 @@ fun NowPlayingScreen(
                             )
                     ) {
                         val bentoContainerMaxHeight = maxHeight
+                        val bentoSpaceBudget = com.example.ui.components.resolveNowPlayingSpaceBudget(
+                            availableHeightDp = bentoContainerMaxHeight.value,
+                            baseRequiredHeightDp = 500f,
+                            wantSeekButtons = showSeekButtons,
+                            wantVolumeBar = showVolumeBar,
+                            wantAdvancedInfo = showAdvancedSongInfo,
+                            wantCurrentLyric = showCurrentLyricLineInNowPlaying,
+                            seekRowHeightDp = 0f, // Inline in Modern Bento transport row
+                            volumeBarHeightDp = 34f,
+                            advancedInfoHeightDp = 22f,
+                            currentLyricHeightDp = 32f
+                        )
                         // 1. Upper Full-Bleed Edge-to-Edge Artwork with Gesture Support
                         Box(
                             modifier = Modifier
@@ -1932,7 +1944,7 @@ fun NowPlayingScreen(
                                             .padding(horizontal = 2.dp, vertical = 1.dp)
                                             .testTag("now_playing_artist_name")
                                     )
-                                    if (showAdvancedSongInfo && audioTechnicalInfo != null) {
+                                    if (bentoSpaceBudget.showAdvancedInfo && audioTechnicalInfo != null) {
                                         Spacer(modifier = Modifier.height(3.dp))
                                         com.example.ui.components.AdvancedSongInfoRow(
                                             info = audioTechnicalInfo,
@@ -1993,8 +2005,7 @@ fun NowPlayingScreen(
 
                             com.example.ui.components.NowPlayingCurrentLyricBanner(
                                 enabled = showCurrentLyricLineInNowPlaying,
-                                hasSufficientSpace = adaptiveMetrics.usableHeightDp >= 540.dp &&
-                                    bentoContainerMaxHeight >= 560.dp,
+                                hasSufficientSpace = bentoSpaceBudget.showCurrentLyric,
                                 currentLyrics = currentLyrics,
                                 positionMs = livePositionMs,
                                 playbackPositionFlow = playbackPositionFlow,
@@ -2058,10 +2069,10 @@ fun NowPlayingScreen(
                                 modifier = Modifier
                                     .fillMaxWidth()
                                     .padding(vertical = if (isDenseClassicOverlay) 3.dp else 6.dp),
-                                horizontalArrangement = if (showSeekButtons) Arrangement.SpaceBetween else Arrangement.SpaceEvenly,
+                                horizontalArrangement = if (bentoSpaceBudget.showSeekButtons) Arrangement.SpaceBetween else Arrangement.SpaceEvenly,
                                 verticalAlignment = Alignment.CenterVertically
                             ) {
-                                if (showSeekButtons) {
+                                if (bentoSpaceBudget.showSeekButtons) {
                                     com.example.ui.components.SeekIntervalButton(
                                         seconds = backwardSeconds,
                                         isForward = false,
@@ -2117,7 +2128,7 @@ fun NowPlayingScreen(
                                     )
                                 }
 
-                                if (showSeekButtons) {
+                                if (bentoSpaceBudget.showSeekButtons) {
                                     com.example.ui.components.SeekIntervalButton(
                                         seconds = forwardSeconds,
                                         isForward = true,
@@ -2129,7 +2140,7 @@ fun NowPlayingScreen(
                                 }
                             }
 
-                            if (showVolumeBar) {
+                            if (bentoSpaceBudget.showVolumeBar) {
                                 com.example.ui.components.NowPlayingVolumeBar(
                                     inkColor = bentoInk,
                                     accentColor = Color.White,

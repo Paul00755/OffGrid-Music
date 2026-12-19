@@ -81,6 +81,114 @@ object ThemeScheduleHelper {
         return h * 60 + m
     }
 
+    data class ParsedTimeInput(
+        val minutesOfDay: Int,
+        val hour24: Int,
+        val minute: Int,
+        val isPm: Boolean,
+        val warningMessage: String? = null
+    )
+
+    /**
+     * Parses raw typed Hour and Minute strings for either 12-hour or 24-hour pickers.
+     * Safely strips non-digits, falls back to [fallbackMinutes] when empty, clamps invalid
+     * minutes (e.g. `70` -> `59`) and hours (`25` -> `23` or `12`), and smartly maps `0` -> `12 AM`
+     * and `13..23` -> `1..11 PM` in 12-hour mode, returning a user-friendly inline notice whenever
+     * input required adjustment.
+     */
+    fun parseTimeInput(
+        hourRaw: String,
+        minuteRaw: String,
+        is24Hour: Boolean,
+        currentIsPm: Boolean,
+        fallbackMinutes: Int
+    ): ParsedTimeInput {
+        val safeFallback = sanitizeMinutesOfDay(fallbackMinutes)
+        val fallbackHour24 = safeFallback / 60
+        val fallbackMinute = safeFallback % 60
+        val warnings = ArrayList<String>(2)
+
+        val hourDigits = hourRaw.filter { it.isDigit() }
+        val minuteDigits = minuteRaw.filter { it.isDigit() }
+
+        val parsedMinute = if (minuteDigits.isEmpty()) {
+            fallbackMinute
+        } else {
+            val rawM = minuteDigits.toIntOrNull() ?: fallbackMinute
+            if (rawM > 59) {
+                warnings.add("Minutes must be 00–59 (adjusted to 59)")
+                59
+            } else {
+                rawM.coerceIn(0, 59)
+            }
+        }
+
+        val resolvedHour24: Int
+        val resolvedIsPm: Boolean
+        if (is24Hour) {
+            resolvedHour24 = if (hourDigits.isEmpty()) {
+                fallbackHour24
+            } else {
+                val rawH = hourDigits.toIntOrNull() ?: fallbackHour24
+                if (rawH > 23) {
+                    warnings.add("Hours must be 00–23 (adjusted to 23)")
+                    23
+                } else {
+                    rawH.coerceIn(0, 23)
+                }
+            }
+            resolvedIsPm = resolvedHour24 >= 12
+        } else {
+            if (hourDigits.isEmpty()) {
+                val fallbackH12 = (fallbackHour24 % 12).let { if (it == 0) 12 else it }
+                resolvedIsPm = currentIsPm
+                resolvedHour24 = when {
+                    !currentIsPm && fallbackH12 == 12 -> 0
+                    currentIsPm && fallbackH12 == 12 -> 12
+                    currentIsPm -> fallbackH12 + 12
+                    else -> fallbackH12
+                }
+            } else {
+                val rawH = hourDigits.toIntOrNull() ?: 12
+                when {
+                    rawH == 0 -> {
+                        resolvedHour24 = 0
+                        resolvedIsPm = false
+                        warnings.add("0 in 12h mode maps to 12 AM")
+                    }
+                    rawH in 13..23 -> {
+                        resolvedHour24 = rawH
+                        resolvedIsPm = true
+                        warnings.add("Converted $rawH to ${rawH - 12} PM")
+                    }
+                    rawH > 23 -> {
+                        resolvedIsPm = currentIsPm
+                        resolvedHour24 = if (currentIsPm) 12 else 0
+                        warnings.add("Hours must be 1–12 (adjusted to 12)")
+                    }
+                    else -> {
+                        resolvedIsPm = currentIsPm
+                        resolvedHour24 = when {
+                            !currentIsPm && rawH == 12 -> 0
+                            currentIsPm && rawH == 12 -> 12
+                            currentIsPm -> rawH + 12
+                            else -> rawH
+                        }
+                    }
+                }
+            }
+        }
+
+        val total = toMinutesOfDay(resolvedHour24, parsedMinute)
+        return ParsedTimeInput(
+            minutesOfDay = total,
+            hour24 = resolvedHour24,
+            minute = parsedMinute,
+            isPm = resolvedIsPm,
+            warningMessage = warnings.joinToString(" • ").takeIf { it.isNotEmpty() }
+        )
+    }
+
     fun clockFromCalendar(calendar: Calendar = Calendar.getInstance()): ThemeScheduleClock {
         val year = calendar.get(Calendar.YEAR)
         val dayOfYear = calendar.get(Calendar.DAY_OF_YEAR)

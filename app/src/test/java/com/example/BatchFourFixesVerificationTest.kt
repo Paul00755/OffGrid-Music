@@ -9,6 +9,7 @@ import androidx.compose.material.icons.filled.Headphones
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.junit4.createComposeRule
+import androidx.compose.ui.test.onAllNodesWithTag
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
@@ -17,12 +18,15 @@ import androidx.test.core.app.ApplicationProvider
 import com.example.data.model.Lyrics
 import com.example.data.model.Song
 import com.example.service.PlaybackState
+import com.example.ui.components.resolveNowPlayingSpaceBudget
 import com.example.ui.screens.NowPlayingScreen
 import com.example.ui.screens.layouts.NowPlayingMinimalGlass
 import com.example.ui.screens.layouts.NowPlayingNeonWaveform
 import com.example.ui.screens.layouts.NowPlayingVinylTurntable
 import com.example.ui.theme.MyApplicationTheme
 import com.example.ui.theme.ProvideAdaptiveLayoutMetrics
+import com.example.ui.theme.ThemeScheduleHelper
+import com.example.ui.theme.resolveAdaptiveDialogEffectiveHeight
 import com.example.util.AudioDeviceType
 import com.example.util.AudioRouteInfo
 import com.example.util.AudioTechnicalInfo
@@ -358,5 +362,162 @@ class BatchFourFixesVerificationTest {
 
         val feel = SonicStudioEngine.describeSeedFeel(seed, lyricsMap[1L], softVocalSig)
         assertEquals("Romantic Feel • Soft Vocal", feel)
+    }
+
+    @Test
+    fun nowPlayingSpaceBudgetAdaptsCleanlyAcrossFullScreenSplitAndFloatingWindows() {
+        val fullScreen = resolveNowPlayingSpaceBudget(
+            availableHeightDp = 820f,
+            baseRequiredHeightDp = 505f,
+            wantSeekButtons = true,
+            wantVolumeBar = true,
+            wantAdvancedInfo = true,
+            wantCurrentLyric = true
+        )
+        assertTrue(fullScreen.showSeekButtons && fullScreen.showVolumeBar && fullScreen.showAdvancedInfo && fullScreen.showCurrentLyric)
+
+        val compact = resolveNowPlayingSpaceBudget(
+            availableHeightDp = 595f,
+            baseRequiredHeightDp = 505f,
+            wantSeekButtons = true,
+            wantVolumeBar = true,
+            wantAdvancedInfo = true,
+            wantCurrentLyric = true
+        )
+        assertTrue(compact.showSeekButtons)
+        assertTrue(compact.showVolumeBar)
+        assertTrue(!compact.showCurrentLyric)
+
+        val splitScreen = resolveNowPlayingSpaceBudget(
+            availableHeightDp = 460f,
+            baseRequiredHeightDp = 505f,
+            wantSeekButtons = true,
+            wantVolumeBar = true,
+            wantAdvancedInfo = true,
+            wantCurrentLyric = true
+        )
+        assertTrue(!splitScreen.showSeekButtons && !splitScreen.showVolumeBar && !splitScreen.showAdvancedInfo && !splitScreen.showCurrentLyric)
+
+        val bentoFull = resolveNowPlayingSpaceBudget(
+            availableHeightDp = 860f,
+            baseRequiredHeightDp = 500f,
+            wantSeekButtons = true,
+            wantVolumeBar = true,
+            wantAdvancedInfo = true,
+            wantCurrentLyric = true,
+            seekRowHeightDp = 0f
+        )
+        assertTrue(bentoFull.showSeekButtons && bentoFull.showVolumeBar && bentoFull.showAdvancedInfo && bentoFull.showCurrentLyric)
+
+        val bentoFloating = resolveNowPlayingSpaceBudget(
+            availableHeightDp = 420f,
+            baseRequiredHeightDp = 500f,
+            wantSeekButtons = true,
+            wantVolumeBar = true,
+            wantAdvancedInfo = true,
+            wantCurrentLyric = true,
+            seekRowHeightDp = 0f
+        )
+        assertTrue(!bentoFloating.showSeekButtons && !bentoFloating.showVolumeBar && !bentoFloating.showAdvancedInfo && !bentoFloating.showCurrentLyric)
+    }
+
+    @Test
+    fun minimalGlassGracefullyHidesOptionalExtrasInSplitScreenHeight() {
+        composeTestRule.setContent {
+            MyApplicationTheme(themeMode = "DARK") {
+                Box(modifier = Modifier.size(411.dp, 460.dp)) {
+                    ProvideAdaptiveLayoutMetrics {
+                        NowPlayingMinimalGlass(
+                            playbackState = PlaybackState(currentSong = sampleSong(), isPlaying = false, positionMs = 12_000L),
+                            currentLyrics = sampleLyrics(),
+                            audioRouteInfo = sampleRoute(),
+                            onDismiss = {},
+                            onTogglePlayPause = {},
+                            onSkipNext = {},
+                            onSkipPrevious = {},
+                            onSeekTo = {},
+                            onFavoriteToggle = {},
+                            onToggleShuffle = {},
+                            onToggleRepeat = {},
+                            onOpenAudioOutputSwitcher = {},
+                            onOpenQueueSheet = {},
+                            onOpenLyricsSheet = {},
+                            onOpenSleepTimer = {},
+                            showVolumeBar = true,
+                            showAdvancedSongInfo = true,
+                            audioTechnicalInfo = sampleTechInfo(),
+                            showSeekButtons = true,
+                            showCurrentLyricLineInNowPlaying = true
+                        )
+                    }
+                }
+            }
+        }
+        composeTestRule.waitForIdle()
+        composeTestRule.onNodeWithText("Kaathalae Kaathalae").assertIsDisplayed()
+        assertEquals(0, composeTestRule.onAllNodesWithTag("now_playing_current_lyric_banner").fetchSemanticsNodes().size)
+        assertEquals(0, composeTestRule.onAllNodesWithTag("now_playing_volume_seekbar").fetchSemanticsNodes().size)
+        assertEquals(0, composeTestRule.onAllNodesWithTag("now_playing_advanced_song_info").fetchSemanticsNodes().size)
+    }
+
+    @Test
+    fun themeScheduleParseTimeInputHandles12h24hAndEdgeCases() {
+        // 70 minutes clamps cleanly to 59 with warning (24h)
+        val overMin = ThemeScheduleHelper.parseTimeInput("14", "70", is24Hour = true, currentIsPm = true, fallbackMinutes = 14 * 60 + 45)
+        assertEquals(14, overMin.hour24)
+        assertEquals(59, overMin.minute)
+        assertTrue(overMin.warningMessage?.contains("00–59") == true)
+
+        // 25 hours clamps cleanly to 23 (24h)
+        val overHour24 = ThemeScheduleHelper.parseTimeInput("25", "15", is24Hour = true, currentIsPm = false, fallbackMinutes = 0)
+        assertEquals(23, overHour24.hour24)
+        assertEquals(15, overHour24.minute)
+        assertTrue(overHour24.warningMessage?.contains("00–23") == true)
+
+        // 12h mode: 0 maps to 12 AM (hour24 = 0)
+        val zero12h = ThemeScheduleHelper.parseTimeInput("0", "30", is24Hour = false, currentIsPm = true, fallbackMinutes = 12 * 60)
+        assertEquals(0, zero12h.hour24)
+        assertEquals(30, zero12h.minute)
+        assertTrue(!zero12h.isPm)
+
+        // 12h mode: 14 smartly maps to 2 PM
+        val h14In12h = ThemeScheduleHelper.parseTimeInput("14", "45", is24Hour = false, currentIsPm = false, fallbackMinutes = 2 * 60)
+        assertEquals(14, h14In12h.hour24)
+        assertEquals(45, h14In12h.minute)
+        assertTrue(h14In12h.isPm)
+
+        // 12h mode: 12 AM = 0, 12 PM = 12
+        val noon = ThemeScheduleHelper.parseTimeInput("12", "00", is24Hour = false, currentIsPm = true, fallbackMinutes = 0)
+        val midnight = ThemeScheduleHelper.parseTimeInput("12", "00", is24Hour = false, currentIsPm = false, fallbackMinutes = 0)
+        assertEquals(12, noon.hour24)
+        assertEquals(0, midnight.hour24)
+
+        // Empty fields preserve fallback & non-digits are stripped
+        val fallback = ThemeScheduleHelper.parseTimeInput("", "a2b5", is24Hour = true, currentIsPm = false, fallbackMinutes = 9 * 60 + 10)
+        assertEquals(9, fallback.hour24)
+        assertEquals(25, fallback.minute)
+    }
+
+    @Test
+    fun nestedAdaptiveDialogDoesNotDoubleSubtractImeHeight() {
+        // Outer dialog (already shrunk by status 40dp + IME 340dp from 891dp -> 511dp)
+        val outerHeight = resolveAdaptiveDialogEffectiveHeight(
+            isNestedDialog = false,
+            rawWindowHeightDp = 511.dp,
+            parentHeightDp = 891.dp,
+            statusTopDp = 40.dp,
+            bottomInsetDp = 340.dp
+        )
+        assertEquals(511.dp, outerHeight)
+
+        // Nested Search Online Covers dialog must preserve full 511dp window height instead of collapsing to 180dp
+        val nestedHeight = resolveAdaptiveDialogEffectiveHeight(
+            isNestedDialog = true,
+            rawWindowHeightDp = 511.dp,
+            parentHeightDp = outerHeight,
+            statusTopDp = 40.dp,
+            bottomInsetDp = 340.dp
+        )
+        assertEquals(511.dp, nestedHeight)
     }
 }

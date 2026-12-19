@@ -235,16 +235,25 @@ fun NowPlayingVinylTurntable(
         }
 
         val adaptiveMetrics = LocalAdaptiveMetrics.current
-        val effectiveDenseVinyl = isDenseLayout || adaptiveMetrics.isShortScreen
         val vinylHorizontalPad = if (adaptiveMetrics.isCompactNarrow) 14.dp else 22.dp
         BoxWithConstraints(
             modifier = Modifier.fillMaxSize(),
             contentAlignment = Alignment.Center
         ) {
             val containerMaxHeight = maxHeight
-            val hasSpaceForCurrentLyric = showCurrentLyricLineInNowPlaying &&
-                adaptiveMetrics.usableHeightDp >= 550.dp &&
-                containerMaxHeight >= 570.dp
+            val spaceBudget = com.example.ui.components.resolveNowPlayingSpaceBudget(
+                availableHeightDp = containerMaxHeight.value,
+                baseRequiredHeightDp = 535f,
+                wantSeekButtons = showSeekButtons,
+                wantVolumeBar = showVolumeBar,
+                wantAdvancedInfo = showAdvancedSongInfo,
+                wantCurrentLyric = showCurrentLyricLineInNowPlaying,
+                seekRowHeightDp = 46f,
+                volumeBarHeightDp = 34f,
+                advancedInfoHeightDp = 22f,
+                currentLyricHeightDp = 36f
+            )
+            val effectiveDenseVinyl = containerMaxHeight < 640.dp || adaptiveMetrics.isShortScreen
             Column(
                 modifier = Modifier
                     .align(Alignment.Center)
@@ -252,9 +261,9 @@ fun NowPlayingVinylTurntable(
                     .fillMaxSize()
                     .statusBarsPadding()
                     .navigationBarsPadding()
-                    .padding(horizontal = vinylHorizontalPad, vertical = if (effectiveDenseVinyl) 4.dp else 8.dp),
+                    .padding(horizontal = vinylHorizontalPad, vertical = if (effectiveDenseVinyl) 5.dp else 9.dp),
                 horizontalAlignment = Alignment.CenterHorizontally,
-                verticalArrangement = Arrangement.spacedBy(if (effectiveDenseVinyl) 4.dp else 8.dp)
+                verticalArrangement = Arrangement.spacedBy(if (effectiveDenseVinyl) 5.dp else 8.dp)
             ) {
             // 1. Minimal Audiophile Header
             Row(
@@ -839,7 +848,7 @@ fun NowPlayingVinylTurntable(
                                 .padding(horizontal = 2.dp, vertical = 1.dp)
                                 .testTag("now_playing_artist_name")
                         )
-                        if (showAdvancedSongInfo && audioTechnicalInfo != null) {
+                        if (spaceBudget.showAdvancedInfo && audioTechnicalInfo != null) {
                             AdvancedSongInfoRow(
                                 info = audioTechnicalInfo,
                                 inkColor = inkSecondary,
@@ -879,7 +888,7 @@ fun NowPlayingVinylTurntable(
 
                 com.example.ui.components.NowPlayingCurrentLyricBanner(
                     enabled = showCurrentLyricLineInNowPlaying,
-                    hasSufficientSpace = hasSpaceForCurrentLyric,
+                    hasSufficientSpace = spaceBudget.showCurrentLyric,
                     currentLyrics = currentLyrics,
                     positionMs = positionMs,
                     playbackPositionFlow = playbackPositionFlow,
@@ -1041,11 +1050,10 @@ fun NowPlayingVinylTurntable(
             }
 
             // 5. Optional Forward / Backward Seek Interval Controls (5s / 10s / 15s / 30s)
-            if (showSeekButtons) {
+            if (spaceBudget.showSeekButtons) {
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .height(34.dp)
                         .padding(horizontal = 4.dp),
                     horizontalArrangement = Arrangement.SpaceBetween,
                     verticalAlignment = Alignment.CenterVertically
@@ -1055,22 +1063,22 @@ fun NowPlayingVinylTurntable(
                         isForward = false,
                         onClick = onSeekBackward,
                         tint = inkPrimary,
-                        iconSize = 23.dp,
-                        touchSize = 36.dp
+                        iconSize = 25.dp,
+                        touchSize = 44.dp
                     )
                     SeekIntervalButton(
                         seconds = forwardSeconds,
                         isForward = true,
                         onClick = onSeekForward,
                         tint = inkPrimary,
-                        iconSize = 23.dp,
-                        touchSize = 36.dp
+                        iconSize = 25.dp,
+                        touchSize = 44.dp
                     )
                 }
             }
 
             // 6. Optional Sleek Volume Bar
-            if (showVolumeBar) {
+            if (spaceBudget.showVolumeBar) {
                 NowPlayingVolumeBar(
                     inkColor = inkPrimary,
                     accentColor = luminousAccent,

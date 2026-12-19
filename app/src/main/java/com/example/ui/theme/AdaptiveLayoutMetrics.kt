@@ -274,6 +274,24 @@ data class AdaptiveLayoutMetrics(
 }
 
 val LocalAdaptiveMetrics = staticCompositionLocalOf { AdaptiveLayoutMetrics() }
+private val LocalInsideAdaptiveDialog = staticCompositionLocalOf { false }
+
+internal fun resolveAdaptiveDialogEffectiveHeight(
+    isNestedDialog: Boolean,
+    rawWindowHeightDp: Dp,
+    parentHeightDp: Dp,
+    statusTopDp: Dp,
+    bottomInsetDp: Dp
+): Dp {
+    if (isNestedDialog) {
+        // BoxWithConstraints inside the nested Dialog already has navigationBarsPadding().imePadding()
+        // applied; never subtract parent insets a second time from an outer dialog's shrunk height.
+        return rawWindowHeightDp.coerceAtLeast(180.dp)
+    }
+    val activityViewportWithoutChrome = (parentHeightDp - statusTopDp - bottomInsetDp)
+        .coerceAtLeast(180.dp)
+    return minOf(rawWindowHeightDp, activityViewportWithoutChrome).coerceAtLeast(180.dp)
+}
 
 @Composable
 fun ProvideAdaptiveLayoutMetrics(
@@ -332,6 +350,7 @@ fun AdaptiveDialogWindow(
     content: @Composable (dialogMetrics: AdaptiveLayoutMetrics, maxDialogWidth: Dp, maxDialogHeight: Dp) -> Unit
 ) {
     val parentMetrics = LocalAdaptiveMetrics.current
+    val isNestedDialog = LocalInsideAdaptiveDialog.current
     val density = LocalDensity.current
     Dialog(
         onDismissRequest = onDismissRequest,
@@ -356,15 +375,16 @@ fun AdaptiveDialogWindow(
             val rawWidth = if (maxWidth.value.isFinite() && maxWidth > 0.dp) maxWidth else parentMetrics.usableWidthDp
             val rawHeight = if (maxHeight.value.isFinite() && maxHeight > 0.dp) maxHeight else parentMetrics.usableHeightDp
 
-            // Avoid double-subtracting insets if the platform Dialog window already excluded them,
-            // while always honoring both parent system-bar/3-button clearances and active IME height.
-            val activityViewportWithoutChrome = (
-                parentMetrics.heightDp -
-                    maxOf(parentMetrics.statusBarTopDp, dialogStatusTopDp) -
-                    maxOf(parentMetrics.navBarBottomDp, dialogNavBottomDp, parentMetrics.imeBottomDp, dialogImeBottomDp)
-                ).coerceAtLeast(180.dp)
+            // Avoid double-subtracting insets in nested dialogs (e.g. Search Online Covers inside
+            // Tag & Lyrics Editor) where parentMetrics.heightDp is already reduced by IME/chrome.
             val effectiveWidth = minOf(rawWidth, parentMetrics.usableWidthDp).coerceAtLeast(240.dp)
-            val effectiveHeight = minOf(rawHeight, activityViewportWithoutChrome).coerceAtLeast(180.dp)
+            val effectiveHeight = resolveAdaptiveDialogEffectiveHeight(
+                isNestedDialog = isNestedDialog,
+                rawWindowHeightDp = rawHeight,
+                parentHeightDp = parentMetrics.heightDp,
+                statusTopDp = maxOf(parentMetrics.statusBarTopDp, dialogStatusTopDp),
+                bottomInsetDp = maxOf(parentMetrics.navBarBottomDp, dialogNavBottomDp, parentMetrics.imeBottomDp, dialogImeBottomDp)
+            )
 
             val dialogMetrics = remember(
                 effectiveWidth,
@@ -393,7 +413,10 @@ fun AdaptiveDialogWindow(
             }
             val resolvedMaxWidth = dialogMetrics.maxWidthFor(size)
             val resolvedMaxHeight = dialogMetrics.dialogMaxHeight
-            CompositionLocalProvider(LocalAdaptiveMetrics provides dialogMetrics) {
+            CompositionLocalProvider(
+                LocalAdaptiveMetrics provides dialogMetrics,
+                LocalInsideAdaptiveDialog provides true
+            ) {
                 Box(
                     modifier = Modifier
                         .fillMaxWidth()

@@ -110,17 +110,25 @@ fun NowPlayingMinimalGlass(
             )
         }
         val adaptiveMetrics = LocalAdaptiveMetrics.current
-        val allControlsOn = showSeekButtons && showVolumeBar
-        val isDenseGlass = allControlsOn || adaptiveMetrics.isShortScreen
         val glassHorizontalPad = if (adaptiveMetrics.isCompactNarrow) 16.dp else 24.dp
         BoxWithConstraints(
             modifier = Modifier.fillMaxSize(),
             contentAlignment = Alignment.Center
         ) {
             val containerMaxHeight = maxHeight
-            val hasSpaceForCurrentLyric = showCurrentLyricLineInNowPlaying &&
-                adaptiveMetrics.usableHeightDp >= 540.dp &&
-                containerMaxHeight >= 560.dp
+            val spaceBudget = com.example.ui.components.resolveNowPlayingSpaceBudget(
+                availableHeightDp = containerMaxHeight.value,
+                baseRequiredHeightDp = 505f,
+                wantSeekButtons = showSeekButtons,
+                wantVolumeBar = showVolumeBar,
+                wantAdvancedInfo = showAdvancedSongInfo,
+                wantCurrentLyric = showCurrentLyricLineInNowPlaying,
+                seekRowHeightDp = 46f,
+                volumeBarHeightDp = 34f,
+                advancedInfoHeightDp = 22f,
+                currentLyricHeightDp = 32f
+            )
+            val isCompactGlass = containerMaxHeight < 640.dp || adaptiveMetrics.isShortScreen
             Column(
                 modifier = Modifier
                     .align(Alignment.Center)
@@ -128,9 +136,9 @@ fun NowPlayingMinimalGlass(
                     .fillMaxSize()
                     .statusBarsPadding()
                     .navigationBarsPadding()
-                    .padding(horizontal = glassHorizontalPad, vertical = if (isDenseGlass) 4.dp else 10.dp),
+                    .padding(horizontal = glassHorizontalPad, vertical = if (isCompactGlass) 6.dp else 10.dp),
                 horizontalAlignment = Alignment.CenterHorizontally,
-                verticalArrangement = Arrangement.spacedBy(if (isDenseGlass) 4.dp else 8.dp)
+                verticalArrangement = Arrangement.spacedBy(if (isCompactGlass) 5.dp else 8.dp)
             ) {
             val effectiveCasting = isCastingToTv || audioRouteInfo.type == com.example.util.AudioDeviceType.TV_CAST
             // Header
@@ -226,9 +234,9 @@ fun NowPlayingMinimalGlass(
                         border = androidx.compose.foundation.BorderStroke(1.dp, BentoBorder.copy(alpha = 0.4f)),
                         modifier = Modifier
                             .size(cardSize)
-                            .padding(if (isDenseGlass) 4.dp else 6.dp)
+                            .padding(if (isCompactGlass) 4.dp else 6.dp)
                     ) {
-                        Box(contentAlignment = Alignment.Center, modifier = Modifier.padding(if (isDenseGlass) 10.dp else 14.dp)) {
+                        Box(contentAlignment = Alignment.Center, modifier = Modifier.padding(if (isCompactGlass) 10.dp else 14.dp)) {
                             AlbumArtView(
                                 song = song,
                                 modifier = Modifier
@@ -245,7 +253,7 @@ fun NowPlayingMinimalGlass(
             // Current Lyric Banner tucked in a slight gap right above Title & Artist (accent bar + bold text, no box)
             com.example.ui.components.NowPlayingCurrentLyricBanner(
                 enabled = showCurrentLyricLineInNowPlaying,
-                hasSufficientSpace = hasSpaceForCurrentLyric,
+                hasSufficientSpace = spaceBudget.showCurrentLyric,
                 currentLyrics = currentLyrics,
                 positionMs = positionMs,
                 playbackPositionFlow = playbackPositionFlow,
@@ -261,17 +269,17 @@ fun NowPlayingMinimalGlass(
                 emphasizedSingleLine = true,
                 modifier = Modifier
                     .fillMaxWidth()
-                    .padding(start = 10.dp, end = 4.dp, bottom = if (isDenseGlass) 0.dp else 2.dp)
+                    .padding(start = 10.dp, end = 4.dp, bottom = if (isCompactGlass) 0.dp else 2.dp)
             )
 
             // Title & Artist
             Column(
                 horizontalAlignment = Alignment.CenterHorizontally,
-                verticalArrangement = Arrangement.spacedBy(if (isDenseGlass) 2.dp else 3.dp)
+                verticalArrangement = Arrangement.spacedBy(if (isCompactGlass) 2.dp else 3.dp)
             ) {
                 Text(
                     text = song.displayTitle,
-                    fontSize = if (isDenseGlass) 20.sp else 22.sp,
+                    fontSize = if (isCompactGlass) 20.sp else 22.sp,
                     fontWeight = FontWeight.Bold,
                     color = BentoTextPrimary,
                     textAlign = TextAlign.Center,
@@ -280,7 +288,7 @@ fun NowPlayingMinimalGlass(
                 )
                 Text(
                     text = song.displayArtist,
-                    fontSize = if (isDenseGlass) 13.sp else 14.sp,
+                    fontSize = if (isCompactGlass) 13.sp else 14.sp,
                     color = BentoTextSecondary,
                     textAlign = TextAlign.Center,
                     maxLines = 1,
@@ -291,7 +299,7 @@ fun NowPlayingMinimalGlass(
                         .padding(horizontal = 8.dp, vertical = 1.dp)
                         .testTag("now_playing_artist_name")
                 )
-                if (showAdvancedSongInfo && audioTechnicalInfo != null) {
+                if (spaceBudget.showAdvancedInfo && audioTechnicalInfo != null) {
                     AdvancedSongInfoRow(
                         info = audioTechnicalInfo,
                         inkColor = BentoTextPrimary,
@@ -314,7 +322,7 @@ fun NowPlayingMinimalGlass(
                     playbackPositionFlow = playbackPositionFlow,
                     modifier = Modifier
                         .fillMaxWidth()
-                        .height(if (isDenseGlass) 34.dp else 40.dp)
+                        .height(if (isCompactGlass) 34.dp else 40.dp)
                 )
                 Row(
                     modifier = Modifier.fillMaxWidth(),
@@ -391,11 +399,10 @@ fun NowPlayingMinimalGlass(
                 }
             }
 
-            if (showSeekButtons) {
+            if (spaceBudget.showSeekButtons) {
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .height(34.dp)
                         .padding(horizontal = 4.dp),
                     horizontalArrangement = Arrangement.SpaceBetween,
                     verticalAlignment = Alignment.CenterVertically
@@ -405,21 +412,21 @@ fun NowPlayingMinimalGlass(
                         isForward = false,
                         onClick = onSeekBackward,
                         tint = BentoTextPrimary,
-                        iconSize = 23.dp,
-                        touchSize = 36.dp
+                        iconSize = 25.dp,
+                        touchSize = 44.dp
                     )
                     com.example.ui.components.SeekIntervalButton(
                         seconds = forwardSeconds,
                         isForward = true,
                         onClick = onSeekForward,
                         tint = BentoTextPrimary,
-                        iconSize = 23.dp,
-                        touchSize = 36.dp
+                        iconSize = 25.dp,
+                        touchSize = 44.dp
                     )
                 }
             }
 
-            if (showVolumeBar) {
+            if (spaceBudget.showVolumeBar) {
                 NowPlayingVolumeBar(
                     inkColor = BentoTextPrimary,
                     accentColor = BentoPrimary,

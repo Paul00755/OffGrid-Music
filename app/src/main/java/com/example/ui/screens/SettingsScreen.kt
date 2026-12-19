@@ -21,7 +21,17 @@ import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.BasicTextField
+import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.ui.focus.onFocusChanged
+import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.platform.LocalFocusManager
+import androidx.compose.ui.text.TextStyle
+import androidx.compose.ui.text.input.ImeAction
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
@@ -3552,8 +3562,18 @@ fun SettingsScreen(
                 val showUiColorsGroup = !isSearching || broadUiMatch || matchUiDisplayMode || matchUiThemeSchedule || matchUiAccentColor || matchUiDynamicArtwork || matchUiDarkColors || matchUiGradientGlass
                 if (showUiColorsGroup) {
                     item(key = "settings_ui_theme_colors_card") {
-                        val is24HourClock = remember(context) {
-                            android.text.format.DateFormat.is24HourFormat(context)
+                        val lifecycleOwner = LocalLifecycleOwner.current
+                        var is24HourClock by remember(context) {
+                            mutableStateOf(android.text.format.DateFormat.is24HourFormat(context))
+                        }
+                        DisposableEffect(lifecycleOwner, context) {
+                            val observer = LifecycleEventObserver { _, event ->
+                                if (event == Lifecycle.Event.ON_RESUME) {
+                                    is24HourClock = android.text.format.DateFormat.is24HourFormat(context)
+                                }
+                            }
+                            lifecycleOwner.lifecycle.addObserver(observer)
+                            onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
                         }
                         Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                             SettingsSubGroupLabel(title = "THEME, COLORS & EFFECTS")
@@ -7513,24 +7533,63 @@ private fun ThemeScheduleTimePickerDialog(
     onConfirm: (Int) -> Unit
 ) {
     val context = LocalContext.current
-    var is24Hour by remember { mutableStateOf(initialIs24Hour) }
+    val focusManager = LocalFocusManager.current
+    var is24Hour by remember(initialIs24Hour) { mutableStateOf(initialIs24Hour) }
     var selectedMinutes by remember(initialMinutes) {
         mutableIntStateOf(ThemeScheduleHelper.sanitizeMinutesOfDay(initialMinutes))
+    }
+
+    fun formatHourDigits(minutes: Int, use24h: Boolean): String {
+        val h24 = ThemeScheduleHelper.sanitizeMinutesOfDay(minutes) / 60
+        return if (use24h) {
+            String.format(java.util.Locale.US, "%02d", h24)
+        } else {
+            val h12 = (h24 % 12).let { if (it == 0) 12 else it }
+            String.format(java.util.Locale.US, "%02d", h12)
+        }
+    }
+
+    fun formatMinuteDigits(minutes: Int): String {
+        val m = ThemeScheduleHelper.sanitizeMinutesOfDay(minutes) % 60
+        return String.format(java.util.Locale.US, "%02d", m)
+    }
+
+    var hourText by remember(initialMinutes, initialIs24Hour) {
+        mutableStateOf(formatHourDigits(initialMinutes, initialIs24Hour))
+    }
+    var minuteText by remember(initialMinutes) {
+        mutableStateOf(formatMinuteDigits(initialMinutes))
+    }
+    var inputWarning by remember { mutableStateOf<String?>(null) }
+
+    fun syncFieldsFromSelected(minutes: Int, use24h: Boolean = is24Hour) {
+        selectedMinutes = ThemeScheduleHelper.sanitizeMinutesOfDay(minutes)
+        hourText = formatHourDigits(selectedMinutes, use24h)
+        minuteText = formatMinuteDigits(selectedMinutes)
+        inputWarning = null
+    }
+
+    fun applyTypedInput(commitAndNormalize: Boolean): Int {
+        val currentIsPm = (selectedMinutes / 60) >= 12
+        val parsed = ThemeScheduleHelper.parseTimeInput(
+            hourRaw = hourText,
+            minuteRaw = minuteText,
+            is24Hour = is24Hour,
+            currentIsPm = currentIsPm,
+            fallbackMinutes = selectedMinutes
+        )
+        selectedMinutes = parsed.minutesOfDay
+        inputWarning = parsed.warningMessage
+        if (commitAndNormalize) {
+            hourText = formatHourDigits(parsed.minutesOfDay, is24Hour)
+            minuteText = formatMinuteDigits(parsed.minutesOfDay)
+        }
+        return parsed.minutesOfDay
     }
 
     val hour24 = selectedMinutes / 60
     val minute = selectedMinutes % 60
     val isPm = hour24 >= 12
-    val hourDisplay = if (is24Hour) {
-        String.format(java.util.Locale.US, "%02d", hour24)
-    } else {
-        val h12 = when (val h = hour24 % 12) {
-            0 -> 12
-            else -> h
-        }
-        String.format(java.util.Locale.US, "%02d", h12)
-    }
-    val minuteDisplay = String.format(java.util.Locale.US, "%02d", minute)
 
     AdaptiveDialogWindow(
         onDismissRequest = onDismiss,
@@ -7585,7 +7644,10 @@ private fun ThemeScheduleTimePickerDialog(
                     Surface(
                         onClick = {
                             HapticUtils.performClickHaptic(context)
-                            is24Hour = !is24Hour
+                            val committed = applyTypedInput(commitAndNormalize = false)
+                            val next24h = !is24Hour
+                            is24Hour = next24h
+                            syncFieldsFromSelected(committed, next24h)
                         },
                         shape = CircleShape,
                         color = BentoCardPurple.copy(alpha = 0.7f),
@@ -7602,7 +7664,7 @@ private fun ThemeScheduleTimePickerDialog(
                     }
                 }
 
-                // Live formatted preview
+                // Live formatted preview (respects 12h AM/PM vs 24h device clock)
                 Surface(
                     shape = RoundedCornerShape(14.dp),
                     color = BentoPrimary.copy(alpha = 0.12f),
@@ -7628,7 +7690,7 @@ private fun ThemeScheduleTimePickerDialog(
                     }
                 }
 
-                // Hour : Minute steppers (+ optional AM/PM)
+                // Editable Hour : Minute steppers (+ AM/PM toggle when in 12h mode)
                 Row(
                     modifier = Modifier.fillMaxWidth(),
                     horizontalArrangement = Arrangement.Center,
@@ -7636,15 +7698,37 @@ private fun ThemeScheduleTimePickerDialog(
                 ) {
                     ThemeScheduleStepperColumn(
                         label = "Hour",
-                        valueText = hourDisplay,
+                        valueText = hourText,
+                        onValueChange = { raw ->
+                            val filtered = raw.filter { it.isDigit() }.take(2)
+                            hourText = filtered
+                            val parsed = ThemeScheduleHelper.parseTimeInput(
+                                hourRaw = filtered,
+                                minuteRaw = minuteText,
+                                is24Hour = is24Hour,
+                                currentIsPm = (selectedMinutes / 60) >= 12,
+                                fallbackMinutes = selectedMinutes
+                            )
+                            selectedMinutes = parsed.minutesOfDay
+                            inputWarning = parsed.warningMessage
+                        },
+                        onCommit = {
+                            applyTypedInput(commitAndNormalize = true)
+                        },
+                        imeAction = ImeAction.Next,
                         onIncrement = {
                             HapticUtils.performClickHaptic(context)
-                            selectedMinutes = ThemeScheduleHelper.wrapMinutesOfDay(selectedMinutes + 60)
+                            focusManager.clearFocus()
+                            val current = applyTypedInput(commitAndNormalize = false)
+                            syncFieldsFromSelected(ThemeScheduleHelper.wrapMinutesOfDay(current + 60))
                         },
                         onDecrement = {
                             HapticUtils.performClickHaptic(context)
-                            selectedMinutes = ThemeScheduleHelper.wrapMinutesOfDay(selectedMinutes - 60)
+                            focusManager.clearFocus()
+                            val current = applyTypedInput(commitAndNormalize = false)
+                            syncFieldsFromSelected(ThemeScheduleHelper.wrapMinutesOfDay(current - 60))
                         },
+                        inputTag = "time_picker_hour_input",
                         plusTag = "time_picker_hour_plus",
                         minusTag = "time_picker_hour_minus"
                     )
@@ -7659,15 +7743,42 @@ private fun ThemeScheduleTimePickerDialog(
 
                     ThemeScheduleStepperColumn(
                         label = "Minute",
-                        valueText = minuteDisplay,
+                        valueText = minuteText,
+                        onValueChange = { raw ->
+                            val filtered = raw.filter { it.isDigit() }.take(2)
+                            minuteText = filtered
+                            val parsed = ThemeScheduleHelper.parseTimeInput(
+                                hourRaw = hourText,
+                                minuteRaw = filtered,
+                                is24Hour = is24Hour,
+                                currentIsPm = (selectedMinutes / 60) >= 12,
+                                fallbackMinutes = selectedMinutes
+                            )
+                            selectedMinutes = parsed.minutesOfDay
+                            inputWarning = parsed.warningMessage
+                        },
+                        onCommit = {
+                            applyTypedInput(commitAndNormalize = true)
+                            focusManager.clearFocus()
+                        },
+                        imeAction = ImeAction.Done,
                         onIncrement = {
                             HapticUtils.performClickHaptic(context)
-                            selectedMinutes = ThemeScheduleHelper.toMinutesOfDay(hour24, (minute + 1) % 60)
+                            focusManager.clearFocus()
+                            val current = applyTypedInput(commitAndNormalize = false)
+                            val ch = current / 60
+                            val cm = current % 60
+                            syncFieldsFromSelected(ThemeScheduleHelper.toMinutesOfDay(ch, (cm + 1) % 60))
                         },
                         onDecrement = {
                             HapticUtils.performClickHaptic(context)
-                            selectedMinutes = ThemeScheduleHelper.toMinutesOfDay(hour24, (minute + 59) % 60)
+                            focusManager.clearFocus()
+                            val current = applyTypedInput(commitAndNormalize = false)
+                            val ch = current / 60
+                            val cm = current % 60
+                            syncFieldsFromSelected(ThemeScheduleHelper.toMinutesOfDay(ch, (cm + 59) % 60))
                         },
+                        inputTag = "time_picker_minute_input",
                         plusTag = "time_picker_minute_plus",
                         minusTag = "time_picker_minute_minus"
                     )
@@ -7683,9 +7794,13 @@ private fun ThemeScheduleTimePickerDialog(
                                 Surface(
                                     onClick = {
                                         HapticUtils.performClickHaptic(context)
-                                        if (isPm != targetPm) {
-                                            val nextHour = if (targetPm) hour24 + 12 else hour24 - 12
-                                            selectedMinutes = ThemeScheduleHelper.toMinutesOfDay(nextHour, minute)
+                                        focusManager.clearFocus()
+                                        val current = applyTypedInput(commitAndNormalize = true)
+                                        val ch = current / 60
+                                        val cm = current % 60
+                                        if ((ch >= 12) != targetPm) {
+                                            val nextHour = if (targetPm) ch + 12 else ch - 12
+                                            syncFieldsFromSelected(ThemeScheduleHelper.toMinutesOfDay(nextHour, cm))
                                         }
                                     },
                                     shape = RoundedCornerShape(10.dp),
@@ -7709,6 +7824,28 @@ private fun ThemeScheduleTimePickerDialog(
                     }
                 }
 
+                // Inline hint when invalid/out-of-range numbers like 70 mins or 25 hrs are entered
+                if (!inputWarning.isNullOrBlank()) {
+                    Text(
+                        text = inputWarning!!,
+                        fontSize = 11.sp,
+                        fontWeight = FontWeight.SemiBold,
+                        color = BentoAccentPinkText,
+                        textAlign = TextAlign.Center,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .testTag("time_picker_input_warning")
+                    )
+                } else {
+                    Text(
+                        text = if (is24Hour) "Tap Hour or Minute to type (00–23 : 00–59)" else "Tap Hour or Minute to type (1–12 : 00–59)",
+                        fontSize = 10.5.sp,
+                        color = BentoTextSubtle,
+                        textAlign = TextAlign.Center,
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                }
+
                 // Quick minute chips
                 Row(
                     modifier = Modifier.fillMaxWidth(),
@@ -7719,7 +7856,9 @@ private fun ThemeScheduleTimePickerDialog(
                         Surface(
                             onClick = {
                                 HapticUtils.performClickHaptic(context)
-                                selectedMinutes = ThemeScheduleHelper.toMinutesOfDay(hour24, mPreset)
+                                focusManager.clearFocus()
+                                val current = applyTypedInput(commitAndNormalize = false)
+                                syncFieldsFromSelected(ThemeScheduleHelper.toMinutesOfDay(current / 60, mPreset))
                             },
                             shape = CircleShape,
                             color = if (isSelected) BentoPrimary else BentoCardPurple.copy(alpha = 0.55f),
@@ -7756,7 +7895,9 @@ private fun ThemeScheduleTimePickerDialog(
                     Button(
                         onClick = {
                             HapticUtils.performClickHaptic(context)
-                            onConfirm(selectedMinutes)
+                            focusManager.clearFocus()
+                            val committed = applyTypedInput(commitAndNormalize = true)
+                            onConfirm(committed)
                         },
                         shape = CircleShape,
                         colors = ButtonDefaults.buttonColors(
@@ -7779,11 +7920,16 @@ private fun ThemeScheduleTimePickerDialog(
 private fun ThemeScheduleStepperColumn(
     label: String,
     valueText: String,
+    onValueChange: (String) -> Unit,
+    onCommit: () -> Unit,
+    imeAction: ImeAction,
     onIncrement: () -> Unit,
     onDecrement: () -> Unit,
+    inputTag: String,
     plusTag: String,
     minusTag: String
 ) {
+    var isFocused by remember { mutableStateOf(false) }
     Column(
         horizontalAlignment = Alignment.CenterHorizontally,
         verticalArrangement = Arrangement.spacedBy(6.dp)
@@ -7809,18 +7955,40 @@ private fun ThemeScheduleStepperColumn(
         }
         Surface(
             shape = RoundedCornerShape(12.dp),
-            color = BentoCardDarkPurple.copy(alpha = 0.8f),
-            border = BorderStroke(1.dp, BentoBorder.copy(alpha = 0.45f))
+            color = if (isFocused) BentoPrimary.copy(alpha = 0.14f) else BentoCardDarkPurple.copy(alpha = 0.8f),
+            border = BorderStroke(
+                width = if (isFocused) 1.5.dp else 1.dp,
+                color = if (isFocused) BentoPrimary else BentoBorder.copy(alpha = 0.45f)
+            )
         ) {
-            Text(
-                text = valueText,
-                fontSize = 22.sp,
-                fontWeight = FontWeight.Bold,
-                color = BentoTextPrimary,
-                textAlign = TextAlign.Center,
+            BasicTextField(
+                value = valueText,
+                onValueChange = onValueChange,
+                singleLine = true,
+                textStyle = TextStyle(
+                    fontSize = 22.sp,
+                    fontWeight = FontWeight.Bold,
+                    color = BentoTextPrimary,
+                    textAlign = TextAlign.Center
+                ),
+                cursorBrush = SolidColor(BentoPrimary),
+                keyboardOptions = KeyboardOptions(
+                    keyboardType = KeyboardType.Number,
+                    imeAction = imeAction
+                ),
+                keyboardActions = KeyboardActions(
+                    onDone = { onCommit() },
+                    onNext = { onCommit() }
+                ),
                 modifier = Modifier
-                    .widthIn(min = 56.dp)
-                    .padding(horizontal = 10.dp, vertical = 8.dp)
+                    .width(64.dp)
+                    .onFocusChanged { focusState ->
+                        val lostFocus = isFocused && !focusState.isFocused
+                        isFocused = focusState.isFocused
+                        if (lostFocus) onCommit()
+                    }
+                    .padding(horizontal = 8.dp, vertical = 9.dp)
+                    .testTag(inputTag)
             )
         }
         Surface(

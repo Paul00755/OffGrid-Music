@@ -10,7 +10,10 @@ import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.KeyboardActions
+import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
+import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.*
 import androidx.compose.material3.*
@@ -521,11 +524,18 @@ fun TagEditorDialog(
                 onDismissRequest = { showArtworkSearchDialog = false },
                 size = AdaptiveDialogSize.WIDE
             ) { searchMetrics, _, searchMaxH ->
+                val triggerArtworkSearch = {
+                    isSearchingArtwork = true
+                    coroutineScope.launch {
+                        artworkCandidates = com.example.util.OnlineArtistImageFetcher.searchArtworkCandidates(artworkSearchQuery)
+                        isSearchingArtwork = false
+                    }
+                }
                 Surface(
                     modifier = Modifier
                         .fillMaxWidth()
                         .heightIn(max = searchMaxH)
-                        .fillMaxHeight(if (searchMetrics.isShortScreen || searchMetrics.isLandscape) 0.96f else 0.92f)
+                        .fillMaxHeight(if (searchMetrics.isImeVisible || searchMetrics.isShortScreen || searchMetrics.isLandscape) 0.96f else 0.92f)
                         .clip(RoundedCornerShape(searchMetrics.dialogCornerRadius)),
                     color = BentoCardSurface
                 ) {
@@ -579,6 +589,8 @@ fun TagEditorDialog(
                                 placeholder = { Text("Search song or artist...", fontSize = 13.sp, color = BentoTextSecondary.copy(alpha = 0.6f)) },
                                 modifier = Modifier.weight(1f),
                                 singleLine = true,
+                                keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
+                                keyboardActions = KeyboardActions(onSearch = { triggerArtworkSearch() }),
                                 shape = RoundedCornerShape(12.dp),
                                 colors = OutlinedTextFieldDefaults.colors(
                                     focusedTextColor = BentoTextPrimary,
@@ -591,13 +603,7 @@ fun TagEditorDialog(
                             )
 
                             Button(
-                                onClick = {
-                                    isSearchingArtwork = true
-                                    coroutineScope.launch {
-                                        artworkCandidates = com.example.util.OnlineArtistImageFetcher.searchArtworkCandidates(artworkSearchQuery)
-                                        isSearchingArtwork = false
-                                    }
-                                },
+                                onClick = { triggerArtworkSearch() },
                                 shape = RoundedCornerShape(12.dp),
                                 colors = ButtonDefaults.buttonColors(containerColor = BentoPrimary, contentColor = BentoOnPrimary)
                             ) {
