@@ -64,9 +64,12 @@ class ExternalAudioPlaybackService : Service() {
 
     private val serviceScope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
     private var player: ExoPlayer? = null
+    private var playerListener: Player.Listener? = null
     private var mediaSession: MediaSession? = null
     private var positionJob: Job? = null
     private var metadataJob: Job? = null
+    @Volatile
+    private var isShuttingDown: Boolean = false
 
     private val audioManager by lazy {
         getSystemService(Context.AUDIO_SERVICE) as? AudioManager
@@ -181,8 +184,13 @@ class ExternalAudioPlaybackService : Service() {
             .setHandleAudioBecomingNoisy(true)
             .build()
 
-        exoPlayer.addListener(object : Player.Listener {
+        val listener = object : Player.Listener {
             override fun onIsPlayingChanged(isPlaying: Boolean) {
+                if (isShuttingDown) return
+                if (exoPlayer.playbackState == Player.STATE_ENDED) {
+                    handlePlaybackStateChanged(Player.STATE_ENDED)
+                    return
+                }
                 updateStateFromPlayer()
                 if (!isPlaying &&
                     !exoPlayer.playWhenReady &&
@@ -199,6 +207,7 @@ class ExternalAudioPlaybackService : Service() {
             }
 
             override fun onPlayerError(error: androidx.media3.common.PlaybackException) {
+                if (isShuttingDown) return
                 abandonTransientAudioFocus()
                 _uiState.value = _uiState.value.copy(
                     isPlaying = false,
@@ -206,7 +215,9 @@ class ExternalAudioPlaybackService : Service() {
                 )
                 updateForegroundNotification()
             }
-        })
+        }
+        playerListener = listener
+        exoPlayer.addListener(listener)
 
         player = exoPlayer
         mediaSession = MediaSession.Builder(this, exoPlayer)
@@ -227,20 +238,19 @@ class ExternalAudioPlaybackService : Service() {
             }
             ACTION_TOGGLE_PLAY_PAUSE -> {
                 val exo = player
-                if (exo != null) {
-                    if (exo.isPlaying) {
-                        exo.pause()
-                        abandonTransientAudioFocus()
-                    } else {
-                        if (exo.playbackState == Player.STATE_ENDED) {
-                            exo.seekTo(0L)
-                        }
-                        requestTransientAudioFocus()
-                        exo.play()
-                    }
-                    updateStateFromPlayer()
-                    updateForegroundNotification()
+                if (exo == null || isShuttingDown || exo.mediaItemCount == 0 || exo.playbackState == Player.STATE_ENDED) {
+                    stopAndShutdown()
+                    return START_NOT_STICKY
                 }
+                if (exo.isPlaying) {
+                    exo.pause()
+                    abandonTransientAudioFocus()
+                } else {
+                    requestTransientAudioFocus()
+                    exo.play()
+                }
+                updateStateFromPlayer()
+                updateForegroundNotification()
             }
             ACTION_SEEK_TO -> {
                 val targetMs = intent.getLongExtra(EXTRA_SEEK_POSITION_MS, 0L).coerceAtLeast(0L)
@@ -270,6 +280,20 @@ class ExternalAudioPlaybackService : Service() {
     private fun loadAndPlayUri(uriStr: String) {
         val exo = player ?: return
         val parsedUri = runCatching { Uri.parse(uriStr) }.getOrNull() ?: return
+
+        isShuttingDown = false
+        playerListener?.let { listener ->
+            exo.removeListener(listener)
+            exo.addListener(listener)
+        }
+        if (mediaSession == null) {
+            mediaSession = MediaSession.Builder(this, exo)
+                .setId(MEDIA_SESSION_ID)
+                .build()
+        }
+        if (positionJob?.isActive != true) {
+            startPositionPolling()
+        }
 
         val fallbackName = resolveFileDisplayName(this, parsedUri)
         _uiState.value = ExternalAudioUiState(
@@ -303,6 +327,7 @@ class ExternalAudioPlaybackService : Service() {
         metadataJob?.cancel()
         metadataJob = serviceScope.launch {
             val extracted = extractExternalMetadata(this@ExternalAudioPlaybackService, parsedUri, fallbackName)
+            if (isShuttingDown || !isActive) return@launch
             _uiState.value = _uiState.value.copy(
                 title = extracted.title,
                 subtitle = extracted.subtitle,
@@ -316,18 +341,24 @@ class ExternalAudioPlaybackService : Service() {
     private fun startPositionPolling() {
         positionJob?.cancel()
         positionJob = serviceScope.launch {
-            while (isActive) {
+            while (isActive && !isShuttingDown) {
                 val exo = player
-                if (exo != null && (exo.isPlaying || exo.playbackState == Player.STATE_READY)) {
-                    val pos = exo.currentPosition.coerceAtLeast(0L)
-                    val dur = exo.duration.takeIf { it > 0L } ?: _uiState.value.durationMs
-                    if (_uiState.value.currentPositionMs != pos || _uiState.value.durationMs != dur) {
-                        _uiState.value = _uiState.value.copy(
-                            currentPositionMs = pos,
-                            durationMs = dur,
-                            isPlaying = exo.isPlaying,
-                            isPrepared = true
-                        )
+                if (exo != null) {
+                    if (exo.playbackState == Player.STATE_ENDED) {
+                        handlePlaybackStateChanged(Player.STATE_ENDED)
+                        break
+                    }
+                    if (exo.isPlaying || exo.playbackState == Player.STATE_READY) {
+                        val pos = exo.currentPosition.coerceAtLeast(0L)
+                        val dur = exo.duration.takeIf { it > 0L } ?: _uiState.value.durationMs
+                        if (_uiState.value.currentPositionMs != pos || _uiState.value.durationMs != dur) {
+                            _uiState.value = _uiState.value.copy(
+                                currentPositionMs = pos,
+                                durationMs = dur,
+                                isPlaying = exo.isPlaying,
+                                isPrepared = true
+                            )
+                        }
                     }
                 }
                 delay(250L)
@@ -361,6 +392,7 @@ class ExternalAudioPlaybackService : Service() {
     }
 
     private fun updateForegroundNotification() {
+        if (isShuttingDown) return
         val manager = getSystemService(Context.NOTIFICATION_SERVICE) as? NotificationManager ?: return
         manager.notify(NOTIFICATION_ID, buildNotification())
     }
@@ -423,6 +455,7 @@ class ExternalAudioPlaybackService : Service() {
     }
 
     internal fun handlePlaybackStateChanged(playbackState: Int) {
+        if (isShuttingDown) return
         if (playbackState == Player.STATE_ENDED) {
             stopAndShutdown()
             return
@@ -432,10 +465,28 @@ class ExternalAudioPlaybackService : Service() {
     }
 
     private fun stopAndShutdown() {
+        if (isShuttingDown) {
+            ServiceCompat.stopForeground(this, ServiceCompat.STOP_FOREGROUND_REMOVE)
+            runCatching {
+                (getSystemService(Context.NOTIFICATION_SERVICE) as? NotificationManager)?.cancel(NOTIFICATION_ID)
+            }
+            stopSelf()
+            return
+        }
+        isShuttingDown = true
         metadataJob?.cancel()
+        metadataJob = null
         positionJob?.cancel()
-        player?.stop()
-        player?.clearMediaItems()
+        positionJob = null
+        // Detach listener before stop()/clearMediaItems() so ExoPlayer's STATE_IDLE / isPlaying=false
+        // callbacks cannot race in and re-post a zombie notification with a dead Play button.
+        val exo = player
+        playerListener?.let { listener -> exo?.removeListener(listener) }
+        exo?.playWhenReady = false
+        exo?.stop()
+        exo?.clearMediaItems()
+        mediaSession?.release()
+        mediaSession = null
         abandonTransientAudioFocus()
         _uiState.value = ExternalAudioUiState()
         ServiceCompat.stopForeground(this, ServiceCompat.STOP_FOREGROUND_REMOVE)
@@ -466,9 +517,11 @@ class ExternalAudioPlaybackService : Service() {
     }
 
     override fun onDestroy() {
+        isShuttingDown = true
         positionJob?.cancel()
         metadataJob?.cancel()
         abandonTransientAudioFocus()
+        playerListener?.let { listener -> player?.removeListener(listener) }
         mediaSession?.release()
         mediaSession = null
         player?.release()

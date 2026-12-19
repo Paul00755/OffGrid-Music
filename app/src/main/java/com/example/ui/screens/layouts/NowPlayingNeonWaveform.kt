@@ -90,6 +90,7 @@ fun NowPlayingNeonWaveform(
     onSeekForward: () -> Unit = {},
     showCurrentLyricLineInNowPlaying: Boolean = false,
     lyricsSyncOffsetMs: Long = 0L,
+    onArtistClick: (() -> Unit)? = null,
     modifier: Modifier = Modifier
 ) {
     val song = playbackState.currentSong ?: return
@@ -212,7 +213,8 @@ fun NowPlayingNeonWaveform(
         contentAlignment = Alignment.Center
     ) {
         val adaptiveMetrics = LocalAdaptiveMetrics.current
-        val isDenseNeon = (showSeekButtons && showVolumeBar) || adaptiveMetrics.isShortScreen
+        val allControlsOn = showSeekButtons && showVolumeBar
+        val isDenseNeon = allControlsOn || adaptiveMetrics.isShortScreen
         val neonHorizontalPad = if (adaptiveMetrics.isCompactNarrow) 16.dp else 24.dp
         BoxWithConstraints(
             modifier = Modifier.fillMaxSize(),
@@ -220,18 +222,17 @@ fun NowPlayingNeonWaveform(
         ) {
             val containerMaxHeight = maxHeight
             val hasSpaceForCurrentLyric = showCurrentLyricLineInNowPlaying &&
-                !(showSeekButtons && showVolumeBar) &&
-                adaptiveMetrics.usableHeightDp >= 550.dp &&
-                containerMaxHeight >= 580.dp
+                adaptiveMetrics.usableHeightDp >= 540.dp &&
+                containerMaxHeight >= 560.dp
             Column(
                 modifier = Modifier
                     .fillMaxSize()
                     .widthIn(max = adaptiveMetrics.playerContentMaxWidth)
                     .statusBarsPadding()
                     .navigationBarsPadding()
-                    .padding(horizontal = neonHorizontalPad, vertical = if (isDenseNeon) 6.dp else 10.dp),
+                    .padding(horizontal = neonHorizontalPad, vertical = if (isDenseNeon) 4.dp else 8.dp),
                 horizontalAlignment = Alignment.CenterHorizontally,
-                verticalArrangement = Arrangement.spacedBy(if (isDenseNeon) 4.dp else 8.dp)
+                verticalArrangement = Arrangement.spacedBy(if (isDenseNeon) 4.dp else 7.dp)
             ) {
             val effectiveCasting = isCastingToTv || audioRouteInfo.type == com.example.util.AudioDeviceType.TV_CAST
             // Subtle Top Handle & Collapse Affordance (+ Playing in TV status pill when casting)
@@ -300,15 +301,14 @@ fun NowPlayingNeonWaveform(
                 }
             }
 
-            // Large Centered Rounded-Square Album Art (scales smoothly to preserve space for seek & volume controls)
+            // Large Centered Rounded-Square Album Art (stays centered and unreduced, with lyric tucked neatly below)
             BoxWithConstraints(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .weight(1f)
-                    .padding(top = if (isDenseNeon) 2.dp else 4.dp, bottom = 0.dp),
-                contentAlignment = Alignment.BottomCenter
+                    .weight(1f),
+                contentAlignment = Alignment.Center
             ) {
-                val maxArtSize = minOf(maxWidth * 0.94f, maxHeight * 0.94f, 340.dp).coerceAtLeast(120.dp)
+                val maxArtSize = minOf(maxWidth * 0.94f, maxHeight * 0.96f, 340.dp).coerceAtLeast(120.dp)
                 com.example.ui.components.AlbumArtGestureBox(
                         enabled = gesturePlaybackEnabled,
                         isPlaying = playbackState.isPlaying,
@@ -332,7 +332,7 @@ fun NowPlayingNeonWaveform(
                     }
             }
 
-            // Current Lyric Banner directly below Album Art, styled like Casting (accent bar + bold text, no box)
+            // Current Lyric Banner tucked neatly in the gap right below Artwork & above Seekbar/Details
             com.example.ui.components.NowPlayingCurrentLyricBanner(
                 enabled = showCurrentLyricLineInNowPlaying,
                 hasSufficientSpace = hasSpaceForCurrentLyric,
@@ -354,12 +354,12 @@ fun NowPlayingNeonWaveform(
                     .padding(start = 6.dp, end = 4.dp)
             )
 
-            // Seek / Waveform Visualizer & Elapsed / Remaining Timestamps directly below Album Art
+            // Seek / Waveform Visualizer & Elapsed / Remaining Timestamps directly below Album Art/Lyric
             Column(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .padding(top = 6.dp),
-                verticalArrangement = Arrangement.spacedBy(6.dp)
+                    .padding(top = if (isDenseNeon) 0.dp else 2.dp),
+                verticalArrangement = Arrangement.spacedBy(if (isDenseNeon) 2.dp else 4.dp)
             ) {
                 com.example.ui.components.NowPlayingWaveformVisualizer(
                     trackId = song.id,
@@ -372,7 +372,7 @@ fun NowPlayingNeonWaveform(
                     playbackPositionFlow = playbackPositionFlow,
                     modifier = Modifier
                         .fillMaxWidth()
-                        .height(34.dp)
+                        .height(if (isDenseNeon) 30.dp else 34.dp)
                         .testTag("neon_studio_waveform_visualizer")
                 )
 
@@ -411,7 +411,7 @@ fun NowPlayingNeonWaveform(
             ) {
                 Text(
                     text = song.displayTitle,
-                    fontSize = 23.sp,
+                    fontSize = if (isDenseNeon) 20.sp else 23.sp,
                     fontWeight = FontWeight.Bold,
                     color = primaryInk,
                     textAlign = TextAlign.Center,
@@ -421,13 +421,17 @@ fun NowPlayingNeonWaveform(
                 )
                 Text(
                     text = song.displayArtist,
-                    fontSize = 15.sp,
+                    fontSize = if (isDenseNeon) 14.sp else 15.sp,
                     fontWeight = FontWeight.Normal,
                     color = secondaryInk,
                     textAlign = TextAlign.Center,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
-                    modifier = Modifier.fillMaxWidth()
+                    modifier = Modifier
+                        .clip(RoundedCornerShape(6.dp))
+                        .clickable(enabled = onArtistClick != null) { onArtistClick?.invoke() }
+                        .padding(horizontal = 8.dp, vertical = 1.dp)
+                        .testTag("now_playing_artist_name")
                 )
                 if (showAdvancedSongInfo && audioTechnicalInfo != null) {
                     AdvancedSongInfoRow(
@@ -528,7 +532,10 @@ fun NowPlayingNeonWaveform(
 
             if (showSeekButtons) {
                 Row(
-                    modifier = Modifier.fillMaxWidth(),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(34.dp)
+                        .padding(horizontal = 4.dp),
                     horizontalArrangement = Arrangement.SpaceBetween,
                     verticalAlignment = Alignment.CenterVertically
                 ) {
@@ -537,16 +544,16 @@ fun NowPlayingNeonWaveform(
                         isForward = false,
                         onClick = onSeekBackward,
                         tint = primaryInk,
-                        iconSize = 27.dp,
-                        touchSize = 48.dp
+                        iconSize = 23.dp,
+                        touchSize = 36.dp
                     )
                     com.example.ui.components.SeekIntervalButton(
                         seconds = forwardSeconds,
                         isForward = true,
                         onClick = onSeekForward,
                         tint = primaryInk,
-                        iconSize = 27.dp,
-                        touchSize = 48.dp
+                        iconSize = 23.dp,
+                        touchSize = 36.dp
                     )
                 }
             }

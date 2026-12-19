@@ -100,6 +100,7 @@ fun NowPlayingVinylTurntable(
     onSeekForward: () -> Unit = {},
     showCurrentLyricLineInNowPlaying: Boolean = false,
     lyricsSyncOffsetMs: Long = 0L,
+    onArtistClick: (() -> Unit)? = null,
     modifier: Modifier = Modifier
 ) {
     val song = playbackState.currentSong ?: return
@@ -183,14 +184,19 @@ fun NowPlayingVinylTurntable(
 
     val duration = (if (playbackState.durationMs > 0L) playbackState.durationMs else song.durationMs).coerceAtLeast(1L)
 
-    // Atmospheric palette for audiophile dark-stage aesthetic
-    val deepStageBase = if (isDarkTheme) Color(0xFF0A0A0E) else lerp(BentoBackground, Color(0xFF141319), 0.90f)
-    val inkPrimary = Color(0xFFF6F6FA)
-    val inkSecondary = Color(0xFFF6F6FA).copy(alpha = 0.68f)
-    val inkSubtle = Color(0xFFF6F6FA).copy(alpha = 0.44f)
-    val frostedSurface = Color.White.copy(alpha = 0.08f)
-    val frostedBorder = Color.White.copy(alpha = 0.14f)
-    val luminousAccent = lerp(animatedPrimaryAccent, Color.White, 0.22f)
+    // Adaptive audiophile palette: obsidian dark stage in Dark/AMOLED mode, warm brushed-silver studio in Light mode
+    val deepStageBase = if (isDarkTheme) Color(0xFF0A0A0E) else lerp(BentoBackground, Color(0xFFF6F4F0), 0.68f)
+    val inkPrimary = if (isDarkTheme) Color(0xFFF6F6FA) else Color(0xFF161820)
+    val inkSecondary = if (isDarkTheme) Color(0xFFF6F6FA).copy(alpha = 0.68f) else Color(0xFF161820).copy(alpha = 0.68f)
+    val inkSubtle = if (isDarkTheme) Color(0xFFF6F6FA).copy(alpha = 0.44f) else Color(0xFF161820).copy(alpha = 0.48f)
+    val frostedSurface = if (isDarkTheme) Color.White.copy(alpha = 0.08f) else Color.White.copy(alpha = 0.80f)
+    val frostedBorder = if (isDarkTheme) Color.White.copy(alpha = 0.14f) else Color(0xFF161820).copy(alpha = 0.11f)
+    val luminousAccent = if (isDarkTheme) {
+        lerp(animatedPrimaryAccent, Color.White, 0.22f)
+    } else {
+        val darkened = lerp(animatedPrimaryAccent, Color(0xFF161820), 0.20f)
+        if (darkened.luminance() > 0.50f) lerp(darkened, Color(0xFF161820), 0.36f) else darkened
+    }
     val playButtonContentColor = if (luminousAccent.luminance() > 0.52f) Color(0xFF0E0E12) else Color.White
 
     val isDenseLayout = showSeekButtons && showVolumeBar
@@ -206,8 +212,8 @@ fun NowPlayingVinylTurntable(
             drawCircle(
                 brush = Brush.radialGradient(
                     colors = listOf(
-                        animatedPrimaryAccent.copy(alpha = 0.36f),
-                        animatedSecondaryAccent.copy(alpha = 0.18f),
+                        animatedPrimaryAccent.copy(alpha = if (isDarkTheme) 0.36f else 0.20f),
+                        animatedSecondaryAccent.copy(alpha = if (isDarkTheme) 0.18f else 0.10f),
                         Color.Transparent
                     ),
                     center = topAuraCenter,
@@ -217,12 +223,12 @@ fun NowPlayingVinylTurntable(
                 center = topAuraCenter
             )
 
-            // Subtle warm bottom edge vignette blending into controls
+            // Subtle edge vignette blending cleanly into controls
             drawRect(
                 brush = Brush.verticalGradient(
-                    0.0f to Color.Black.copy(alpha = 0.24f),
+                    0.0f to (if (isDarkTheme) Color.Black.copy(alpha = 0.24f) else Color.White.copy(alpha = 0.18f)),
                     0.45f to Color.Transparent,
-                    0.78f to deepStageBase.copy(alpha = 0.72f),
+                    0.78f to deepStageBase.copy(alpha = if (isDarkTheme) 0.72f else 0.60f),
                     1.0f to deepStageBase.copy(alpha = 0.96f)
                 )
             )
@@ -237,9 +243,8 @@ fun NowPlayingVinylTurntable(
         ) {
             val containerMaxHeight = maxHeight
             val hasSpaceForCurrentLyric = showCurrentLyricLineInNowPlaying &&
-                !isDenseLayout &&
-                adaptiveMetrics.usableHeightDp >= 560.dp &&
-                containerMaxHeight >= 590.dp
+                adaptiveMetrics.usableHeightDp >= 550.dp &&
+                containerMaxHeight >= 570.dp
             Column(
                 modifier = Modifier
                     .align(Alignment.Center)
@@ -247,9 +252,9 @@ fun NowPlayingVinylTurntable(
                     .fillMaxSize()
                     .statusBarsPadding()
                     .navigationBarsPadding()
-                    .padding(horizontal = vinylHorizontalPad, vertical = if (effectiveDenseVinyl) 4.dp else 10.dp),
+                    .padding(horizontal = vinylHorizontalPad, vertical = if (effectiveDenseVinyl) 4.dp else 8.dp),
                 horizontalAlignment = Alignment.CenterHorizontally,
-                verticalArrangement = Arrangement.spacedBy(if (effectiveDenseVinyl) 6.dp else 12.dp)
+                verticalArrangement = Arrangement.spacedBy(if (effectiveDenseVinyl) 4.dp else 8.dp)
             ) {
             // 1. Minimal Audiophile Header
             Row(
@@ -459,12 +464,12 @@ fun NowPlayingVinylTurntable(
                                 center = Offset(cx, cy)
                             )
 
-                            // Deep elevation drop shadow beneath platter
+                            // Elevation drop shadow beneath platter
                             drawCircle(
                                 brush = Brush.radialGradient(
                                     colors = listOf(
-                                        Color.Black.copy(alpha = 0.78f),
-                                        Color.Black.copy(alpha = 0.35f),
+                                        Color.Black.copy(alpha = if (isDarkTheme) 0.78f else 0.28f),
+                                        Color.Black.copy(alpha = if (isDarkTheme) 0.35f else 0.12f),
                                         Color.Transparent
                                     ),
                                     center = Offset(cx, cy + platterRadius * 0.06f),
@@ -474,17 +479,28 @@ fun NowPlayingVinylTurntable(
                                 center = Offset(cx, cy + platterRadius * 0.06f)
                             )
 
-                            // Machined brushed dark aluminum platter outer collar
+                            // Machined brushed aluminum platter outer collar (dark anodized vs silver studio edition)
                             drawCircle(
                                 brush = Brush.sweepGradient(
-                                    colors = listOf(
-                                        Color(0xFF3E4049),
-                                        Color(0xFF1F2026),
-                                        Color(0xFF565966),
-                                        Color(0xFF1B1C22),
-                                        Color(0xFF42444E),
-                                        Color(0xFF3E4049)
-                                    ),
+                                    colors = if (isDarkTheme) {
+                                        listOf(
+                                            Color(0xFF3E4049),
+                                            Color(0xFF1F2026),
+                                            Color(0xFF565966),
+                                            Color(0xFF1B1C22),
+                                            Color(0xFF42444E),
+                                            Color(0xFF3E4049)
+                                        )
+                                    } else {
+                                        listOf(
+                                            Color(0xFFD5D9E2),
+                                            Color(0xFFACB3C2),
+                                            Color(0xFFECEFF5),
+                                            Color(0xFFA8AFBE),
+                                            Color(0xFFDCE0E8),
+                                            Color(0xFFD5D9E2)
+                                        )
+                                    },
                                     center = Offset(cx, cy)
                                 ),
                                 radius = platterRadius * 1.035f,
@@ -500,7 +516,11 @@ fun NowPlayingVinylTurntable(
                                 val dy = cy + (sin(rad) * dotRingR).toFloat()
                                 val isMajor = i % 5 == 0
                                 drawCircle(
-                                    color = if (isMajor) luminousAccent.copy(alpha = 0.48f) else Color.White.copy(alpha = 0.16f),
+                                    color = when {
+                                        isMajor -> luminousAccent.copy(alpha = if (isDarkTheme) 0.48f else 0.72f)
+                                        isDarkTheme -> Color.White.copy(alpha = 0.16f)
+                                        else -> Color(0xFF1E2029).copy(alpha = 0.24f)
+                                    },
                                     radius = if (isMajor) 1.5.dp.toPx() else 0.9.dp.toPx(),
                                     center = Offset(dx, dy)
                                 )
@@ -657,10 +677,14 @@ fun NowPlayingVinylTurntable(
                             val pivot = Offset(pivotX, pivotY)
                             val gimbalRadius = size.minDimension * 0.072f
 
-                            // Recessed dark metallic tonearm base plate
+                            // Recessed metallic tonearm base plate
                             drawCircle(
                                 brush = Brush.radialGradient(
-                                    colors = listOf(Color(0xFF3A3C46), Color(0xFF181920)),
+                                    colors = if (isDarkTheme) {
+                                        listOf(Color(0xFF3A3C46), Color(0xFF181920))
+                                    } else {
+                                        listOf(Color(0xFFE7EBF2), Color(0xFFB5BCCB))
+                                    },
                                     center = pivot,
                                     radius = gimbalRadius * 1.25f
                                 ),
@@ -668,7 +692,7 @@ fun NowPlayingVinylTurntable(
                                 center = pivot
                             )
                             drawCircle(
-                                color = Color.White.copy(alpha = 0.18f),
+                                color = if (isDarkTheme) Color.White.copy(alpha = 0.18f) else Color(0xFF1E2029).copy(alpha = 0.18f),
                                 radius = gimbalRadius * 1.25f,
                                 center = pivot,
                                 style = Stroke(width = 1.dp.toPx())
@@ -808,7 +832,12 @@ fun NowPlayingVinylTurntable(
                             fontWeight = FontWeight.Medium,
                             color = inkSecondary,
                             maxLines = 1,
-                            overflow = TextOverflow.Ellipsis
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(6.dp))
+                                .clickable(enabled = onArtistClick != null) { onArtistClick?.invoke() }
+                                .padding(horizontal = 2.dp, vertical = 1.dp)
+                                .testTag("now_playing_artist_name")
                         )
                         if (showAdvancedSongInfo && audioTechnicalInfo != null) {
                             AdvancedSongInfoRow(
@@ -1014,7 +1043,10 @@ fun NowPlayingVinylTurntable(
             // 5. Optional Forward / Backward Seek Interval Controls (5s / 10s / 15s / 30s)
             if (showSeekButtons) {
                 Row(
-                    modifier = Modifier.fillMaxWidth(),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(34.dp)
+                        .padding(horizontal = 4.dp),
                     horizontalArrangement = Arrangement.SpaceBetween,
                     verticalAlignment = Alignment.CenterVertically
                 ) {
@@ -1023,16 +1055,16 @@ fun NowPlayingVinylTurntable(
                         isForward = false,
                         onClick = onSeekBackward,
                         tint = inkPrimary,
-                        iconSize = 26.dp,
-                        touchSize = 48.dp
+                        iconSize = 23.dp,
+                        touchSize = 36.dp
                     )
                     SeekIntervalButton(
                         seconds = forwardSeconds,
                         isForward = true,
                         onClick = onSeekForward,
                         tint = inkPrimary,
-                        iconSize = 26.dp,
-                        touchSize = 48.dp
+                        iconSize = 23.dp,
+                        touchSize = 36.dp
                     )
                 }
             }

@@ -214,7 +214,36 @@ class BatchTwoFixesVerificationTest {
 
         service.handlePlaybackStateChanged(Player.STATE_ENDED)
 
+        // Ensure follow-up callbacks (STATE_IDLE / late metadata notification update) cannot re-post the notification
+        service.handlePlaybackStateChanged(Player.STATE_IDLE)
+        val updateMethod = ExternalAudioPlaybackService::class.java.getDeclaredMethod("updateForegroundNotification")
+        updateMethod.isAccessible = true
+        updateMethod.invoke(service)
+
         assertFalse(ExternalAudioPlaybackService.uiState.value.isPlaying)
+        assertNull(shadowNm.getNotification(ExternalAudioPlaybackService.NOTIFICATION_ID))
+        assertTrue(shadowOf(service).isStoppedBySelf)
+        controller.destroy()
+    }
+
+    @Test
+    fun externalAudioPlayActionOnEmptyOrEndedPlayerDismissesImmediately() {
+        val controller = Robolectric.buildService(ExternalAudioPlaybackService::class.java).create()
+        val service = controller.get()
+        val nm = context.getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
+        val shadowNm = shadowOf(nm)
+
+        val promoteMethod = ExternalAudioPlaybackService::class.java.getDeclaredMethod("promoteForegroundNotification")
+        promoteMethod.isAccessible = true
+        promoteMethod.invoke(service)
+        assertNotNull(shadowNm.getNotification(ExternalAudioPlaybackService.NOTIFICATION_ID))
+
+        service.onStartCommand(
+            android.content.Intent(ExternalAudioPlaybackService.ACTION_TOGGLE_PLAY_PAUSE),
+            0,
+            1
+        )
+
         assertNull(shadowNm.getNotification(ExternalAudioPlaybackService.NOTIFICATION_ID))
         assertTrue(shadowOf(service).isStoppedBySelf)
         controller.destroy()

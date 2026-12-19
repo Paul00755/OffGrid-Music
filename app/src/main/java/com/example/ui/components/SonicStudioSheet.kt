@@ -50,7 +50,9 @@ import com.example.util.AbLoopState
 import com.example.util.HapticUtils
 import com.example.util.SonicDnaMatch
 import com.example.util.SonicStudioEngine
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.withContext
 import java.util.Locale
 
 private val BOOKMARK_PRESETS = listOf(
@@ -107,11 +109,75 @@ fun SonicStudioBottomSheet(
     var selectedTab by remember { mutableIntStateOf(0) } // 0 = A-B Loop & Pins, 1 = Sonic DNA Radio
     var customBookmarkLabel by remember { mutableStateOf("") }
 
-    val dnaMatches = remember(song.id, candidateSongs) {
+    var lyricsBySongId by remember(song.id) { mutableStateOf<Map<Long, String>>(emptyMap()) }
+    var audioSignaturesBySongId by remember(song.id) { mutableStateOf<Map<Long, com.example.util.SonicAudioSignature>>(emptyMap()) }
+    var isAnalyzingFeel by remember(song.id) { mutableStateOf(false) }
+
+    LaunchedEffect(song.id, candidateSongs.size, selectedTab) {
+        if (selectedTab != 1 && lyricsBySongId.isNotEmpty()) return@LaunchedEffect
+        isAnalyzingFeel = true
+        try {
+            val (loadedLyrics, loadedSigs) = withContext(Dispatchers.IO) {
+                val lyricsMap = HashMap<Long, String>()
+                try {
+                    val entities = com.example.data.local.AppDatabase.getInstance(context)
+                        .lyricsDao()
+                        .getAllLyricsOnce()
+                    for (e in entities) {
+                        val combined = buildString {
+                            if (!e.plainLyrics.isNullOrBlank()) append(e.plainLyrics).append(' ')
+                            if (!e.syncedLyricsJson.isNullOrBlank()) append(e.syncedLyricsJson)
+                        }.trim()
+                        if (combined.isNotEmpty()) {
+                            lyricsMap[e.songId] = combined
+                        }
+                    }
+                } catch (_: Throwable) {}
+
+                val sigMap = HashMap<Long, com.example.util.SonicAudioSignature>()
+                // Extract/read cached offline vocal-band signature for seed + up to 40 diverse candidates
+                try {
+                    com.example.util.SonicStudioEngine.extractOrGetAudioSignature(context, song)?.let {
+                        sigMap[song.id] = it
+                    }
+                    val quickSeedRanked = SonicStudioEngine.buildSonicDnaRadioQueue(
+                        seedSong = song,
+                        candidateSongs = candidateSongs,
+                        maxTracks = 40,
+                        lyricsBySongId = lyricsMap
+                    )
+                    for (m in quickSeedRanked) {
+                        if (m.song.id == song.id) continue
+                        SonicStudioEngine.extractOrGetAudioSignature(context, m.song)?.let {
+                            sigMap[m.song.id] = it
+                        }
+                    }
+                } catch (_: Throwable) {}
+
+                lyricsMap to sigMap
+            }
+            lyricsBySongId = loadedLyrics
+            audioSignaturesBySongId = loadedSigs
+        } finally {
+            isAnalyzingFeel = false
+        }
+    }
+
+    val detectedSeedFeel = remember(song, lyricsBySongId, audioSignaturesBySongId) {
+        SonicStudioEngine.describeSeedFeel(
+            seedSong = song,
+            lyricText = lyricsBySongId[song.id],
+            audioSignature = audioSignaturesBySongId[song.id]
+        )
+    }
+
+    val dnaMatches = remember(song.id, candidateSongs, lyricsBySongId, audioSignaturesBySongId) {
         SonicStudioEngine.buildSonicDnaRadioQueue(
             seedSong = song,
             candidateSongs = candidateSongs,
-            maxTracks = 25
+            maxTracks = 25,
+            lyricsBySongId = lyricsBySongId,
+            audioSignaturesBySongId = audioSignaturesBySongId
         )
     }
 
@@ -1063,11 +1129,44 @@ fun SonicStudioBottomSheet(
                     verticalArrangement = Arrangement.spacedBy(10.dp)
                 ) {
                     Text(
-                        text = "Matched ${dnaMatches.size} tracks across your library by artist alias, genre, album, era & pacing.",
+                        text = "Matched ${dnaMatches.size} tracks locally by mood feel, vocal texture, tempo, artist & era — no API key needed.",
                         fontSize = 12.sp,
                         color = BentoTextSecondary,
                         lineHeight = 16.sp
                     )
+                    if (!detectedSeedFeel.isNullOrBlank() || isAnalyzingFeel) {
+                        Surface(
+                            shape = RoundedCornerShape(50),
+                            color = studioAccentContainer,
+                            border = BorderStroke(1.dp, studioAccent.copy(alpha = 0.28f)),
+                            modifier = Modifier.testTag("sonic_dna_seed_feel_pill")
+                        ) {
+                            Row(
+                                modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(6.dp)
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Default.GraphicEq,
+                                    contentDescription = null,
+                                    tint = studioAccent,
+                                    modifier = Modifier.size(13.dp)
+                                )
+                                Text(
+                                    text = when {
+                                        isAnalyzingFeel && detectedSeedFeel.isNullOrBlank() -> "Analyzing local mood & vocal feel…"
+                                        isAnalyzingFeel -> "Feel: $detectedSeedFeel · refining…"
+                                        else -> "Detected feel: $detectedSeedFeel"
+                                    },
+                                    fontSize = 11.sp,
+                                    fontWeight = FontWeight.SemiBold,
+                                    color = studioAccent,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                            }
+                        }
+                    }
 
                     Button(
                         onClick = {

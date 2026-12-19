@@ -363,65 +363,93 @@ object WidgetBitmapRenderer {
             )
         }
 
-        val startColor: Int
-        val midColor: Int
-        val endColor: Int
-        val glowColor: Int
-        val secondaryGlowColor: Int
+        // Clean solid card base so the center stays neat, sharp, and legible
+        val baseColor = if (isLightTheme) {
+            Color.rgb(250, 251, 253)
+        } else {
+            Color.rgb(12, 15, 22)
+        }
+
+        // Shift companion corner hue subtly for multi-corner depth while staying true to track artwork
+        val hsv = FloatArray(3)
+        Color.colorToHSV(accentColor, hsv)
+        hsv[0] = (hsv[0] + 38f) % 360f
+        hsv[1] = hsv[1].coerceIn(0.32f, 0.85f)
+        hsv[2] = if (isLightTheme) hsv[2].coerceIn(0.55f, 0.88f) else hsv[2].coerceIn(0.45f, 0.90f)
+        val companionColor = Color.HSVToColor(hsv)
+        val cr = Color.red(companionColor)
+        val cg = Color.green(companionColor)
+        val cb = Color.blue(companionColor)
+
+        val primaryCornerColor: Int
+        val secondaryCornerColor: Int
+        val subtleTopRightColor: Int
+        val subtleBottomLeftColor: Int
         val effectiveBorderColor: Int
 
         if (isLightTheme) {
-            // Luminous pearl-to-pastel diagonal wash harmonized with track accent while preserving dark text legibility
-            startColor = blend(252, 253, 255, 0.05f)
-            midColor = blend(244, 247, 252, 0.14f)
-            endColor = blend(234, 240, 250, 0.28f)
-            glowColor = Color.argb(58, ar, ag, ab)
-            secondaryGlowColor = Color.argb(34, (ar * 0.7f + 120 * 0.3f).toInt().coerceIn(0, 255), (ag * 0.7f + 140 * 0.3f).toInt().coerceIn(0, 255), (ab * 0.7f + 220 * 0.3f).toInt().coerceIn(0, 255))
+            primaryCornerColor = Color.argb(74, ar, ag, ab)
+            secondaryCornerColor = Color.argb(62, cr, cg, cb)
+            subtleTopRightColor = Color.argb(30, cr, cg, cb)
+            subtleBottomLeftColor = Color.argb(28, ar, ag, ab)
             effectiveBorderColor = Color.argb(
-                96,
-                (Color.red(borderColor) * 0.55f + ar * 0.45f).toInt().coerceIn(0, 255),
-                (Color.green(borderColor) * 0.55f + ag * 0.45f).toInt().coerceIn(0, 255),
-                (Color.blue(borderColor) * 0.55f + ab * 0.45f).toInt().coerceIn(0, 255)
+                90,
+                (Color.red(borderColor) * 0.58f + ar * 0.42f).toInt().coerceIn(0, 255),
+                (Color.green(borderColor) * 0.58f + ag * 0.42f).toInt().coerceIn(0, 255),
+                (Color.blue(borderColor) * 0.58f + ab * 0.42f).toInt().coerceIn(0, 255)
             )
         } else {
-            // Deep obsidian-navy to rich jewel-tinted diagonal gradient for crisp white synced lyrics
-            startColor = blend(10, 13, 22, 0.10f)
-            midColor = blend(16, 20, 32, 0.20f)
-            endColor = blend(20, 24, 38, 0.34f)
-            glowColor = Color.argb(72, ar, ag, ab)
-            secondaryGlowColor = Color.argb(42, (ar * 0.65f + 60 * 0.35f).toInt().coerceIn(0, 255), (ag * 0.65f + 90 * 0.35f).toInt().coerceIn(0, 255), (ab * 0.65f + 180 * 0.35f).toInt().coerceIn(0, 255))
+            primaryCornerColor = Color.argb(98, ar, ag, ab)
+            secondaryCornerColor = Color.argb(86, cr, cg, cb)
+            subtleTopRightColor = Color.argb(42, cr, cg, cb)
+            subtleBottomLeftColor = Color.argb(38, ar, ag, ab)
             effectiveBorderColor = Color.argb(
-                105,
-                (ar * 0.48f + 180 * 0.52f).toInt().coerceIn(0, 255),
-                (ag * 0.48f + 190 * 0.52f).toInt().coerceIn(0, 255),
-                (ab * 0.48f + 210 * 0.52f).toInt().coerceIn(0, 255)
+                104,
+                (ar * 0.46f + 190 * 0.54f).toInt().coerceIn(0, 255),
+                (ag * 0.46f + 200 * 0.54f).toInt().coerceIn(0, 255),
+                (ab * 0.46f + 220 * 0.54f).toInt().coerceIn(0, 255)
             )
         }
 
-        // Base diagonal gradient
+        // Solid clean interior base
         paint.style = Paint.Style.FILL
-        paint.shader = LinearGradient(
-            0f, 0f, safeW.toFloat(), safeH.toFloat(),
-            intArrayOf(startColor, midColor, endColor),
-            floatArrayOf(0f, 0.52f, 1f),
+        paint.shader = null
+        paint.color = baseColor
+        canvas.drawRoundRect(rect, radiusPx, radiusPx, paint)
+
+        // Tight corner-only radial glows so the center behind lyrics remains clean and crisp
+        val cornerRadiusPx = minOf(safeW, safeH) * 0.86f
+        val accentCornerRadiusPx = minOf(safeW, safeH) * 0.58f
+
+        // Top-left corner bloom
+        paint.shader = RadialGradient(
+            0f, 0f, cornerRadiusPx,
+            intArrayOf(primaryCornerColor, Color.argb((Color.alpha(primaryCornerColor) * 0.28f).toInt(), ar, ag, ab), Color.TRANSPARENT),
+            floatArrayOf(0f, 0.48f, 1f),
             Shader.TileMode.CLAMP
         )
         canvas.drawRoundRect(rect, radiusPx, radiusPx, paint)
 
-        // Subtle ambient radial bloom in upper-left behind artwork/header
-        val primaryRadius = maxOf(safeW, safeH) * 0.72f
+        // Bottom-right corner bloom
         paint.shader = RadialGradient(
-            safeW * 0.14f, safeH * 0.18f, primaryRadius,
-            glowColor, Color.TRANSPARENT,
+            safeW.toFloat(), safeH.toFloat(), cornerRadiusPx,
+            intArrayOf(secondaryCornerColor, Color.argb((Color.alpha(secondaryCornerColor) * 0.26f).toInt(), cr, cg, cb), Color.TRANSPARENT),
+            floatArrayOf(0f, 0.48f, 1f),
             Shader.TileMode.CLAMP
         )
         canvas.drawRoundRect(rect, radiusPx, radiusPx, paint)
 
-        // Secondary ambient glow in lower-right balancing the lyric stage
-        val secondaryRadius = maxOf(safeW, safeH) * 0.65f
+        // Delicate top-right & bottom-left framing whispers
         paint.shader = RadialGradient(
-            safeW * 0.88f, safeH * 0.88f, secondaryRadius,
-            secondaryGlowColor, Color.TRANSPARENT,
+            safeW.toFloat(), 0f, accentCornerRadiusPx,
+            subtleTopRightColor, Color.TRANSPARENT,
+            Shader.TileMode.CLAMP
+        )
+        canvas.drawRoundRect(rect, radiusPx, radiusPx, paint)
+
+        paint.shader = RadialGradient(
+            0f, safeH.toFloat(), accentCornerRadiusPx,
+            subtleBottomLeftColor, Color.TRANSPARENT,
             Shader.TileMode.CLAMP
         )
         canvas.drawRoundRect(rect, radiusPx, radiusPx, paint)

@@ -1113,7 +1113,15 @@ fun NowPlayingScreen(
                                 fontSize = 12.sp,
                                 color = BentoTextSecondary,
                                 maxLines = 1,
-                                overflow = TextOverflow.Ellipsis
+                                overflow = TextOverflow.Ellipsis,
+                                modifier = Modifier
+                                    .clip(RoundedCornerShape(6.dp))
+                                    .clickable(enabled = onGoToArtist != null) {
+                                        HapticUtils.performClickHaptic(context)
+                                        onGoToArtist?.invoke(song)
+                                    }
+                                    .padding(vertical = 1.dp)
+                                    .testTag("now_playing_artist_name")
                             )
                             if (isCastingToTv || audioRouteInfo.type == com.example.util.AudioDeviceType.TV_CAST) {
                                 Spacer(modifier = Modifier.height(3.dp))
@@ -1529,6 +1537,12 @@ fun NowPlayingScreen(
                         onSeekForward = onSeekForward,
                         showCurrentLyricLineInNowPlaying = showCurrentLyricLineInNowPlaying,
                         lyricsSyncOffsetMs = activeLyricsSyncOffsetMs,
+                        onArtistClick = onGoToArtist?.let { cb ->
+                            {
+                                HapticUtils.performClickHaptic(context)
+                                cb(song)
+                            }
+                        },
                         modifier = Modifier.fillMaxSize()
                     )
                 }
@@ -1568,6 +1582,12 @@ fun NowPlayingScreen(
                         onSeekForward = onSeekForward,
                         showCurrentLyricLineInNowPlaying = showCurrentLyricLineInNowPlaying,
                         lyricsSyncOffsetMs = activeLyricsSyncOffsetMs,
+                        onArtistClick = onGoToArtist?.let { cb ->
+                            {
+                                HapticUtils.performClickHaptic(context)
+                                cb(song)
+                            }
+                        },
                         modifier = Modifier.fillMaxSize()
                     )
                 }
@@ -1607,6 +1627,12 @@ fun NowPlayingScreen(
                         onSeekForward = onSeekForward,
                         showCurrentLyricLineInNowPlaying = showCurrentLyricLineInNowPlaying,
                         lyricsSyncOffsetMs = activeLyricsSyncOffsetMs,
+                        onArtistClick = onGoToArtist?.let { cb ->
+                            {
+                                HapticUtils.performClickHaptic(context)
+                                cb(song)
+                            }
+                        },
                         modifier = Modifier.fillMaxSize()
                     )
                 }
@@ -1896,7 +1922,15 @@ fun NowPlayingScreen(
                                         fontWeight = FontWeight.Medium,
                                         color = bentoSubInk,
                                         maxLines = 1,
-                                        overflow = TextOverflow.Ellipsis
+                                        overflow = TextOverflow.Ellipsis,
+                                        modifier = Modifier
+                                            .clip(RoundedCornerShape(6.dp))
+                                            .clickable(enabled = onGoToArtist != null) {
+                                                HapticUtils.performClickHaptic(context)
+                                                onGoToArtist?.invoke(song)
+                                            }
+                                            .padding(horizontal = 2.dp, vertical = 1.dp)
+                                            .testTag("now_playing_artist_name")
                                     )
                                     if (showAdvancedSongInfo && audioTechnicalInfo != null) {
                                         Spacer(modifier = Modifier.height(3.dp))
@@ -1959,9 +1993,8 @@ fun NowPlayingScreen(
 
                             com.example.ui.components.NowPlayingCurrentLyricBanner(
                                 enabled = showCurrentLyricLineInNowPlaying,
-                                hasSufficientSpace = adaptiveMetrics.usableHeightDp >= 550.dp &&
-                                    !isDenseClassicOverlay &&
-                                    bentoContainerMaxHeight >= 570.dp,
+                                hasSufficientSpace = adaptiveMetrics.usableHeightDp >= 540.dp &&
+                                    bentoContainerMaxHeight >= 560.dp,
                                 currentLyrics = currentLyrics,
                                 positionMs = livePositionMs,
                                 playbackPositionFlow = playbackPositionFlow,
@@ -1990,7 +2023,7 @@ fun NowPlayingScreen(
                                     playbackPositionFlow = playbackPositionFlow,
                                     modifier = Modifier
                                         .fillMaxWidth()
-                                        .height(34.dp)
+                                        .height(if (isDenseClassicOverlay) 30.dp else 34.dp)
                                 )
 
                                 Spacer(modifier = Modifier.height(4.dp))
