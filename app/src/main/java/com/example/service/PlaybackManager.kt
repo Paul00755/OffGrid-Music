@@ -10,12 +10,21 @@ import androidx.media3.common.MediaItem
 import androidx.media3.common.PlaybackException
 import androidx.media3.common.Player
 import androidx.media3.exoplayer.ExoPlayer
+import com.example.data.local.AppDatabase
+import com.example.data.local.PreviousQueueEntity
+import com.example.data.local.PreviousQueueItemEntity
+import com.example.data.local.PreviousQueueRestoreResult
+import com.example.data.local.PreviousQueueSnapshot
+import com.example.data.local.PreviousQueueTrack
 import com.example.data.model.Song
+import com.example.data.repository.MusicRepository
 import com.example.util.ArtworkColorExtractor
 import com.example.util.ArtworkManager
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -23,6 +32,8 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.firstOrNull
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 
 data class PlaybackState(
@@ -47,7 +58,8 @@ enum class JamPlaybackAction { PLAY, PAUSE, SKIP_NEXT, SKIP_PREVIOUS, SEEK }
 class PlaybackManager(
     val context: Context,
     externalScope: CoroutineScope? = null,
-    val sleepTimerManager: SleepTimerManager
+    val sleepTimerManager: SleepTimerManager,
+    private val databaseOverride: AppDatabase? = null
 ) {
     // Dedicated application supervisor scope that outlives any Activity or ViewModel,
     // ensuring background audio playback, progress tracking, crossfades, and gapless transitions
@@ -118,7 +130,7 @@ class PlaybackManager(
         }
 
         internal const val PRIMARY_BUFFER_FOR_PLAYBACK_MS = 120
-        internal const val PRIMARY_BUFFER_AFTER_REBUFFER_MS = 250
+        internal const val PRIMARY_BUFFER_AFTER_REBUFFER_MS = 750
         internal const val CROSSFADE_MAX_TIGHT_PHASE_DRIFT_MS = 65L
 
         internal fun shouldUsePhaseLockedHandoff(driftMs: Long): Boolean =
@@ -490,8 +502,8 @@ class PlaybackManager(
             .setBufferDurationsMs(
                 /* minBufferMs = */ 12_000,
                 /* maxBufferMs = */ 24_000,
-                /* bufferForPlaybackMs = */ 120,
-                /* bufferForPlaybackAfterRebufferMs = */ 200
+                /* bufferForPlaybackMs = */ 250,
+                /* bufferForPlaybackAfterRebufferMs = */ 450
             )
             .setPrioritizeTimeOverSizeThresholds(true)
             .setBackBuffer(0, /* retainBackBufferFromKeyframe = */ false)
@@ -1460,6 +1472,349 @@ class PlaybackManager(
 
     private val userPreferences by lazy { com.example.data.local.UserPreferencesRepository.getInstance(context) }
 
+    private val _previousQueues = MutableStateFlow<List<PreviousQueueSnapshot>>(emptyList())
+    val previousQueues: StateFlow<List<PreviousQueueSnapshot>> = _previousQueues.asStateFlow()
+
+    private val previousQueueDbMutex = Mutex()
+    private var localPreviousQueueSeqCounter: Long = 0L
+
+    private sealed interface PreviousQueueOp {
+        data object ReloadFromDb : PreviousQueueOp
+        data class PushSnapshot(
+            val songs: List<Song>,
+            val lastQueueIndex: Int,
+            val lastPositionMs: Long,
+            val sourceContext: String,
+            val capturedAtMs: Long
+        ) : PreviousQueueOp
+        data class DeleteById(val queueId: Long) : PreviousQueueOp
+        data object ClearAll : PreviousQueueOp
+        data class FlushBarrier(val signal: CompletableDeferred<Unit>) : PreviousQueueOp
+    }
+
+    private val previousQueueOpChannel = Channel<PreviousQueueOp>(Channel.UNLIMITED)
+
+    private fun getAppDb(): AppDatabase = databaseOverride ?: AppDatabase.getInstance(context)
+
+    private fun startPreviousQueuePersistenceActor() {
+        scope.launch(Dispatchers.IO) {
+            for (op in previousQueueOpChannel) {
+                try {
+                    previousQueueDbMutex.withLock {
+                        val db = getAppDb()
+                        val pqDao = db.previousQueueDao()
+                        when (op) {
+                            is PreviousQueueOp.ReloadFromDb -> {
+                                val resolved = loadSnapshotsFromDbLocked(db)
+                                if (previousQueueOpChannel.isEmpty) {
+                                    _previousQueues.value = resolved
+                                }
+                            }
+                            is PreviousQueueOp.PushSnapshot -> {
+                                val safeIndex = op.lastQueueIndex.coerceIn(op.songs.indices)
+                                val safePos = op.lastPositionMs.coerceAtLeast(0L)
+                                val entity = PreviousQueueEntity(
+                                    slotIndex = 0,
+                                    capturedAtMs = op.capturedAtMs,
+                                    sourceContext = op.sourceContext.ifBlank { "UNKNOWN" },
+                                    lastQueueIndex = safeIndex,
+                                    lastPositionMs = safePos
+                                )
+                                val items = op.songs.mapIndexed { pos, song ->
+                                    PreviousQueueItemEntity.fromSong(queueId = 0L, position = pos, song = song)
+                                }
+                                pqDao.pushSnapshotAndTrimToFour(entity, items)
+                                if (previousQueueOpChannel.isEmpty) {
+                                    _previousQueues.value = loadSnapshotsFromDbLocked(db)
+                                }
+                            }
+                            is PreviousQueueOp.DeleteById -> {
+                                pqDao.deletePreviousQueueAndReindex(op.queueId)
+                                if (previousQueueOpChannel.isEmpty) {
+                                    _previousQueues.value = loadSnapshotsFromDbLocked(db)
+                                }
+                            }
+                            is PreviousQueueOp.ClearAll -> {
+                                pqDao.clearAllPreviousQueues()
+                                if (previousQueueOpChannel.isEmpty) {
+                                    _previousQueues.value = emptyList()
+                                }
+                            }
+                            is PreviousQueueOp.FlushBarrier -> {
+                                val resolved = loadSnapshotsFromDbLocked(db)
+                                _previousQueues.value = resolved
+                                op.signal.complete(Unit)
+                            }
+                        }
+                    }
+                } catch (e: Throwable) {
+                    if (op is PreviousQueueOp.FlushBarrier && !op.signal.isCompleted) {
+                        op.signal.completeExceptionally(e)
+                    }
+                    Log.w(TAG, "Previous queue persistence operation skipped: ${e.message}")
+                }
+            }
+        }
+    }
+
+    private suspend fun loadSnapshotsFromDbLocked(db: AppDatabase): List<PreviousQueueSnapshot> {
+        val rows = db.previousQueueDao().getAllPreviousQueuesWithItemsOnce()
+        if (rows.isEmpty()) return emptyList()
+        val validSongs = db.songDao().getValidSongsOnce().map { it.toDomainModel() }
+        val totalSongCount = try { db.songDao().getSongCountOnce() } catch (_: Exception) { validSongs.size }
+        return MusicRepository.resolvePreviousQueueSnapshots(
+            rows = rows,
+            validSongs = validSongs,
+            hasLibraryCatalog = totalSongCount > 0
+        )
+    }
+
+    internal suspend fun awaitPreviousQueuePersistenceForTest() {
+        val signal = CompletableDeferred<Unit>()
+        val result = previousQueueOpChannel.trySend(PreviousQueueOp.FlushBarrier(signal))
+        if (result.isSuccess) {
+            signal.await()
+        }
+    }
+
+    fun refreshPreviousQueuesFromDbAsync() {
+        previousQueueOpChannel.trySend(PreviousQueueOp.ReloadFromDb)
+    }
+
+    fun deletePreviousQueue(queueId: Long) {
+        _previousQueues.value = _previousQueues.value
+            .filterNot { it.id == queueId }
+            .mapIndexed { idx, snap -> snap.copy(slotIndex = idx) }
+        if (queueId > 0L) {
+            previousQueueOpChannel.trySend(PreviousQueueOp.DeleteById(queueId))
+        }
+    }
+
+    fun clearPreviousQueues() {
+        _previousQueues.value = emptyList()
+        previousQueueOpChannel.trySend(PreviousQueueOp.ClearAll)
+    }
+
+    private fun hasSameOrderedTrackSequence(first: List<Song>, second: List<Song>): Boolean {
+        if (first.size != second.size) return false
+        for (i in first.indices) {
+            if (first[i].id != second[i].id || first[i].path != second[i].path) {
+                return false
+            }
+        }
+        return true
+    }
+
+    private fun captureActiveQueueSnapshotIfNeeded(
+        incomingSongs: List<Song> = emptyList(),
+        incomingWillShuffle: Boolean = false,
+        incomingSourceContext: String = ""
+    ) {
+        if (isRestoringPlayback) return
+        val state = _playbackState.value
+        val outgoingQueue = state.queue
+        if (outgoingQueue.isEmpty()) return
+        if (jamPlaybackActive || state.sourceContext == "JAM" || incomingSourceContext == "JAM") return
+
+        if (incomingSongs.isNotEmpty()) {
+            val sameSequence = hasSameOrderedTrackSequence(outgoingQueue, incomingSongs)
+            if (sameSequence && (!incomingWillShuffle || incomingSongs.size <= 1)) {
+                return
+            }
+        }
+
+        val isOnMain = android.os.Looper.myLooper() == android.os.Looper.getMainLooper()
+        val castingNow = isCastPlaybackActive
+        val safeIndex = if (!castingNow && isOnMain &&
+            player.mediaItemCount == outgoingQueue.size &&
+            player.currentMediaItemIndex in outgoingQueue.indices
+        ) {
+            player.currentMediaItemIndex
+        } else {
+            state.queueIndex.coerceIn(outgoingQueue.indices)
+        }
+
+        val statePos = maxOf(currentPositionMs, _playbackPositionMs.value, state.positionMs).coerceAtLeast(0L)
+        val playerPos = if (!castingNow && isOnMain) {
+            try { player.currentPosition } catch (_: Throwable) { C.TIME_UNSET }
+        } else C.TIME_UNSET
+        val rawPos = if (playerPos > 0L && playerPos != C.TIME_UNSET) playerPos else statePos
+        val curDur = outgoingQueue.getOrNull(safeIndex)?.durationMs?.takeIf { it > 0L } ?: state.durationMs
+        val safePos = if (curDur > 0L) rawPos.coerceIn(0L, curDur) else rawPos.coerceAtLeast(0L)
+
+        val capturedAtMs = System.currentTimeMillis()
+        val outgoingSource = state.sourceContext.ifBlank { currentSourceContext }.ifBlank { "UNKNOWN" }
+        val tracksCopy = outgoingQueue.mapIndexed { idx, song ->
+            PreviousQueueTrack(
+                position = idx,
+                song = song,
+                isAvailable = !song.isMissing && !song.isCorrupted
+            )
+        }
+        val localTempId = -(++localPreviousQueueSeqCounter)
+        val newSnapshot = PreviousQueueSnapshot(
+            id = localTempId,
+            slotIndex = 0,
+            capturedAtMs = capturedAtMs,
+            sourceContext = outgoingSource,
+            lastQueueIndex = safeIndex,
+            lastPositionMs = safePos,
+            tracks = tracksCopy
+        )
+        _previousQueues.value = (listOf(newSnapshot) + _previousQueues.value)
+            .take(4)
+            .mapIndexed { slotIdx, snap -> snap.copy(slotIndex = slotIdx) }
+
+        previousQueueOpChannel.trySend(
+            PreviousQueueOp.PushSnapshot(
+                songs = outgoingQueue.toList(),
+                lastQueueIndex = safeIndex,
+                lastPositionMs = safePos,
+                sourceContext = outgoingSource,
+                capturedAtMs = capturedAtMs
+            )
+        )
+    }
+
+    /**
+     * Restores a saved [PreviousQueueSnapshot] back into active playback.
+     *
+     * @param snapshot The saved Queue A-D snapshot to restore.
+     * @param resumeFromLastPosition When true ("Resume"), starts from the last-listened track index
+     * and playback position while retaining the entire original queue (including tracks before the
+     * resume index). When false ("Start from Beginning"), starts from index 0 at 0ms.
+     * @param startPlayback Whether playback should start immediately upon restoration.
+     */
+    fun restorePreviousQueue(
+        snapshot: PreviousQueueSnapshot,
+        resumeFromLastPosition: Boolean,
+        startPlayback: Boolean = true
+    ): PreviousQueueRestoreResult {
+        if (jamPlaybackActive) {
+            return PreviousQueueRestoreResult(
+                success = false,
+                resumedFromLastPosition = resumeFromLastPosition,
+                message = "Cannot restore previous queue during Jam playback"
+            )
+        }
+        if (snapshot.tracks.isEmpty()) {
+            return PreviousQueueRestoreResult(
+                success = false,
+                resumedFromLastPosition = resumeFromLastPosition,
+                message = "${snapshot.slotLabel} is empty"
+            )
+        }
+
+        val availableEntries = mutableListOf<Pair<Int, Song>>()
+        snapshot.tracks.forEachIndexed { origIdx, track ->
+            val available = track.isAvailable && MusicRepository.isSongFileAvailableOnDisk(track.song)
+            if (available) {
+                availableEntries.add(origIdx to track.song)
+            }
+        }
+        val skippedCount = snapshot.tracks.size - availableEntries.size
+        if (availableEntries.isEmpty()) {
+            return PreviousQueueRestoreResult(
+                success = false,
+                restoredQueueSize = 0,
+                skippedUnavailableCount = skippedCount,
+                resumedFromLastPosition = resumeFromLastPosition,
+                message = "All tracks in ${snapshot.slotLabel} are unavailable"
+            )
+        }
+
+        val restoredSongs = availableEntries.map { it.second }
+        val targetIndex: Int
+        val targetPositionMs: Long
+
+        if (!resumeFromLastPosition) {
+            targetIndex = 0
+            targetPositionMs = 0L
+        } else {
+            val savedOrigIdx = snapshot.lastQueueIndex
+            val exactMappedIdx = availableEntries.indexOfFirst { it.first == savedOrigIdx }
+            if (exactMappedIdx >= 0) {
+                targetIndex = exactMappedIdx
+                val targetSong = restoredSongs[exactMappedIdx]
+                val rawPos = snapshot.lastPositionMs.coerceAtLeast(0L)
+                targetPositionMs = if (targetSong.durationMs > 0L) rawPos.coerceIn(0L, targetSong.durationMs) else rawPos
+            } else {
+                // Last-listened track was deleted/unavailable: advance cleanly to the next available track at 0:00
+                val nextAvailableIdx = availableEntries.indexOfFirst { it.first > savedOrigIdx }
+                targetIndex = if (nextAvailableIdx >= 0) nextAvailableIdx else availableEntries.lastIndex
+                targetPositionMs = 0L
+            }
+        }
+
+        val resolvedSource = snapshot.sourceContext
+            .takeIf { it.isNotBlank() && it != "JAM" }
+            ?: "PREVIOUS_QUEUE"
+
+        playQueue(
+            songs = restoredSongs,
+            startIndex = targetIndex,
+            sourceContext = resolvedSource,
+            forceShuffle = false,
+            startPlayback = startPlayback,
+            initialPositionMs = targetPositionMs
+        )
+
+        val skippedNotice = if (skippedCount > 0) " ($skippedCount unavailable skipped)" else ""
+        return PreviousQueueRestoreResult(
+            success = true,
+            restoredQueueSize = restoredSongs.size,
+            skippedUnavailableCount = skippedCount,
+            restoredIndex = targetIndex,
+            restoredPositionMs = targetPositionMs,
+            resumedFromLastPosition = resumeFromLastPosition,
+            message = "Restored ${snapshot.slotLabel} (${restoredSongs.size} tracks)$skippedNotice"
+        )
+    }
+
+    /**
+     * Refreshes track availability directly against the local Room library & disk on Dispatchers.IO
+     * before calling [restorePreviousQueue] on Main.
+     */
+    suspend fun restorePreviousQueueFromDb(
+        snapshot: PreviousQueueSnapshot,
+        resumeFromLastPosition: Boolean,
+        startPlayback: Boolean = true
+    ): PreviousQueueRestoreResult {
+        val refreshedSnapshot = withContext(Dispatchers.IO) {
+            try {
+                val db = getAppDb()
+                val validSongs = db.songDao().getValidSongsOnce().map { it.toDomainModel() }
+                val totalSongCount = try { db.songDao().getSongCountOnce() } catch (_: Exception) { validSongs.size }
+                val hasLibraryCatalog = totalSongCount > 0
+                val validById = validSongs.associateBy { it.id }
+                val validByNormPath = validSongs
+                    .filter { it.path.isNotBlank() }
+                    .associateBy { MusicRepository.normalizeTrackPath(it.path) }
+
+                val refreshedTracks = snapshot.tracks.mapIndexed { idx, track ->
+                    val (resolvedSong, isAvailable) = MusicRepository.resolveTrack(
+                        fallbackSong = track.song,
+                        initiallyAvailable = track.isAvailable,
+                        validById = validById,
+                        validByNormPath = validByNormPath,
+                        hasLibraryCatalog = hasLibraryCatalog
+                    )
+                    track.copy(position = idx, song = resolvedSong, isAvailable = isAvailable)
+                }
+                snapshot.copy(tracks = refreshedTracks)
+            } catch (_: Exception) {
+                snapshot
+            }
+        }
+        return withContext(Dispatchers.Main) {
+            restorePreviousQueue(
+                snapshot = refreshedSnapshot,
+                resumeFromLastPosition = resumeFromLastPosition,
+                startPlayback = startPlayback
+            )
+        }
+    }
+
     private data class ActiveSession(
         val sessionId: String,
         val trackId: Long,
@@ -1886,6 +2241,13 @@ class PlaybackManager(
     fun removeFromQueue(index: Int) {
         val currentQueue = _playbackState.value.queue.toMutableList()
         if (index !in currentQueue.indices) return
+        if (currentQueue.size == 1) {
+            captureActiveQueueSnapshotIfNeeded(
+                incomingSongs = emptyList(),
+                incomingWillShuffle = false,
+                incomingSourceContext = ""
+            )
+        }
         val castingNow = isCastPlaybackActive
         val wasPlaying = _playbackState.value.isPlaying
         val oldIndex = _playbackState.value.queueIndex
@@ -1971,6 +2333,11 @@ class PlaybackManager(
      * and synchronizes media notifications and launcher widgets cleanly.
      */
     fun stopAndClearQueue() {
+        captureActiveQueueSnapshotIfNeeded(
+            incomingSongs = emptyList(),
+            incomingWillShuffle = false,
+            incomingSourceContext = ""
+        )
         cancelZeroVolumeTimers()
         audioFocusManager.cancelPendingResume()
         isFadingOutToPause = false
@@ -2263,6 +2630,13 @@ class PlaybackManager(
 
     fun restorePlaybackState(songs: List<Song>, startIndex: Int = 0, startPositionMs: Long = 0L, fallbackDurationMs: Long = 0L) {
         if (songs.isEmpty()) return
+        if (_playbackState.value.queue.isNotEmpty() && !isRestoringPlayback) {
+            captureActiveQueueSnapshotIfNeeded(
+                incomingSongs = songs,
+                incomingWillShuffle = false,
+                incomingSourceContext = _playbackState.value.sourceContext
+            )
+        }
         originalQueue = songs
         val actualIndex = startIndex.coerceIn(songs.indices)
         val safePos = startPositionMs.coerceAtLeast(0L)
@@ -2690,6 +3064,14 @@ class PlaybackManager(
     ) {
         if (jamPlaybackActive && sourceContext != "JAM") return
         if (songs.isEmpty()) return
+        val willShuffle = if (sourceContext == "JAM") false else forceShuffle ?: (alwaysShuffleMode || _playbackState.value.isShuffleEnabled)
+        if (sourceContext != "JAM") {
+            captureActiveQueueSnapshotIfNeeded(
+                incomingSongs = songs,
+                incomingWillShuffle = willShuffle,
+                incomingSourceContext = sourceContext
+            )
+        }
         cancelCrossfade(resetVolume = true)
         startMusicPlaybackService()
         fadeJob?.cancel()
@@ -3882,7 +4264,8 @@ class PlaybackManager(
                 if (isCastPlaybackActive) return
                 if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.M &&
                     currentPreferredDevice != null &&
-                    !isCastPlaybackActive
+                    !isCastPlaybackActive &&
+                    player.playbackState == Player.STATE_IDLE
                 ) {
                     try {
                         player.setPreferredAudioDevice(currentPreferredDevice)
@@ -4580,6 +4963,8 @@ class PlaybackManager(
             }
         }
         sleepTimerManager.onTimerExpired = { handleSleepTimerExpired() }
+        startPreviousQueuePersistenceActor()
+        previousQueueOpChannel.trySend(PreviousQueueOp.ReloadFromDb)
         activeInstance = this
     }
 
@@ -5639,6 +6024,7 @@ class PlaybackManager(
         progressUpdateJob = scope.launch(Dispatchers.Main) {
             try {
                 var lastWidgetSec = -1L
+                var lastFocusPollAtMs = 0L
                 var inCrossfadeZone = false
                 var approachingCrossfade = false
                 var inTrackEndFadeOut = false
@@ -5647,19 +6033,23 @@ class PlaybackManager(
                     approachingCrossfade = false
                     inTrackEndFadeOut = false
                     if (player.isPlaying) {
-                        audioFocusManager.pollActiveCallStateWhilePlaying()
-                        if (!isFadingOutToPause && !isCastPlaybackActive) {
-                            val curVol = currentMusicStreamVolume()
-                            val curMuted = isMusicStreamMuted()
-                            if (curMuted || curVol == 0) {
-                                evaluateZeroVolumeStateOnMain(
-                                    explicitVolume = null,
-                                    fromBroadcast = false,
-                                    explicitMuted = curMuted
-                                )
-                            } else if (curVol > 0) {
-                                syncLastObservedVolumeState()
-                                suppressAutoPauseUntilNonZeroVolume = false
+                        val nowElapsedMs = android.os.SystemClock.elapsedRealtime()
+                        if (lastFocusPollAtMs == 0L || (nowElapsedMs - lastFocusPollAtMs) >= 1_800L) {
+                            lastFocusPollAtMs = nowElapsedMs
+                            audioFocusManager.pollActiveCallStateWhilePlaying()
+                            if (!isFadingOutToPause && !isCastPlaybackActive && pauseOnZeroVolume) {
+                                val curVol = currentMusicStreamVolume()
+                                val curMuted = isMusicStreamMuted()
+                                if (curMuted || curVol == 0) {
+                                    evaluateZeroVolumeStateOnMain(
+                                        explicitVolume = null,
+                                        fromBroadcast = false,
+                                        explicitMuted = curMuted
+                                    )
+                                } else if (curVol > 0) {
+                                    syncLastObservedVolumeState()
+                                    suppressAutoPauseUntilNonZeroVolume = false
+                                }
                             }
                         }
                         if (!player.isPlaying) break
@@ -5889,6 +6279,7 @@ class PlaybackManager(
     }
 
     fun release() {
+        try { previousQueueOpChannel.close() } catch (_: Exception) {}
         cancelZeroVolumeTimers()
         wasPausedByZeroVolume = false
         try { context.unregisterReceiver(volumeReceiver) } catch (e: Exception) {}
@@ -6329,12 +6720,18 @@ class PlaybackManager(
         if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.M) {
             val looper = player.applicationLooper
             val handler = android.os.Handler(looper)
-            val applyRoute = {
+            val applyRoute = route@{
                 try {
                     val previousDevice = currentPreferredDevice
+                    val sameDeviceSelected = (previousDevice == null && deviceInfo == null) ||
+                        (previousDevice != null && deviceInfo != null && previousDevice.id == deviceInfo.id)
+                    if (sameDeviceSelected && player.playbackState != Player.STATE_IDLE) {
+                        return@route
+                    }
                     currentPreferredDevice = deviceInfo
                     val needsNullReset = deviceInfo != null && previousDevice?.id == deviceInfo.id
                     val shouldFlushActiveAudioTrack = !isCastPlaybackActive &&
+                        !sameDeviceSelected &&
                         player.playbackState != Player.STATE_IDLE &&
                         (player.isPlaying || player.playWhenReady)
 

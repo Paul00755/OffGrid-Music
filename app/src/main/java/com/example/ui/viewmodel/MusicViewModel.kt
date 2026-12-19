@@ -39,7 +39,9 @@ import com.example.service.transcription.SecureApiKeyStore
 import java.io.File
 import java.util.concurrent.ConcurrentHashMap
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.flow.*
+import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
@@ -57,7 +59,8 @@ class MusicViewModel(application: Application) : AndroidViewModel(application) {
         db.recentSearchDao(),
         db.smartPlaylistDao(),
         scanner,
-        com.example.data.local.SmartPlaylistMetadataStore.getInstance(application)
+        com.example.data.local.SmartPlaylistMetadataStore.getInstance(application),
+        previousQueueDao = db.previousQueueDao()
     )
     val authManager: AuthManager = AuthManager.getInstance(application)
     val cloudSyncRepository: com.example.data.sync.CloudSyncRepository = com.example.data.sync.CloudSyncRepository.getInstance(
@@ -161,6 +164,7 @@ class MusicViewModel(application: Application) : AndroidViewModel(application) {
 
     fun onAppReopenedFromBackground() {
         hasPostedAppOpenUpdateReminder.set(false)
+        refreshThemeScheduleClock()
         appUpdateRepository.onAppEnteredForegroundFromBackground()
         checkForUpdates(isManual = false)
     }
@@ -233,6 +237,7 @@ class MusicViewModel(application: Application) : AndroidViewModel(application) {
     val authUiState = MutableStateFlow<AuthUiState>(AuthUiState.Idle)
     val showAuthScreen = MutableStateFlow(false)
     val showAccountScreen = MutableStateFlow(false)
+    val showPreviousQueues = MutableStateFlow(false)
 
     private var passwordResetJob: kotlinx.coroutines.Job? = null
     val passwordResetState = MutableStateFlow<PasswordResetUiState>(PasswordResetUiState.Idle)
@@ -264,6 +269,14 @@ class MusicViewModel(application: Application) : AndroidViewModel(application) {
 
     fun closeAccountScreen() {
         showAccountScreen.value = false
+    }
+
+    fun openPreviousQueues() {
+        showPreviousQueues.value = true
+    }
+
+    fun closePreviousQueues() {
+        showPreviousQueues.value = false
     }
 
     fun continueWithoutSignUp() {
@@ -704,10 +717,74 @@ class MusicViewModel(application: Application) : AndroidViewModel(application) {
     val playbackState: StateFlow<PlaybackState> = playbackManager.playbackState
     val playbackPositionMs: StateFlow<Long> = playbackManager.playbackPositionMs
     val sleepTimerState: StateFlow<SleepTimerState> = sleepTimerManager.state
+    val previousQueues: StateFlow<List<com.example.data.local.PreviousQueueSnapshot>> =
+        repository.previousQueues.stateIn(viewModelScope, SharingStarted.Lazily, emptyList())
     private val _isOnboardingCompleted = MutableStateFlow(preferences.isOnboardingCompletedSync())
     val isOnboardingCompleted: StateFlow<Boolean> = _isOnboardingCompleted.asStateFlow()
-    val themeMode: StateFlow<String> = preferences.themeMode.stateIn(viewModelScope, SharingStarted.Eagerly, preferences.getThemeModeSync())
-    val uiTheme: StateFlow<String> = preferences.uiTheme.stateIn(viewModelScope, SharingStarted.Eagerly, preferences.getUiThemeSync())
+    @Volatile
+    private var useInjectedClockForTesting = false
+    private val _scheduleClock = MutableStateFlow(com.example.ui.theme.ThemeScheduleHelper.clockFromCalendar())
+    private var timeChangeReceiverRegistered = false
+    private val themeScheduleTimeChangeReceiver = object : android.content.BroadcastReceiver() {
+        override fun onReceive(context: android.content.Context?, intent: android.content.Intent?) {
+            refreshThemeScheduleClock()
+        }
+    }
+
+    val manualThemeMode: StateFlow<String> = preferences.themeMode
+        .stateIn(viewModelScope, SharingStarted.Eagerly, preferences.getThemeModeSync())
+    val themeScheduleConfig: StateFlow<com.example.ui.theme.ThemeScheduleConfig> = preferences.themeScheduleConfig
+        .stateIn(viewModelScope, SharingStarted.Eagerly, preferences.getThemeScheduleConfigSync())
+    private val themeScheduleSuppressedWindowKey: StateFlow<String?> = preferences.themeScheduleSuppressedWindowKey
+        .stateIn(viewModelScope, SharingStarted.Eagerly, preferences.getThemeScheduleSuppressedWindowKeySync())
+
+    val themeScheduleEvaluation: StateFlow<com.example.ui.theme.ThemeScheduleEvaluation> = combine(
+        manualThemeMode,
+        themeScheduleConfig,
+        _scheduleClock,
+        themeScheduleSuppressedWindowKey
+    ) { manualMode, config, clock, suppressedKey ->
+        com.example.ui.theme.ThemeScheduleHelper.evaluateSchedule(
+            manualThemeMode = manualMode,
+            config = config,
+            clock = clock,
+            suppressedWindowKey = suppressedKey
+        )
+    }.stateIn(
+        viewModelScope,
+        SharingStarted.Eagerly,
+        com.example.ui.theme.ThemeScheduleHelper.evaluateSchedule(
+            manualThemeMode = preferences.getThemeModeSync(),
+            config = preferences.getThemeScheduleConfigSync(),
+            clock = _scheduleClock.value,
+            suppressedWindowKey = preferences.getThemeScheduleSuppressedWindowKeySync()
+        )
+    )
+
+    val themeMode: StateFlow<String> = themeScheduleEvaluation
+        .map { it.effectiveThemeMode }
+        .distinctUntilChanged()
+        .stateIn(viewModelScope, SharingStarted.Eagerly, themeScheduleEvaluation.value.effectiveThemeMode)
+
+    private val rawUiTheme: StateFlow<String> = preferences.uiTheme
+        .stateIn(viewModelScope, SharingStarted.Eagerly, preferences.getUiThemeSync())
+
+    val uiTheme: StateFlow<String> = combine(
+        rawUiTheme,
+        themeMode
+    ) { savedUiTheme, effectiveMode ->
+        com.example.ui.theme.ThemeScheduleHelper.resolveEffectiveUiTheme(
+            savedUiThemeId = savedUiTheme,
+            effectiveThemeMode = effectiveMode
+        )
+    }.stateIn(
+        viewModelScope,
+        SharingStarted.Eagerly,
+        com.example.ui.theme.ThemeScheduleHelper.resolveEffectiveUiTheme(
+            savedUiThemeId = preferences.getUiThemeSync(),
+            effectiveThemeMode = themeScheduleEvaluation.value.effectiveThemeMode
+        )
+    )
     val homeScreenLayout: StateFlow<String> = preferences.homeScreenLayout.stateIn(viewModelScope, SharingStarted.Eagerly, preferences.getHomeScreenLayoutSync())
     val nowPlayingLayout: StateFlow<String> = preferences.nowPlayingLayout.stateIn(viewModelScope, SharingStarted.Eagerly, preferences.getNowPlayingLayoutSync())
     val playlistsLayout: StateFlow<String> = preferences.playlistsLayout.stateIn(viewModelScope, SharingStarted.Eagerly, preferences.getPlaylistsLayoutSync())
@@ -1382,16 +1459,138 @@ class MusicViewModel(application: Application) : AndroidViewModel(application) {
                 com.example.data.sync.AutoBackupWorker.scheduleOrUpdate(getApplication(), freq, enabled)
             }
         }
+        try {
+            val filter = android.content.IntentFilter().apply {
+                addAction(android.content.Intent.ACTION_TIME_CHANGED)
+                addAction(android.content.Intent.ACTION_TIMEZONE_CHANGED)
+            }
+            androidx.core.content.ContextCompat.registerReceiver(
+                getApplication(),
+                themeScheduleTimeChangeReceiver,
+                filter,
+                androidx.core.content.ContextCompat.RECEIVER_NOT_EXPORTED
+            )
+            timeChangeReceiverRegistered = true
+        } catch (_: Throwable) {}
+        viewModelScope.launch(Dispatchers.Default) {
+            themeScheduleConfig
+                .map { it.enabled }
+                .distinctUntilChanged()
+                .collectLatest { enabled ->
+                    if (!enabled) return@collectLatest
+                    while (currentCoroutineContext().isActive) {
+                        val nowCal = java.util.Calendar.getInstance()
+                        if (!useInjectedClockForTesting) {
+                            val nowClock = com.example.ui.theme.ThemeScheduleHelper.clockFromCalendar(nowCal)
+                            if (_scheduleClock.value != nowClock) {
+                                _scheduleClock.value = nowClock
+                            }
+                        }
+                        val delayMs = com.example.ui.theme.ThemeScheduleHelper.millisUntilNextMinuteBoundary(nowCal)
+                        kotlinx.coroutines.delay(delayMs)
+                    }
+                }
+        }
+        viewModelScope.launch {
+            themeScheduleEvaluation
+                .map { it.effectiveThemeMode }
+                .distinctUntilChanged()
+                .drop(1)
+                .collect {
+                    com.example.widget.WidgetUpdateManager.forceRefreshTheme(getApplication(), playbackState.value)
+                }
+        }
+        viewModelScope.launch {
+            themeScheduleEvaluation.collect { eval ->
+                val storedSuppressed = themeScheduleSuppressedWindowKey.value
+                if (!storedSuppressed.isNullOrBlank() && eval.activeWindowKey != storedSuppressed) {
+                    withContext(kotlinx.coroutines.NonCancellable) {
+                        preferences.setThemeScheduleSuppressedWindowKey(null)
+                    }
+                }
+            }
+        }
+    }
+
+    fun refreshThemeScheduleClock() {
+        if (useInjectedClockForTesting) return
+        val nowClock = com.example.ui.theme.ThemeScheduleHelper.clockFromCalendar()
+        if (_scheduleClock.value != nowClock) {
+            _scheduleClock.value = nowClock
+        }
+    }
+
+    @androidx.annotation.VisibleForTesting
+    internal fun updateScheduleClockForTesting(clock: com.example.ui.theme.ThemeScheduleClock) {
+        useInjectedClockForTesting = true
+        _scheduleClock.value = clock
+    }
+
+    fun setThemeScheduleEnabled(enabled: Boolean) = viewModelScope.launch {
+        withContext(kotlinx.coroutines.NonCancellable) {
+            refreshThemeScheduleClock()
+            preferences.setThemeScheduleEnabled(enabled)
+        }
+    }
+
+    fun setThemeScheduleMode(mode: String) = viewModelScope.launch {
+        withContext(kotlinx.coroutines.NonCancellable) {
+            refreshThemeScheduleClock()
+            preferences.setThemeScheduleMode(mode)
+        }
+    }
+
+    fun setThemeScheduleTimes(startMinutes: Int, endMinutes: Int) = viewModelScope.launch {
+        withContext(kotlinx.coroutines.NonCancellable) {
+            refreshThemeScheduleClock()
+            preferences.setThemeScheduleTimes(startMinutes, endMinutes)
+        }
+    }
+
+    fun setThemeScheduleConfig(config: com.example.ui.theme.ThemeScheduleConfig) = viewModelScope.launch {
+        withContext(kotlinx.coroutines.NonCancellable) {
+            refreshThemeScheduleClock()
+            preferences.setThemeScheduleConfig(config)
+        }
+    }
+
+    fun resumeThemeScheduleForCurrentWindow() = viewModelScope.launch {
+        withContext(kotlinx.coroutines.NonCancellable) {
+            refreshThemeScheduleClock()
+            preferences.setThemeScheduleSuppressedWindowKey(null)
+        }
+    }
+
+    private suspend fun applyManualThemeModeInternal(targetModeRaw: String, explicitFallbackUiThemeId: String? = null) {
+        val targetMode = com.example.ui.theme.ThemeScheduleHelper.sanitizeManualThemeMode(targetModeRaw)
+        refreshThemeScheduleClock()
+        val nowClock = _scheduleClock.value
+        val currentConfig = themeScheduleConfig.value
+        val activeWindowKey = com.example.ui.theme.ThemeScheduleHelper.computeWindowInstanceKey(currentConfig, nowClock)
+        val nextSuppressedKey = if (
+            currentConfig.enabled &&
+            activeWindowKey != null &&
+            targetMode != com.example.ui.theme.ThemeScheduleHelper.sanitizeScheduledMode(currentConfig.scheduledMode)
+        ) {
+            activeWindowKey
+        } else {
+            null
+        }
+
+        val currentTheme = com.example.ui.theme.AppUiTheme.fromId(rawUiTheme.value)
+        val fallbackId = explicitFallbackUiThemeId ?: if (!com.example.ui.theme.AppUiTheme.isThemeCompatibleWith(currentTheme, targetMode)) {
+            com.example.ui.theme.AppUiTheme.getDefaultThemeForMode(targetMode).id
+        } else {
+            null
+        }
+        preferences.setThemeMode(targetMode, fallbackId)
+        preferences.setThemeScheduleSuppressedWindowKey(nextSuppressedKey)
+        com.example.widget.WidgetUpdateManager.forceRefreshTheme(getApplication(), playbackState.value)
     }
 
     fun setThemeMode(mode: String) = viewModelScope.launch {
         withContext(kotlinx.coroutines.NonCancellable) {
-            val targetMode = mode.uppercase()
-            val currentTheme = com.example.ui.theme.AppUiTheme.fromId(uiTheme.value)
-            val fallbackId = if (!com.example.ui.theme.AppUiTheme.isThemeCompatibleWith(currentTheme, targetMode))
-                com.example.ui.theme.AppUiTheme.getDefaultThemeForMode(targetMode).id else null
-            preferences.setThemeMode(targetMode, fallbackId)
-            com.example.widget.WidgetUpdateManager.forceRefreshTheme(getApplication(), playbackState.value)
+            applyManualThemeModeInternal(mode)
         }
     }
 
@@ -1402,9 +1601,10 @@ class MusicViewModel(application: Application) : AndroidViewModel(application) {
             val currentMode = themeMode.value.uppercase()
             if (!com.example.ui.theme.AppUiTheme.isThemeCompatibleWith(selectedTheme, currentMode)) {
                 val newMode = if (selectedTheme.isDark) "DARK" else "LIGHT"
-                preferences.setThemeMode(newMode)
+                applyManualThemeModeInternal(newMode, explicitFallbackUiThemeId = themeId)
+            } else {
+                com.example.widget.WidgetUpdateManager.forceRefreshTheme(getApplication(), playbackState.value)
             }
-            com.example.widget.WidgetUpdateManager.forceRefreshTheme(getApplication(), playbackState.value)
         }
     }
 
@@ -2420,6 +2620,91 @@ class MusicViewModel(application: Application) : AndroidViewModel(application) {
     fun playSong(song: Song, queue: List<Song> = allSongs.value, sourceContext: String = "UNKNOWN") {
         val index = queue.indexOfFirst { it.id == song.id }.let { if (it >= 0) it else queue.indexOf(song).coerceAtLeast(0) }
         playbackManager.playQueue(queue, index, sourceContext)
+    }
+
+    fun playQueueAtIndex(
+        queue: List<Song>,
+        startIndex: Int,
+        sourceContext: String = "PREVIOUS_QUEUE",
+        forceShuffle: Boolean? = false
+    ) {
+        if (queue.isEmpty()) return
+        playbackManager.playQueue(
+            songs = queue,
+            startIndex = startIndex.coerceIn(0, queue.lastIndex),
+            sourceContext = sourceContext,
+            forceShuffle = forceShuffle
+        )
+    }
+
+    fun restorePreviousQueue(
+        snapshot: com.example.data.local.PreviousQueueSnapshot,
+        resumeFromLastPosition: Boolean,
+        startPlayback: Boolean = true,
+        onResult: (com.example.data.local.PreviousQueueRestoreResult) -> Unit = {}
+    ) {
+        viewModelScope.launch {
+            val result = playbackManager.restorePreviousQueueFromDb(
+                snapshot = snapshot,
+                resumeFromLastPosition = resumeFromLastPosition,
+                startPlayback = startPlayback
+            )
+            onResult(result)
+        }
+    }
+
+    fun makePlaylistFromPreviousQueue(
+        playlistName: String,
+        snapshot: com.example.data.local.PreviousQueueSnapshot,
+        onResult: (playlistId: Long, addedCount: Int) -> Unit = { _, _ -> }
+    ) {
+        val cleanName = com.example.util.InputLimits.clampSingleLine(
+            playlistName,
+            com.example.util.InputLimits.MAX_PLAYLIST_NAME_LENGTH
+        ).trim()
+        if (cleanName.isBlank()) {
+            onResult(-1L, 0)
+            return
+        }
+        viewModelScope.launch {
+            val (playlistId, addedCount) = repository.createPlaylistFromPreviousQueue(cleanName, snapshot)
+            onResult(playlistId, addedCount)
+        }
+    }
+
+    fun exportPreviousQueueToM3u(
+        snapshot: com.example.data.local.PreviousQueueSnapshot,
+        playlistName: String = snapshot.slotLabel,
+        targetUri: Uri? = null,
+        onResult: (success: Boolean, content: String) -> Unit = { _, _ -> }
+    ): String {
+        val availableSongs = snapshot.tracks.mapNotNull { track ->
+            if (track.isAvailable) track.song else null
+        }
+        val m3uContent = com.example.scanner.M3uParser.exportM3u(
+            playlistName = playlistName,
+            songs = availableSongs
+        )
+        if (targetUri != null) {
+            viewModelScope.launch {
+                val written = withContext(Dispatchers.IO) {
+                    runCatching {
+                        getApplication<Application>().contentResolver.openOutputStream(targetUri)?.use { out ->
+                            out.write(m3uContent.toByteArray(Charsets.UTF_8))
+                            out.flush()
+                        } != null
+                    }.getOrDefault(false)
+                }
+                onResult(written, m3uContent)
+            }
+        } else {
+            onResult(availableSongs.isNotEmpty(), m3uContent)
+        }
+        return m3uContent
+    }
+
+    fun deletePreviousQueue(queueId: Long) {
+        playbackManager.deletePreviousQueue(queueId)
     }
 
     fun playAll(songs: List<Song>, sourceContext: String = "UNKNOWN") {
@@ -3967,6 +4252,12 @@ class MusicViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     override fun onCleared() {
+        if (timeChangeReceiverRegistered) {
+            try {
+                getApplication<Application>().unregisterReceiver(themeScheduleTimeChangeReceiver)
+            } catch (_: Throwable) {}
+            timeChangeReceiverRegistered = false
+        }
         audioRouteManager.unregister()
         castManager.stopDiscovery()
         super.onCleared()

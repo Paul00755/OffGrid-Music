@@ -18,6 +18,7 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
+import androidx.compose.material.icons.automirrored.filled.QueueMusic
 import androidx.compose.material.icons.automirrored.filled.Sort
 import androidx.compose.material.icons.filled.*
 import androidx.compose.material3.*
@@ -100,6 +101,8 @@ fun PlaylistDetailScreen(
     onGoToAlbum: ((Song) -> Unit)? = null,
     onGoToArtist: ((Song) -> Unit)? = null,
     onReorderSongs: ((List<Song>) -> Unit)? = null,
+    onPlayPlaylistNext: ((List<Song>) -> Unit)? = null,
+    onAddPlaylistToQueue: ((List<Song>) -> Unit)? = null,
     modifier: Modifier = Modifier
 ) {
     val context = LocalContext.current
@@ -345,6 +348,63 @@ fun PlaylistDetailScreen(
     val totalDurationMs = remember(playlistSongs) { playlistSongs.sumOf { it.durationMs } }
     val totalMinutes = totalDurationMs / 1000 / 60
 
+    val triggerPlayPlaylistNext: () -> Unit = {
+        HapticUtils.performClickHaptic(context)
+        val targetSongs = if (selectedSortOrder == PlaylistSortOrder.CUSTOM && !isSearchFiltering) {
+            localEntries.map { it.song }
+        } else {
+            displaySongs
+        }
+        if (targetSongs.isEmpty()) {
+            Toast.makeText(context, "No tracks in playlist to play next", Toast.LENGTH_SHORT).show()
+        } else {
+            if (onPlayPlaylistNext != null) {
+                onPlayPlaylistNext(targetSongs)
+            } else {
+                targetSongs.asReversed().forEach { onPlayNext(it) }
+            }
+            Toast.makeText(
+                context,
+                "Playing ${targetSongs.size} ${if (targetSongs.size == 1) "song" else "songs"} next",
+                Toast.LENGTH_SHORT
+            ).show()
+        }
+    }
+
+    val triggerAddPlaylistToQueue: () -> Unit = {
+        HapticUtils.performClickHaptic(context)
+        val targetSongs = if (selectedSortOrder == PlaylistSortOrder.CUSTOM && !isSearchFiltering) {
+            localEntries.map { it.song }
+        } else {
+            displaySongs
+        }
+        if (targetSongs.isEmpty()) {
+            Toast.makeText(context, "No tracks in playlist to queue", Toast.LENGTH_SHORT).show()
+        } else {
+            if (onAddPlaylistToQueue != null) {
+                onAddPlaylistToQueue(targetSongs)
+            } else {
+                val insertAtTop = try {
+                    com.example.data.local.UserPreferencesRepository.getInstance(context)
+                        .getAddToQueuePositionSync()
+                        .equals("TOP_NEXT", ignoreCase = true)
+                } catch (_: Exception) {
+                    false
+                }
+                if (insertAtTop) {
+                    targetSongs.asReversed().forEach { onAddToQueue(it) }
+                } else {
+                    targetSongs.forEach { onAddToQueue(it) }
+                }
+            }
+            Toast.makeText(
+                context,
+                "Added ${targetSongs.size} ${if (targetSongs.size == 1) "song" else "songs"} to queue",
+                Toast.LENGTH_SHORT
+            ).show()
+        }
+    }
+
     val adaptiveMetrics = LocalAdaptiveMetrics.current
     Box(
         modifier = modifier.fillMaxSize(),
@@ -441,6 +501,7 @@ fun PlaylistDetailScreen(
                                 .size(40.dp)
                                 .clip(CircleShape)
                                 .background(BentoCardDarkPurple)
+                                .testTag("playlist_options_button")
                         ) {
                             Icon(
                                 imageVector = Icons.Default.MoreVert,
@@ -468,6 +529,77 @@ fun PlaylistDetailScreen(
                                 fontWeight = FontWeight.Bold,
                                 letterSpacing = 0.9.sp,
                                 modifier = Modifier.padding(horizontal = 16.dp, vertical = 8.dp)
+                            )
+                            DropdownMenuItem(
+                                enabled = displaySongs.isNotEmpty(),
+                                text = {
+                                    Text(
+                                        text = "Play Next",
+                                        color = if (displaySongs.isNotEmpty()) BentoTextPrimary else BentoTextSecondary,
+                                        fontSize = 14.sp,
+                                        fontWeight = FontWeight.Medium
+                                    )
+                                },
+                                leadingIcon = {
+                                    Box(
+                                        modifier = Modifier
+                                            .size(32.dp)
+                                            .clip(RoundedCornerShape(10.dp))
+                                            .background(BentoPrimary.copy(alpha = if (displaySongs.isNotEmpty()) 0.14f else 0.06f)),
+                                        contentAlignment = Alignment.Center
+                                    ) {
+                                        Icon(
+                                            imageVector = Icons.Default.SkipNext,
+                                            contentDescription = null,
+                                            tint = if (displaySongs.isNotEmpty()) BentoPrimary else BentoTextSecondary,
+                                            modifier = Modifier.size(18.dp)
+                                        )
+                                    }
+                                },
+                                contentPadding = PaddingValues(horizontal = 14.dp, vertical = 6.dp),
+                                modifier = Modifier.testTag("playlist_menu_play_next"),
+                                onClick = {
+                                    showOptionsMenu = false
+                                    triggerPlayPlaylistNext()
+                                }
+                            )
+                            DropdownMenuItem(
+                                enabled = displaySongs.isNotEmpty(),
+                                text = {
+                                    Text(
+                                        text = "Add to Queue",
+                                        color = if (displaySongs.isNotEmpty()) BentoTextPrimary else BentoTextSecondary,
+                                        fontSize = 14.sp,
+                                        fontWeight = FontWeight.Medium
+                                    )
+                                },
+                                leadingIcon = {
+                                    Box(
+                                        modifier = Modifier
+                                            .size(32.dp)
+                                            .clip(RoundedCornerShape(10.dp))
+                                            .background(BentoPrimary.copy(alpha = if (displaySongs.isNotEmpty()) 0.14f else 0.06f)),
+                                        contentAlignment = Alignment.Center
+                                    ) {
+                                        Icon(
+                                            imageVector = Icons.AutoMirrored.Filled.QueueMusic,
+                                            contentDescription = null,
+                                            tint = if (displaySongs.isNotEmpty()) BentoPrimary else BentoTextSecondary,
+                                            modifier = Modifier.size(18.dp)
+                                        )
+                                    }
+                                },
+                                contentPadding = PaddingValues(horizontal = 14.dp, vertical = 6.dp),
+                                modifier = Modifier.testTag("playlist_menu_add_to_queue"),
+                                onClick = {
+                                    showOptionsMenu = false
+                                    triggerAddPlaylistToQueue()
+                                }
+                            )
+                            HorizontalDivider(
+                                modifier = Modifier.padding(horizontal = 14.dp, vertical = 4.dp),
+                                thickness = 0.8.dp,
+                                color = BentoBorder.copy(alpha = 0.35f)
                             )
                             DropdownMenuItem(
                                 text = {
@@ -838,7 +970,12 @@ fun PlaylistDetailScreen(
                                                 }
                                             }
                                         },
-                                        modifier = Modifier.weight(1f),
+                                        enabled = displaySongs.isNotEmpty(),
+                                        shape = RoundedCornerShape(14.dp),
+                                        modifier = Modifier
+                                            .weight(1f)
+                                            .heightIn(min = 44.dp)
+                                            .testTag("playlist_detail_play_all_button"),
                                         colors = ButtonDefaults.buttonColors(containerColor = BentoPrimary)
                                     ) {
                                         Icon(
@@ -863,7 +1000,12 @@ fun PlaylistDetailScreen(
                                                 Toast.makeText(context, "Shuffling ${displaySongs.size} tracks", Toast.LENGTH_SHORT).show()
                                             }
                                         },
-                                        modifier = Modifier.weight(1f),
+                                        enabled = displaySongs.isNotEmpty(),
+                                        shape = RoundedCornerShape(14.dp),
+                                        modifier = Modifier
+                                            .weight(1f)
+                                            .heightIn(min = 44.dp)
+                                            .testTag("playlist_detail_shuffle_button"),
                                         colors = ButtonDefaults.buttonColors(containerColor = BentoPrimary, contentColor = BentoOnPrimary)
                                     ) {
                                         Icon(
@@ -874,6 +1016,73 @@ fun PlaylistDetailScreen(
                                         )
                                         Spacer(modifier = Modifier.width(4.dp))
                                         Text("Shuffle", color = BentoOnPrimary, fontWeight = FontWeight.Bold, fontSize = 12.sp)
+                                    }
+                                }
+
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                ) {
+                                    FilledTonalButton(
+                                        onClick = triggerPlayPlaylistNext,
+                                        enabled = displaySongs.isNotEmpty(),
+                                        shape = RoundedCornerShape(14.dp),
+                                        colors = ButtonDefaults.filledTonalButtonColors(
+                                            containerColor = BentoCardDarkPurple,
+                                            contentColor = BentoTextPrimary
+                                        ),
+                                        contentPadding = PaddingValues(horizontal = 10.dp, vertical = 8.dp),
+                                        modifier = Modifier
+                                            .weight(1f)
+                                            .heightIn(min = 42.dp)
+                                            .testTag("playlist_detail_play_next_button")
+                                    ) {
+                                        Icon(
+                                            imageVector = Icons.Default.SkipNext,
+                                            contentDescription = null,
+                                            tint = BentoPrimary,
+                                            modifier = Modifier.size(18.dp)
+                                        )
+                                        Spacer(modifier = Modifier.width(5.dp))
+                                        Text(
+                                            text = "Play Next",
+                                            fontWeight = FontWeight.SemiBold,
+                                            fontSize = 12.5.sp,
+                                            maxLines = 1,
+                                            softWrap = false,
+                                            overflow = TextOverflow.Ellipsis
+                                        )
+                                    }
+
+                                    FilledTonalButton(
+                                        onClick = triggerAddPlaylistToQueue,
+                                        enabled = displaySongs.isNotEmpty(),
+                                        shape = RoundedCornerShape(14.dp),
+                                        colors = ButtonDefaults.filledTonalButtonColors(
+                                            containerColor = BentoCardDarkPurple,
+                                            contentColor = BentoTextPrimary
+                                        ),
+                                        contentPadding = PaddingValues(horizontal = 10.dp, vertical = 8.dp),
+                                        modifier = Modifier
+                                            .weight(1f)
+                                            .heightIn(min = 42.dp)
+                                            .testTag("playlist_detail_add_to_queue_button")
+                                    ) {
+                                        Icon(
+                                            imageVector = Icons.AutoMirrored.Filled.QueueMusic,
+                                            contentDescription = null,
+                                            tint = BentoPrimary,
+                                            modifier = Modifier.size(17.dp)
+                                        )
+                                        Spacer(modifier = Modifier.width(5.dp))
+                                        Text(
+                                            text = "Add to Queue",
+                                            fontWeight = FontWeight.SemiBold,
+                                            fontSize = 12.5.sp,
+                                            maxLines = 1,
+                                            softWrap = false,
+                                            overflow = TextOverflow.Ellipsis
+                                        )
                                     }
                                 }
                             }

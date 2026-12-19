@@ -1,10 +1,16 @@
 package com.example
 
 import android.content.Context
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.size
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Speaker
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.semantics.SemanticsActions
 import androidx.compose.ui.test.*
 import androidx.compose.ui.test.junit4.createComposeRule
+import androidx.compose.ui.text.TextLayoutResult
+import androidx.compose.ui.unit.dp
 import androidx.test.core.app.ApplicationProvider
 import com.example.data.local.UserPreferencesRepository
 import com.example.data.model.Lyrics
@@ -12,12 +18,15 @@ import com.example.data.model.Song
 import com.example.data.sync.CloudUserSettings
 import com.example.service.PlaybackState
 import com.example.service.SleepTimerState
+import com.example.service.transcription.SecureApiKeyStore
 import com.example.ui.screens.NowPlayingScreen
 import com.example.ui.screens.SettingsScreen
 import com.example.ui.screens.layouts.AlternateLyricsPanel
+import com.example.ui.screens.layouts.isValidGeminiApiKeyFormat
 import com.example.ui.theme.LyricsLayout
 import com.example.ui.theme.MyApplicationTheme
 import com.example.ui.theme.NowPlayingLayout
+import com.example.ui.theme.ProvideAdaptiveLayoutMetrics
 import com.example.util.AudioDeviceType
 import com.example.util.AudioRouteInfo
 import com.example.util.AudioTechnicalInfo
@@ -353,7 +362,8 @@ class NowPlayingAndLyricsLayoutsTest {
                     onPickLrcFile = {},
                     onCloseLyrics = {},
                     coroutineScope = androidx.compose.runtime.rememberCoroutineScope(),
-                    isTranscribeTranslateEnabled = true
+                    isTranscribeTranslateEnabled = true,
+                    hasValidatedApiKey = true
                 )
             }
         }
@@ -366,6 +376,325 @@ class NowPlayingAndLyricsLayoutsTest {
             composeTestRule.onNodeWithTag("lyrics_transcribe_translate_button").assertExists()
             composeTestRule.onNodeWithTag("lyrics_close_button").assertExists()
         }
+    }
+
+    private fun assertSingleLineWithoutOverflow(
+        node: SemanticsNodeInteraction,
+        label: String
+    ) {
+        val textLayoutResults = mutableListOf<TextLayoutResult>()
+        node.performSemanticsAction(SemanticsActions.GetTextLayoutResult) { action ->
+            action(textLayoutResults)
+        }
+        assertTrue("Expected TextLayoutResult for '$label'", textLayoutResults.isNotEmpty())
+        val layout = textLayoutResults.first()
+        assertEquals("Expected '$label' to fit on 1 line", 1, layout.lineCount)
+        assertFalse(
+            "Expected '$label' not to wrap/truncate or exceed width (w=${layout.size.width} maxW=${layout.layoutInput.constraints.maxWidth} lineW=${layout.getLineRight(0)} end=${layout.getLineEnd(0)} len=${layout.layoutInput.text.length})",
+            layout.size.width > layout.layoutInput.constraints.maxWidth ||
+                layout.getLineRight(0) > layout.layoutInput.constraints.maxWidth.toFloat() ||
+                layout.getLineEnd(0) < layout.layoutInput.text.length
+        )
+    }
+
+    @Test
+    fun testLyricsTranslateTranscribeGatedOnEnabledAndValidatedApiKey() {
+        val song = sampleSong()
+        val enabledState = androidx.compose.runtime.mutableStateOf(true)
+        val validatedKeyState = androidx.compose.runtime.mutableStateOf<Boolean?>(false)
+        val lyricsState = androidx.compose.runtime.mutableStateOf<Lyrics?>(sampleSyncedLyrics())
+        val styleState = androidx.compose.runtime.mutableStateOf(LyricsLayout.FLUID_GLOW)
+
+        composeTestRule.setContent {
+            MyApplicationTheme {
+                AlternateLyricsPanel(
+                    lyricsLayout = styleState.value,
+                    song = song,
+                    currentLyrics = lyricsState.value,
+                    playbackState = PlaybackState(
+                        currentSong = song,
+                        isPlaying = true,
+                        positionMs = 4000L,
+                        durationMs = 219000L
+                    ),
+                    positionMs = 4000L,
+                    showLyricsView = true,
+                    isLandscape = false,
+                    userIsScrollingLyrics = false,
+                    lyricsAutoScroll = true,
+                    onUserIsScrollingChange = {},
+                    onSeekTo = {},
+                    onTogglePlayPause = {},
+                    onForceFetchLyrics = {},
+                    onOpenSearchLyrics = {},
+                    onPickLrcFile = {},
+                    onCloseLyrics = {},
+                    coroutineScope = androidx.compose.runtime.rememberCoroutineScope(),
+                    isTranscribeTranslateEnabled = enabledState.value,
+                    hasValidatedApiKey = validatedKeyState.value
+                )
+            }
+        }
+
+        // 1. Toggle ON, but API key missing / unvalidated -> Translate & Transcribe must stay hidden
+        composeTestRule.waitForIdle()
+        composeTestRule.onNodeWithTag("lyrics_transcribe_translate_button").assertDoesNotExist()
+        lyricsState.value = null
+        composeTestRule.waitForIdle()
+        composeTestRule.onNodeWithTag("lyrics_transcribe_translate_button").assertDoesNotExist()
+        composeTestRule.onNodeWithTag("lyrics_empty_transcribe_button").assertDoesNotExist()
+
+        // 2. Toggle OFF even with validated API key -> Translate & Transcribe must stay hidden
+        enabledState.value = false
+        validatedKeyState.value = true
+        lyricsState.value = sampleSyncedLyrics()
+        composeTestRule.waitForIdle()
+        composeTestRule.onNodeWithTag("lyrics_transcribe_translate_button").assertDoesNotExist()
+
+        // 3. Toggle ON AND validated API key -> Translate/Transcribe appears cleanly in both layouts
+        enabledState.value = true
+        validatedKeyState.value = true
+        for (style in listOf(LyricsLayout.FLUID_GLOW, LyricsLayout.EDITORIAL_TIMELINE)) {
+            styleState.value = style
+            lyricsState.value = sampleSyncedLyrics()
+            composeTestRule.waitForIdle()
+            composeTestRule.onNodeWithTag("lyrics_transcribe_translate_button").assertExists()
+            composeTestRule.onNodeWithText("Translate", useUnmergedTree = true).assertIsDisplayed()
+
+            lyricsState.value = null
+            composeTestRule.waitForIdle()
+            composeTestRule.onNodeWithTag("lyrics_transcribe_translate_button").assertExists()
+            composeTestRule.onNodeWithText("Transcribe", useUnmergedTree = true).assertIsDisplayed()
+            composeTestRule.onNodeWithTag("lyrics_empty_transcribe_button").assertIsDisplayed()
+        }
+
+        // 4. SecureApiKeyStore fallback when hasValidatedApiKey is null
+        assertFalse(isValidGeminiApiKeyFormat(null))
+        assertFalse(isValidGeminiApiKeyFormat("sk-not-a-gemini-key"))
+        assertFalse(isValidGeminiApiKeyFormat("short"))
+        assertTrue(isValidGeminiApiKeyFormat("AIzaSyValidTestKey123456789012345"))
+
+        val keyStore = SecureApiKeyStore(context)
+        keyStore.deleteApiKey()
+        keyStore.saveApiKey("sk-invalid-provider-key")
+        validatedKeyState.value = null
+        lyricsState.value = sampleSyncedLyrics()
+        composeTestRule.waitForIdle()
+        composeTestRule.onNodeWithTag("lyrics_transcribe_translate_button").assertDoesNotExist()
+
+        keyStore.saveApiKey("AIzaSyValidTestKey123456789012345")
+        // Toggle song/view to re-trigger key resolution when store changes outside lifecycle
+        styleState.value = LyricsLayout.FLUID_GLOW
+        enabledState.value = false
+        composeTestRule.waitForIdle()
+        enabledState.value = true
+        composeTestRule.waitUntil(timeoutMillis = 3000) {
+            composeTestRule.onAllNodesWithTag("lyrics_transcribe_translate_button").fetchSemanticsNodes().isNotEmpty()
+        }
+        keyStore.deleteApiKey()
+    }
+
+    @Test
+    @Config(sdk = [36], qualifiers = "w411dp-h891dp")
+    fun testLyricsEmptyStateShowsSetupPromptAndApiKeyGuideOnlyWhenNotConfigured() {
+        val song = sampleSong()
+        val enabledState = androidx.compose.runtime.mutableStateOf(false)
+        val validatedKeyState = androidx.compose.runtime.mutableStateOf(false)
+
+        composeTestRule.setContent {
+            MyApplicationTheme {
+                ProvideAdaptiveLayoutMetrics {
+                    NowPlayingScreen(
+                        playbackState = PlaybackState(
+                            currentSong = song,
+                            isPlaying = false,
+                            positionMs = 0L,
+                            durationMs = 219000L,
+                            queue = listOf(song)
+                        ),
+                        currentLyrics = null,
+                        audioRouteInfo = AudioRouteInfo(
+                            name = "Phone Speaker",
+                            type = AudioDeviceType.SPEAKER,
+                            icon = Icons.Default.Speaker
+                        ),
+                        sleepTimerState = SleepTimerState(),
+                        nowPlayingLayout = NowPlayingLayout.MODERN_BENTO.id,
+                        lyricsLayout = LyricsLayout.CLASSIC_DEFAULT.id,
+                        isTranscribeTranslateEnabled = enabledState.value,
+                        hasValidatedApiKey = validatedKeyState.value,
+                        onDismiss = {},
+                        onTogglePlayPause = {},
+                        onSkipNext = {},
+                        onSkipPrevious = {},
+                        onSeekTo = {},
+                        onFavoriteToggle = {},
+                        onToggleShuffle = {},
+                        onToggleRepeat = {},
+                        onCustomLrcSelected = {}
+                    )
+                }
+            }
+        }
+        composeTestRule.waitForIdle()
+
+        // Open Lyrics overlay on Classic Default layout
+        composeTestRule.onNodeWithContentDescription("Lyrics").performClick()
+        composeTestRule.waitForIdle()
+
+        // A. Not enabled & no key: shows helpful Settings prompt, API key guide button, NO Transcribe actions
+        composeTestRule.onNodeWithText("No lyrics found for this track").assertIsDisplayed()
+        composeTestRule.onNodeWithTag("lyrics_empty_enable_gemini_hint", useUnmergedTree = true)
+            .assertIsDisplayed()
+            .assertTextContains("Not able to find lyrics? Turn on Transcribe / Translate in Settings to generate lyrics for any song", substring = true)
+        composeTestRule.onNodeWithTag("lyrics_how_to_find_api_key_button").assertIsDisplayed()
+        composeTestRule.onNodeWithTag("lyrics_transcribe_translate_button").assertDoesNotExist()
+        composeTestRule.onNodeWithTag("lyrics_empty_transcribe_button").assertDoesNotExist()
+
+        // B. Toggle ON in Settings without validated key: STILL shows Settings/verify prompt + help guide, NO Transcribe
+        enabledState.value = true
+        validatedKeyState.value = false
+        composeTestRule.waitForIdle()
+        composeTestRule.onNodeWithTag("lyrics_empty_enable_gemini_hint", useUnmergedTree = true).assertIsDisplayed()
+        composeTestRule.onNodeWithTag("lyrics_how_to_find_api_key_button").assertIsDisplayed()
+        composeTestRule.onNodeWithTag("lyrics_transcribe_translate_button").assertDoesNotExist()
+        composeTestRule.onNodeWithTag("lyrics_empty_transcribe_button").assertDoesNotExist()
+
+        // Clicking Help card opens GeminiApiKeyGuideDialog
+        composeTestRule.onNodeWithTag("lyrics_how_to_find_api_key_button").performClick()
+        composeTestRule.waitForIdle()
+        composeTestRule.onNodeWithTag("gemini_api_key_guide_dialog").assertIsDisplayed()
+        composeTestRule.onNodeWithTag("api_key_guide_close_button").performClick()
+        composeTestRule.waitForIdle()
+
+        // C. Enabled AND validated key: hides setup prompt & API key guide, shows active Transcribe cleanly
+        enabledState.value = true
+        validatedKeyState.value = true
+        composeTestRule.waitForIdle()
+        composeTestRule.onNodeWithTag("lyrics_empty_enable_gemini_hint").assertDoesNotExist()
+        composeTestRule.onNodeWithTag("lyrics_how_to_find_api_key_button").assertDoesNotExist()
+        composeTestRule.onNodeWithTag("lyrics_empty_transcribe_button").assertIsDisplayed()
+        composeTestRule.onNodeWithTag("lyrics_transcribe_translate_button").assertExists()
+    }
+
+    @Test
+    @Config(sdk = [36], qualifiers = "w320dp-h640dp")
+    fun testLyricsEmptyAndToolbarSearchButtonsStaySingleLineOnCompactPhone() {
+        val song = sampleSong()
+        val lyricsState = androidx.compose.runtime.mutableStateOf<Lyrics?>(null)
+        val layoutState = androidx.compose.runtime.mutableStateOf(LyricsLayout.FLUID_GLOW)
+
+        composeTestRule.setContent {
+            MyApplicationTheme {
+                Box(modifier = Modifier.size(320.dp, 640.dp)) {
+                    ProvideAdaptiveLayoutMetrics {
+                        if (layoutState.value == LyricsLayout.CLASSIC_DEFAULT) {
+                            NowPlayingScreen(
+                                playbackState = PlaybackState(
+                                    currentSong = song,
+                                    isPlaying = false,
+                                    positionMs = 0L,
+                                    durationMs = 219000L,
+                                    queue = listOf(song)
+                                ),
+                                currentLyrics = lyricsState.value,
+                                audioRouteInfo = AudioRouteInfo(
+                                    name = "Phone Speaker",
+                                    type = AudioDeviceType.SPEAKER,
+                                    icon = Icons.Default.Speaker
+                                ),
+                                sleepTimerState = SleepTimerState(),
+                                nowPlayingLayout = NowPlayingLayout.MODERN_BENTO.id,
+                                lyricsLayout = LyricsLayout.CLASSIC_DEFAULT.id,
+                                isTranscribeTranslateEnabled = true,
+                                hasValidatedApiKey = true,
+                                onDismiss = {},
+                                onTogglePlayPause = {},
+                                onSkipNext = {},
+                                onSkipPrevious = {},
+                                onSeekTo = {},
+                                onFavoriteToggle = {},
+                                onToggleShuffle = {},
+                                onToggleRepeat = {},
+                                onCustomLrcSelected = {}
+                            )
+                        } else {
+                            AlternateLyricsPanel(
+                                lyricsLayout = layoutState.value,
+                                song = song,
+                                currentLyrics = lyricsState.value,
+                                playbackState = PlaybackState(
+                                    currentSong = song,
+                                    isPlaying = true,
+                                    positionMs = 4000L,
+                                    durationMs = 219000L
+                                ),
+                                positionMs = 4000L,
+                                showLyricsView = true,
+                                isLandscape = false,
+                                userIsScrollingLyrics = false,
+                                lyricsAutoScroll = true,
+                                onUserIsScrollingChange = {},
+                                onSeekTo = {},
+                                onTogglePlayPause = {},
+                                onForceFetchLyrics = {},
+                                onOpenSearchLyrics = {},
+                                onPickLrcFile = {},
+                                onCloseLyrics = {},
+                                coroutineScope = androidx.compose.runtime.rememberCoroutineScope(),
+                                isTranscribeTranslateEnabled = true,
+                                hasValidatedApiKey = true
+                            )
+                        }
+                    }
+                }
+            }
+        }
+
+        // Empty state buttons must all stay single-line without wrapping ("Sear\nch") on 320dp compact width
+        for (style in listOf(LyricsLayout.FLUID_GLOW, LyricsLayout.EDITORIAL_TIMELINE)) {
+            layoutState.value = style
+            lyricsState.value = null
+            composeTestRule.waitForIdle()
+            assertSingleLineWithoutOverflow(composeTestRule.onNodeWithText("Auto Fetch", useUnmergedTree = true), "Auto Fetch ($style)")
+            assertSingleLineWithoutOverflow(composeTestRule.onNodeWithText("Local .LRC", useUnmergedTree = true), "Local .LRC ($style)")
+            assertSingleLineWithoutOverflow(
+                composeTestRule.onNode(
+                    androidx.compose.ui.test.hasText("Search") and androidx.compose.ui.test.hasAnyAncestor(androidx.compose.ui.test.hasTestTag("lyrics_empty_search_button")),
+                    useUnmergedTree = true
+                ),
+                "Search ($style)"
+            )
+
+            // Toolbar pills with synced lyrics + Translate + .LRC must also stay single-line
+            lyricsState.value = sampleSyncedLyrics()
+            composeTestRule.waitForIdle()
+            assertSingleLineWithoutOverflow(
+                composeTestRule.onNode(
+                    androidx.compose.ui.test.hasText("Search") and androidx.compose.ui.test.hasAnyAncestor(androidx.compose.ui.test.hasTestTag("lyrics_top_bar_search_button")),
+                    useUnmergedTree = true
+                ),
+                "Toolbar Search ($style)"
+            )
+            assertSingleLineWithoutOverflow(composeTestRule.onNodeWithText("Translate", useUnmergedTree = true), "Toolbar Translate ($style)")
+            assertSingleLineWithoutOverflow(composeTestRule.onNodeWithText(".LRC", useUnmergedTree = true), "Toolbar .LRC ($style)")
+        }
+
+        // Classic Default empty state on 320dp compact width
+        layoutState.value = LyricsLayout.CLASSIC_DEFAULT
+        lyricsState.value = null
+        composeTestRule.waitForIdle()
+        composeTestRule.onNodeWithContentDescription("Lyrics").performClick()
+        composeTestRule.waitForIdle()
+        assertSingleLineWithoutOverflow(composeTestRule.onNodeWithText("Auto Fetch", useUnmergedTree = true), "Auto Fetch (CLASSIC)")
+        assertSingleLineWithoutOverflow(composeTestRule.onNodeWithText("Local .LRC", useUnmergedTree = true), "Local .LRC (CLASSIC)")
+        assertSingleLineWithoutOverflow(
+            composeTestRule.onNode(
+                androidx.compose.ui.test.hasText("Search") and androidx.compose.ui.test.hasAnyAncestor(androidx.compose.ui.test.hasTestTag("lyrics_empty_search_button")),
+                useUnmergedTree = true
+            ),
+            "Search (CLASSIC)"
+        )
     }
 
     @Test

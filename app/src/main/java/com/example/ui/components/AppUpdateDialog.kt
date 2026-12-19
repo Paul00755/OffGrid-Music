@@ -141,8 +141,13 @@ fun AppUpdateDialog(
         size = AdaptiveDialogSize.STANDARD,
         dismissOnBackPress = true,
         dismissOnClickOutside = false
-    ) { metrics, _, maxDialogHeight ->
-        val changelogMaxHeight = (maxDialogHeight * 0.52f).coerceIn(140.dp, 460.dp)
+    ) { metrics, _, _ ->
+        val changelogMaxHeight = metrics.proportionalDialogBodyMaxHeight(
+            fraction = 0.50f,
+            reservedChromeDp = 210.dp,
+            minHeight = 96.dp,
+            maxHeight = 460.dp
+        )
         Surface(
             modifier = Modifier
                 .fillMaxWidth()
@@ -323,8 +328,13 @@ fun UpdateNotesDialog(
         size = AdaptiveDialogSize.STANDARD,
         dismissOnBackPress = true,
         dismissOnClickOutside = true
-    ) { metrics, _, maxDialogHeight ->
-        val notesScrollMaxHeight = (maxDialogHeight * 0.56f).coerceIn(150.dp, 480.dp)
+    ) { metrics, _, _ ->
+        val notesScrollMaxHeight = metrics.proportionalDialogBodyMaxHeight(
+            fraction = 0.54f,
+            reservedChromeDp = if (releases.size > 1) 232.dp else 188.dp,
+            minHeight = 96.dp,
+            maxHeight = 480.dp
+        )
         Surface(
             modifier = Modifier
                 .fillMaxWidth()
@@ -467,7 +477,7 @@ fun UpdateNotesDialog(
                     modifier = Modifier
                         .fillMaxWidth()
                         .weight(1f, fill = false)
-                        .heightIn(min = 120.dp, max = notesScrollMaxHeight)
+                        .heightIn(min = minOf(96.dp, notesScrollMaxHeight), max = notesScrollMaxHeight)
                         .verticalScroll(rememberScrollState()),
                     verticalArrangement = Arrangement.spacedBy(12.dp)
                 ) {

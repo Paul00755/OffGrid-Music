@@ -51,8 +51,13 @@ fun GeminiApiKeyGuideDialog(
         size = AdaptiveDialogSize.STANDARD,
         dismissOnBackPress = true,
         dismissOnClickOutside = true
-    ) { metrics, _, maxDialogHeight ->
-        val stepsMaxHeight = (maxDialogHeight * 0.56f).coerceIn(140.dp, 460.dp)
+    ) { metrics, _, _ ->
+        val stepsMaxHeight = metrics.proportionalDialogBodyMaxHeight(
+            fraction = 0.56f,
+            reservedChromeDp = 172.dp,
+            minHeight = 100.dp,
+            maxHeight = 460.dp
+        )
         Surface(
             modifier = Modifier
                 .fillMaxWidth()

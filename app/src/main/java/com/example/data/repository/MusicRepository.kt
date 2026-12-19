@@ -39,7 +39,8 @@ class MusicRepository(
     private val recentSearchDao: RecentSearchDao,
     private val smartPlaylistDao: SmartPlaylistDao,
     private val libraryScanner: LibraryScanner,
-    private val smartPlaylistMetadataStore: SmartPlaylistMetadataStore? = null
+    private val smartPlaylistMetadataStore: SmartPlaylistMetadataStore? = null,
+    private val previousQueueDao: PreviousQueueDao? = null
 ) {
 
     private val _localSongSyncProgress = MutableStateFlow(LocalSongSyncProgress())
@@ -114,6 +115,209 @@ class MusicRepository(
             .distinctUntilChanged()
             .map { list -> list.map { it.toDomainModel() } }
             .flowOn(Dispatchers.Default)
+    }
+
+    val previousQueues: Flow<List<PreviousQueueSnapshot>> = if (previousQueueDao == null) {
+        kotlinx.coroutines.flow.flowOf(emptyList())
+    } else {
+        combine(
+            previousQueueDao.getAllPreviousQueuesWithItems().distinctUntilChanged(),
+            songDao.getAllSongs().distinctUntilChanged()
+        ) { queueRows, validSongEntities ->
+            val validSongs = validSongEntities.map { it.toDomainModel() }
+            val totalSongCount = try { songDao.getSongCountOnce() } catch (_: Exception) { validSongs.size }
+            resolvePreviousQueueSnapshots(
+                rows = queueRows,
+                validSongs = validSongs,
+                hasLibraryCatalog = totalSongCount > 0
+            )
+        }.flowOn(Dispatchers.IO)
+    }
+
+    suspend fun getPreviousQueuesOnce(): List<PreviousQueueSnapshot> = withContext(Dispatchers.IO) {
+        val dao = previousQueueDao ?: return@withContext emptyList()
+        val rows = dao.getAllPreviousQueuesWithItemsOnce()
+        val validSongs = songDao.getValidSongsOnce().map { it.toDomainModel() }
+        val totalSongCount = try { songDao.getSongCountOnce() } catch (_: Exception) { validSongs.size }
+        resolvePreviousQueueSnapshots(
+            rows = rows,
+            validSongs = validSongs,
+            hasLibraryCatalog = totalSongCount > 0
+        )
+    }
+
+    suspend fun savePreviousQueueSnapshot(
+        songs: List<Song>,
+        lastQueueIndex: Int,
+        lastPositionMs: Long,
+        sourceContext: String = "UNKNOWN",
+        capturedAtMs: Long = System.currentTimeMillis()
+    ): Long = withContext(Dispatchers.IO) {
+        val dao = previousQueueDao ?: return@withContext -1L
+        if (songs.isEmpty()) return@withContext -1L
+        val safeIndex = lastQueueIndex.coerceIn(songs.indices)
+        val safePos = lastPositionMs.coerceAtLeast(0L)
+        val queueEntity = PreviousQueueEntity(
+            slotIndex = 0,
+            capturedAtMs = capturedAtMs,
+            sourceContext = sourceContext.ifBlank { "UNKNOWN" },
+            lastQueueIndex = safeIndex,
+            lastPositionMs = safePos
+        )
+        val itemEntities = songs.mapIndexed { pos, song ->
+            PreviousQueueItemEntity.fromSong(queueId = 0L, position = pos, song = song)
+        }
+        dao.pushSnapshotAndTrimToFour(queueEntity, itemEntities)
+    }
+
+    suspend fun deletePreviousQueue(queueId: Long) = withContext(Dispatchers.IO) {
+        previousQueueDao?.deletePreviousQueueAndReindex(queueId)
+    }
+
+    suspend fun clearAllPreviousQueues() = withContext(Dispatchers.IO) {
+        previousQueueDao?.clearAllPreviousQueues()
+    }
+
+    suspend fun createPlaylistFromPreviousQueue(
+        playlistName: String,
+        snapshot: PreviousQueueSnapshot
+    ): Pair<Long, Int> = withContext(Dispatchers.IO) {
+        val cleanName = com.example.util.InputLimits.clampSingleLine(
+            playlistName.trim(),
+            com.example.util.InputLimits.MAX_PLAYLIST_NAME_LENGTH
+        ).ifBlank { snapshot.slotLabel }
+
+        val validSongs = songDao.getValidSongsOnce().map { it.toDomainModel() }
+        val totalSongCount = try { songDao.getSongCountOnce() } catch (_: Exception) { validSongs.size }
+        val validById = validSongs.associateBy { it.id }
+        val validByNormPath = validSongs
+            .filter { it.path.isNotBlank() }
+            .associateBy { normalizeTrackPath(it.path) }
+        val hasLibraryCatalog = totalSongCount > 0
+
+        val resolvedSongIds = snapshot.tracks.mapNotNull { track ->
+            val resolved = resolveTrack(
+                fallbackSong = track.song,
+                initiallyAvailable = track.isAvailable,
+                validById = validById,
+                validByNormPath = validByNormPath,
+                hasLibraryCatalog = hasLibraryCatalog
+            )
+            if (resolved.second) resolved.first.id.takeIf { it > 0L } else null
+        }.distinct()
+
+        if (resolvedSongIds.isEmpty()) {
+            return@withContext Pair(-1L, 0)
+        }
+
+        val playlistId = playlistDao.insertPlaylist(
+            PlaylistEntity(
+                name = cleanName,
+                createdAt = System.currentTimeMillis()
+            )
+        )
+        val crossRefs = resolvedSongIds.mapIndexed { idx, sId ->
+            PlaylistSongCrossRef(playlistId = playlistId, songId = sId, position = idx)
+        }
+        playlistDao.updatePlaylistOrder(playlistId, crossRefs)
+        Pair(playlistId, resolvedSongIds.size)
+    }
+
+    companion object {
+        internal fun normalizeTrackPath(path: String): String =
+            path.replace('\\', '/').trim().lowercase()
+
+        internal fun isSongFileAvailableOnDisk(song: Song): Boolean {
+            if (song.isMissing || song.isCorrupted) return false
+            val uriStr = song.contentUriString.trim()
+            if (uriStr.startsWith("file://", ignoreCase = true)) {
+                val uriPath = try { android.net.Uri.parse(uriStr).path } catch (_: Exception) { null }
+                val targetPath = uriPath?.takeIf { it.isNotBlank() } ?: song.path
+                if (targetPath.isBlank()) return false
+                val file = java.io.File(targetPath)
+                return file.exists() && file.isFile
+            }
+            if (song.path.isNotBlank()) {
+                val file = java.io.File(song.path)
+                if (uriStr.isBlank()) {
+                    return file.exists() && file.isFile
+                }
+                // If the parent directory actually exists on this filesystem (real device or test temp dir),
+                // verify the target file has not been deleted from disk.
+                val parentExists = try { file.parentFile?.exists() == true } catch (_: Exception) { false }
+                if (parentExists) {
+                    return file.exists() && file.isFile
+                }
+            }
+            return uriStr.isNotBlank() || song.path.isNotBlank()
+        }
+
+        internal fun resolveTrack(
+            fallbackSong: Song,
+            initiallyAvailable: Boolean,
+            validById: Map<Long, Song>,
+            validByNormPath: Map<String, Song>,
+            hasLibraryCatalog: Boolean
+        ): Pair<Song, Boolean> {
+            if (!initiallyAvailable) {
+                return fallbackSong to false
+            }
+            val liveById = if (fallbackSong.id > 0L) validById[fallbackSong.id] else null
+            val liveByPath = if (liveById == null && fallbackSong.path.isNotBlank()) {
+                validByNormPath[normalizeTrackPath(fallbackSong.path)]
+            } else null
+            val matched = liveById ?: liveByPath
+
+            if (matched != null) {
+                val available = isSongFileAvailableOnDisk(matched)
+                return matched to available
+            }
+            if (hasLibraryCatalog) {
+                return fallbackSong to false
+            }
+            val available = isSongFileAvailableOnDisk(fallbackSong)
+            return fallbackSong to available
+        }
+
+        internal fun resolvePreviousQueueSnapshots(
+            rows: List<PreviousQueueWithItems>,
+            validSongs: List<Song>,
+            hasLibraryCatalog: Boolean
+        ): List<PreviousQueueSnapshot> {
+            val validById = validSongs.associateBy { it.id }
+            val validByNormPath = validSongs
+                .filter { it.path.isNotBlank() }
+                .associateBy { normalizeTrackPath(it.path) }
+
+            return rows.take(4).mapIndexed { idx, row ->
+                val sortedItems = row.items.sortedBy { it.position }
+                val tracks = sortedItems.mapIndexed { pos, item ->
+                    val fallback = item.toFallbackSong()
+                    val (resolvedSong, isAvailable) = resolveTrack(
+                        fallbackSong = fallback,
+                        initiallyAvailable = true,
+                        validById = validById,
+                        validByNormPath = validByNormPath,
+                        hasLibraryCatalog = hasLibraryCatalog
+                    )
+                    PreviousQueueTrack(
+                        position = pos,
+                        song = resolvedSong,
+                        isAvailable = isAvailable
+                    )
+                }
+                val safeLastIdx = if (tracks.isEmpty()) 0 else row.queue.lastQueueIndex.coerceIn(tracks.indices)
+                PreviousQueueSnapshot(
+                    id = row.queue.id,
+                    slotIndex = idx,
+                    capturedAtMs = row.queue.capturedAtMs,
+                    sourceContext = row.queue.sourceContext,
+                    lastQueueIndex = safeLastIdx,
+                    lastPositionMs = row.queue.lastPositionMs.coerceAtLeast(0L),
+                    tracks = tracks
+                )
+            }
+        }
     }
 
     suspend fun createSmartPlaylist(smartPlaylist: SmartPlaylist): Long {

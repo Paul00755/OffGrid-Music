@@ -17,6 +17,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowForward
 import androidx.compose.material.icons.automirrored.filled.HelpOutline
 import androidx.compose.material.icons.automirrored.filled.KeyboardArrowRight
+import androidx.compose.material.icons.automirrored.filled.QueueMusic
 import androidx.compose.material.icons.filled.*
 import androidx.compose.material3.*
 import androidx.compose.ui.platform.testTag
@@ -95,10 +96,11 @@ fun SidebarMenuItem(
     icon: ImageVector,
     label: String,
     badge: String? = null,
+    modifier: Modifier = Modifier,
     onClick: () -> Unit
 ) {
     Row(
-        modifier = Modifier
+        modifier = modifier
             .fillMaxWidth()
             .clickable { onClick() }
             .padding(horizontal = 16.dp, vertical = 10.dp),
@@ -289,6 +291,8 @@ fun HomeScreen(
     onSeekTo: (Long) -> Unit = {},
     castSessionState: com.example.cast.CastSessionState = com.example.cast.CastSessionState(),
     onOpenCastSheet: (Boolean) -> Unit = {},
+    onOpenPreviousQueues: () -> Unit = {},
+    previousQueuesCount: Int = 0,
     modifier: Modifier = Modifier
 ) {
     var selectedMostPlayedFilter by remember { mutableStateOf(MostPlayedFilter.SEVEN_DAYS) }
@@ -404,34 +408,42 @@ fun HomeScreen(
         onScreenEntered()
     }
 
-    // Pre-decode thumbnails for visible Home feed songs and albums so scrolling has zero frame drops
+    // Pre-decode thumbnails and sharp card covers for visible Home feed songs and albums so scrolling has zero frame drops
     LaunchedEffect(speedDialSongs, recentlyPlayed, recentlyAdded, mostPlayedFilteredSongs, topAlbums) {
+        val topAlbumSongs = topAlbums.take(8).mapNotNull { album ->
+            val matchingSong = allSongs.firstOrNull { it.displayAlbum.equals(album.name, ignoreCase = true) }
+            if (matchingSong != null) {
+                if (!album.artworkUri.isNullOrBlank() && matchingSong.artworkUri.isNullOrBlank()) {
+                    matchingSong.copy(artworkUri = album.artworkUri)
+                } else {
+                    matchingSong
+                }
+            } else if (!album.artworkUri.isNullOrBlank()) {
+                val syntheticAlbumSongId = (album.name.hashCode().toLong() and 0x7FFFFFFFL) + 10_000_000_000L
+                Song(
+                    id = syntheticAlbumSongId,
+                    title = album.name,
+                    artist = album.artist,
+                    album = album.name,
+                    durationMs = 0L,
+                    path = "album_art_${album.name}",
+                    contentUriString = "",
+                    artworkUri = album.artworkUri
+                )
+            } else {
+                null
+            }
+        }
+        val homeCardSongs = buildList {
+            addAll(recentlyPlayed.take(12))
+            addAll(recentlyAdded.take(10))
+            addAll(topAlbumSongs)
+            addAll(speedDialSongs.take(10))
+        }.distinctBy { it.id }
         val homeVisibleSongs = buildList {
             continueSong?.let { add(it) }
-            addAll(speedDialSongs.take(12))
             addAll(mostPlayedFilteredSongs.take(10))
-            addAll(recentlyPlayed.take(12))
-            addAll(recentlyAdded.take(12))
-            topAlbums.take(8).forEach { album ->
-                val matchingSong = allSongs.firstOrNull { it.displayAlbum.equals(album.name, ignoreCase = true) }
-                if (matchingSong != null) {
-                    add(matchingSong)
-                } else if (!album.artworkUri.isNullOrBlank()) {
-                    val syntheticAlbumSongId = (album.name.hashCode().toLong() and 0x7FFFFFFFL) + 10_000_000_000L
-                    add(
-                        Song(
-                            id = syntheticAlbumSongId,
-                            title = album.name,
-                            artist = album.artist,
-                            album = album.name,
-                            durationMs = 0L,
-                            path = "album_art_${album.name}",
-                            contentUriString = "",
-                            artworkUri = album.artworkUri
-                        )
-                    )
-                }
-            }
+            addAll(homeCardSongs)
         }.distinctBy { it.id }
         if (homeVisibleSongs.isNotEmpty()) {
             com.example.ui.components.ArtworkResolutionCache.preloadWindow(
@@ -440,6 +452,12 @@ fun HomeScreen(
                 firstVisibleIndex = 0,
                 windowAhead = homeVisibleSongs.size,
                 windowBehind = 0
+            )
+        }
+        if (homeCardSongs.isNotEmpty()) {
+            com.example.ui.components.ArtworkResolutionCache.preloadCardArtwork(
+                context = context,
+                songs = homeCardSongs
             )
         }
     }
@@ -940,6 +958,16 @@ fun HomeScreen(
                                     }
                                 )
                                 DottedDivider()
+                                SidebarMenuItem(
+                                    icon = Icons.AutoMirrored.Filled.QueueMusic,
+                                    label = "Previous Queues",
+                                    badge = if (previousQueuesCount > 0) "$previousQueuesCount/4" else null,
+                                    modifier = Modifier.testTag("btn_sidebar_previous_queues"),
+                                    onClick = {
+                                        closeSidebarAndRun { onOpenPreviousQueues() }
+                                    }
+                                )
+                                DottedDivider()
 
                                 SidebarMenuItem(
                                     icon = Icons.Default.Palette,
@@ -1084,6 +1112,8 @@ fun HomeScreen(
                     onGoToArtist = onGoToArtist,
                     onOpenAlbum = onOpenAlbum,
                     onOpenArtist = onOpenArtist,
+                    onOpenPreviousQueues = onOpenPreviousQueues,
+                    previousQueuesCount = previousQueuesCount,
                     modifier = modifier
                 )
             }
@@ -1138,6 +1168,8 @@ fun HomeScreen(
                     onGoToArtist = onGoToArtist,
                     onOpenAlbum = onOpenAlbum,
                     onOpenArtist = onOpenArtist,
+                    onOpenPreviousQueues = onOpenPreviousQueues,
+                    previousQueuesCount = previousQueuesCount,
                     modifier = modifier
                 )
             }
@@ -1193,6 +1225,8 @@ fun HomeScreen(
                     onGoToArtist = onGoToArtist,
                     onOpenAlbum = onOpenAlbum,
                     onOpenArtist = onOpenArtist,
+                    onOpenPreviousQueues = onOpenPreviousQueues,
+                    previousQueuesCount = previousQueuesCount,
                     modifier = modifier
                 )
             }
@@ -1362,6 +1396,80 @@ fun HomeScreen(
                         }
                     }
                 }
+
+        item(key = "home_bento_previous_queues_action", contentType = "home_previous_queues_action") {
+            BentoCard(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .testTag("home_bento_previous_queues_btn"),
+                borderColor = BentoPrimary.copy(alpha = 0.28f),
+                padding = 12.dp,
+                onClick = onOpenPreviousQueues
+            ) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(12.dp)
+                ) {
+                    Box(
+                        modifier = Modifier
+                            .size(36.dp)
+                            .clip(RoundedCornerShape(10.dp))
+                            .background(BentoPrimary.copy(alpha = 0.16f)),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Icon(
+                            imageVector = Icons.AutoMirrored.Filled.QueueMusic,
+                            contentDescription = "Previous Queues",
+                            tint = BentoPrimary,
+                            modifier = Modifier.size(19.dp)
+                        )
+                    }
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(
+                            text = "Previous Queues",
+                            style = MaterialTheme.typography.titleSmall,
+                            fontWeight = FontWeight.Bold,
+                            color = BentoTextPrimary,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                        Text(
+                            text = if (previousQueuesCount > 0) {
+                                "$previousQueuesCount saved queue${if (previousQueuesCount == 1) "" else "s"} • Queues A–D"
+                            } else {
+                                "Restore, make playlists or export Queues A–D"
+                            },
+                            style = MaterialTheme.typography.bodySmall,
+                            color = BentoTextSecondary,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    }
+                    if (previousQueuesCount > 0) {
+                        Surface(
+                            shape = CircleShape,
+                            color = BentoPrimary.copy(alpha = 0.16f),
+                            border = BorderStroke(1.dp, BentoPrimary.copy(alpha = 0.35f))
+                        ) {
+                            Text(
+                                text = "$previousQueuesCount/4",
+                                style = MaterialTheme.typography.labelSmall,
+                                fontWeight = FontWeight.Bold,
+                                color = BentoPrimary,
+                                modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp)
+                            )
+                        }
+                    }
+                    Icon(
+                        imageVector = Icons.AutoMirrored.Filled.KeyboardArrowRight,
+                        contentDescription = null,
+                        tint = BentoTextSecondary,
+                        modifier = Modifier.size(18.dp)
+                    )
+                }
+            }
+        }
 
         // Scanning Banner if active (only shown when user manually triggers scan)
         if (scanProgress.shouldShowProgressUi) {

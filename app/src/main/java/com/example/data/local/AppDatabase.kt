@@ -20,9 +20,11 @@ import kotlinx.coroutines.flow.firstOrNull
         LyricsEntity::class,
         RecentSearchEntity::class,
         SmartPlaylistEntity::class,
-        PlaylistPlayEventEntity::class
+        PlaylistPlayEventEntity::class,
+        PreviousQueueEntity::class,
+        PreviousQueueItemEntity::class
     ],
-    version = 12,
+    version = 13,
     exportSchema = false
 )
 abstract class AppDatabase : RoomDatabase() {
@@ -33,6 +35,7 @@ abstract class AppDatabase : RoomDatabase() {
     abstract fun lyricsDao(): LyricsDao
     abstract fun recentSearchDao(): RecentSearchDao
     abstract fun smartPlaylistDao(): SmartPlaylistDao
+    abstract fun previousQueueDao(): PreviousQueueDao
 
     companion object {
         val MIGRATION_1_2 = object : Migration(1, 2) {
@@ -169,10 +172,53 @@ abstract class AppDatabase : RoomDatabase() {
             }
         }
 
+        val MIGRATION_12_13 = object : Migration(12, 13) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL(
+                    "CREATE TABLE IF NOT EXISTS `previous_queues` (" +
+                        "`id` INTEGER PRIMARY KEY AUTOINCREMENT NOT NULL, " +
+                        "`slotIndex` INTEGER NOT NULL, " +
+                        "`capturedAtMs` INTEGER NOT NULL, " +
+                        "`sourceContext` TEXT NOT NULL, " +
+                        "`lastQueueIndex` INTEGER NOT NULL, " +
+                        "`lastPositionMs` INTEGER NOT NULL)"
+                )
+                db.execSQL("CREATE INDEX IF NOT EXISTS `index_previous_queues_slotIndex` ON `previous_queues` (`slotIndex`)")
+                db.execSQL(
+                    "CREATE TABLE IF NOT EXISTS `previous_queue_items` (" +
+                        "`queueId` INTEGER NOT NULL, " +
+                        "`position` INTEGER NOT NULL, " +
+                        "`songId` INTEGER NOT NULL, " +
+                        "`title` TEXT NOT NULL, " +
+                        "`artist` TEXT NOT NULL, " +
+                        "`album` TEXT NOT NULL, " +
+                        "`genre` TEXT NOT NULL, " +
+                        "`durationMs` INTEGER NOT NULL, " +
+                        "`path` TEXT NOT NULL, " +
+                        "`contentUriString` TEXT NOT NULL, " +
+                        "`artworkUri` TEXT, " +
+                        "`albumId` INTEGER NOT NULL, " +
+                        "`artistId` INTEGER NOT NULL, " +
+                        "`trackNumber` INTEGER NOT NULL, " +
+                        "`year` INTEGER NOT NULL, " +
+                        "`dateAdded` INTEGER NOT NULL, " +
+                        "`lastPlayed` INTEGER NOT NULL, " +
+                        "`playCount` INTEGER NOT NULL, " +
+                        "`isFavorite` INTEGER NOT NULL, " +
+                        "`bitrate` INTEGER NOT NULL, " +
+                        "`format` TEXT NOT NULL, " +
+                        "`isManuallyEdited` INTEGER NOT NULL, " +
+                        "PRIMARY KEY(`queueId`, `position`), " +
+                        "FOREIGN KEY(`queueId`) REFERENCES `previous_queues`(`id`) ON UPDATE NO ACTION ON DELETE CASCADE)"
+                )
+                db.execSQL("CREATE INDEX IF NOT EXISTS `index_previous_queue_items_queueId` ON `previous_queue_items` (`queueId`)")
+            }
+        }
+
         @Volatile
         private var INSTANCE: AppDatabase? = null
 
-        private const val ROOM_MASTER_IDENTITY_HASH = "849000c812092e7ab39e852cbaef982b"
+        private const val ROOM_MASTER_IDENTITY_HASH = "e9f4c4c69f0d7a74022a3b51db8b09be"
 
         @Synchronized
         internal fun healExistingDatabaseBeforeRoomOpen(context: Context) {
@@ -197,7 +243,7 @@ abstract class AppDatabase : RoomDatabase() {
 
                 val priorVersion = try { rawDb.version } catch (_: Exception) { 0 }
 
-                if (priorVersion == 12) {
+                if (priorVersion == 13) {
                     var currentHash: String? = null
                     try {
                         rawDb.rawQuery("SELECT `identity_hash` FROM `room_master_table` WHERE `id` = 42", null).use { c ->
@@ -211,6 +257,7 @@ abstract class AppDatabase : RoomDatabase() {
                             .putBoolean("db_checked_once", true)
                             .putBoolean("db_healed_v10", true)
                             .putBoolean("db_healed_v12", true)
+                            .putBoolean("db_healed_v13", true)
                         if (!alreadyCheckedInstall) {
                             var existingSongs = 0
                             var existingPlaylists = 0
@@ -481,6 +528,54 @@ abstract class AppDatabase : RoomDatabase() {
                     rawDb.execSQL("CREATE INDEX IF NOT EXISTS `index_playlist_play_events_playlistId` ON `playlist_play_events` (`playlistId`)")
                     rawDb.execSQL("CREATE INDEX IF NOT EXISTS `index_playlist_play_events_timestamp` ON `playlist_play_events` (`timestamp`)")
 
+                    // 10b. Ensure `previous_queues` and `previous_queue_items` local tables exist
+                    rawDb.execSQL(
+                        "CREATE TABLE IF NOT EXISTS `previous_queues` (" +
+                            "`id` INTEGER PRIMARY KEY AUTOINCREMENT NOT NULL, " +
+                            "`slotIndex` INTEGER NOT NULL, " +
+                            "`capturedAtMs` INTEGER NOT NULL, " +
+                            "`sourceContext` TEXT NOT NULL, " +
+                            "`lastQueueIndex` INTEGER NOT NULL, " +
+                            "`lastPositionMs` INTEGER NOT NULL)"
+                    )
+                    ensureColumn("previous_queues", "slotIndex", "INTEGER NOT NULL DEFAULT 0")
+                    ensureColumn("previous_queues", "capturedAtMs", "INTEGER NOT NULL DEFAULT 0")
+                    ensureColumn("previous_queues", "sourceContext", "TEXT NOT NULL DEFAULT 'UNKNOWN'")
+                    ensureColumn("previous_queues", "lastQueueIndex", "INTEGER NOT NULL DEFAULT 0")
+                    ensureColumn("previous_queues", "lastPositionMs", "INTEGER NOT NULL DEFAULT 0")
+                    rawDb.execSQL("CREATE INDEX IF NOT EXISTS `index_previous_queues_slotIndex` ON `previous_queues` (`slotIndex`)")
+
+                    rawDb.execSQL(
+                        "CREATE TABLE IF NOT EXISTS `previous_queue_items` (" +
+                            "`queueId` INTEGER NOT NULL, " +
+                            "`position` INTEGER NOT NULL, " +
+                            "`songId` INTEGER NOT NULL, " +
+                            "`title` TEXT NOT NULL, " +
+                            "`artist` TEXT NOT NULL, " +
+                            "`album` TEXT NOT NULL, " +
+                            "`genre` TEXT NOT NULL, " +
+                            "`durationMs` INTEGER NOT NULL, " +
+                            "`path` TEXT NOT NULL, " +
+                            "`contentUriString` TEXT NOT NULL, " +
+                            "`artworkUri` TEXT, " +
+                            "`albumId` INTEGER NOT NULL, " +
+                            "`artistId` INTEGER NOT NULL, " +
+                            "`trackNumber` INTEGER NOT NULL, " +
+                            "`year` INTEGER NOT NULL, " +
+                            "`dateAdded` INTEGER NOT NULL, " +
+                            "`lastPlayed` INTEGER NOT NULL, " +
+                            "`playCount` INTEGER NOT NULL, " +
+                            "`isFavorite` INTEGER NOT NULL, " +
+                            "`bitrate` INTEGER NOT NULL, " +
+                            "`format` TEXT NOT NULL, " +
+                            "`isManuallyEdited` INTEGER NOT NULL, " +
+                            "PRIMARY KEY(`queueId`, `position`), " +
+                            "FOREIGN KEY(`queueId`) REFERENCES `previous_queues`(`id`) ON UPDATE NO ACTION ON DELETE CASCADE)"
+                    )
+                    ensureColumn("previous_queue_items", "genre", "TEXT NOT NULL DEFAULT 'Unknown'")
+                    ensureColumn("previous_queue_items", "isManuallyEdited", "INTEGER NOT NULL DEFAULT 0")
+                    rawDb.execSQL("CREATE INDEX IF NOT EXISTS `index_previous_queue_items_queueId` ON `previous_queue_items` (`queueId`)")
+
                     // 11. If this existing DB already has user songs/playlists or a prior DB version,
                     //     mark onboarding_completed = true in SharedPreferences so updating over an
                     //     older version NEVER treats the user as new.
@@ -501,17 +596,18 @@ abstract class AppDatabase : RoomDatabase() {
                         .putBoolean("db_checked_once", true)
                         .putBoolean("db_healed_v10", true)
                         .putBoolean("db_healed_v12", true)
-                    if (!alreadyCheckedInstall && (existingSongs > 0 || existingPlaylists > 0 || (priorVersion in 1..11))) {
+                        .putBoolean("db_healed_v13", true)
+                    if (!alreadyCheckedInstall && (existingSongs > 0 || existingPlaylists > 0 || (priorVersion in 1..12))) {
                         editor.putBoolean("onboarding_completed", true)
                     }
                     editor.apply()
 
-                    // 12. Stamp room_master_table with the current version 12 identity_hash so Room's
+                    // 12. Stamp room_master_table with the current version 13 identity_hash so Room's
                     //     RoomOpenDelegate.checkIdentity succeeds without throwing IllegalStateException
                     //     on minor SQLite default/affinity differences from older builds, preserving 100% of data.
                     rawDb.execSQL("CREATE TABLE IF NOT EXISTS `room_master_table` (`id` INTEGER PRIMARY KEY, `identity_hash` TEXT)")
                     rawDb.execSQL("INSERT OR REPLACE INTO `room_master_table` (`id`, `identity_hash`) VALUES(42, '$ROOM_MASTER_IDENTITY_HASH')")
-                    rawDb.version = 12
+                    rawDb.version = 13
 
                     rawDb.setTransactionSuccessful()
                 } finally {
@@ -545,7 +641,8 @@ abstract class AppDatabase : RoomDatabase() {
                     MIGRATION_8_9,
                     MIGRATION_9_10,
                     MIGRATION_10_11,
-                    MIGRATION_11_12
+                    MIGRATION_11_12,
+                    MIGRATION_12_13
                 )
                 .addCallback(object : RoomDatabase.Callback() {
                     override fun onOpen(db: SupportSQLiteDatabase) {
@@ -572,8 +669,8 @@ abstract class AppDatabase : RoomDatabase() {
                 INSTANCE ?: run {
                     val appContext = context.applicationContext
                     val bootPrefs = appContext.getSharedPreferences("offgrid_boot_cache", Context.MODE_PRIVATE)
-                    val alreadyHealedV12 = bootPrefs.getBoolean("db_healed_v12", false)
-                    if (!alreadyHealedV12) {
+                    val alreadyHealedV13 = bootPrefs.getBoolean("db_healed_v13", false)
+                    if (!alreadyHealedV13) {
                         val dbFile = appContext.getDatabasePath("offgrid_music_db")
                         val hadExistingDatabase = dbFile != null && dbFile.exists() && dbFile.length() > 0L
                         if (hadExistingDatabase) {
@@ -582,6 +679,7 @@ abstract class AppDatabase : RoomDatabase() {
                             bootPrefs.edit()
                                 .putBoolean("db_healed_v10", true)
                                 .putBoolean("db_healed_v12", true)
+                                .putBoolean("db_healed_v13", true)
                                 .apply()
                         }
                     }

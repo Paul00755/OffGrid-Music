@@ -139,6 +139,8 @@ object NormalizationCache {
     @Volatile
     private var prefs: SharedPreferences? = null
 
+    private var persistedKeyTimestamps: MutableMap<String, Long>? = null
+
     fun init(context: Context) {
         if (prefs != null) return
         synchronized(this) {
@@ -190,26 +192,43 @@ object NormalizationCache {
 
     fun putProfile(trackKey: String, profile: TrackLoudnessProfile) {
         if (trackKey.isBlank() || !profile.optimalGain.isFinite() || profile.optimalGain <= 0f) return
-        synchronized(memoryCache) {
+        val existingMem = synchronized(memoryCache) {
+            val prev = memoryCache[trackKey]
             memoryCache[trackKey] = profile
+            prev
+        }
+        if (existingMem != null &&
+            existingMem.fileSignature == profile.fileSignature &&
+            abs(existingMem.optimalGain - profile.optimalGain) < 0.0005f &&
+            abs(existingMem.gentleLimiterDrive - profile.gentleLimiterDrive) < 0.001f
+        ) {
+            return
         }
         try {
             val sp = prefs ?: return
-            val allEntries = sp.all
-            val editor = sp.edit()
-            if (allEntries.size >= MAX_PERSISTED_ENTRIES && !allEntries.containsKey(trackKey)) {
-                // Evict oldest entries rather than wiping the entire persisted cache
-                val sortedByAge = allEntries.entries
-                    .mapNotNull { entry ->
+            synchronized(this) {
+                val tracked = persistedKeyTimestamps ?: run {
+                    val map = HashMap<String, Long>()
+                    sp.all.entries.forEach { entry ->
                         val ts = TrackLoudnessProfile.decode(entry.value as? String)?.analyzedAtMs ?: 0L
-                        entry.key to ts
+                        map[entry.key] = ts
                     }
-                    .sortedBy { it.second }
-                for (i in 0 until minOf(EVICT_BATCH_COUNT, sortedByAge.size)) {
-                    editor.remove(sortedByAge[i].first)
+                    persistedKeyTimestamps = map
+                    map
                 }
+                val editor = sp.edit()
+                if (tracked.size >= MAX_PERSISTED_ENTRIES && !tracked.containsKey(trackKey)) {
+                    val sortedByAge = tracked.entries.sortedBy { it.value }
+                    val evictCount = minOf(EVICT_BATCH_COUNT, sortedByAge.size)
+                    for (i in 0 until evictCount) {
+                        val keyToRemove = sortedByAge[i].key
+                        editor.remove(keyToRemove)
+                        tracked.remove(keyToRemove)
+                    }
+                }
+                tracked[trackKey] = profile.analyzedAtMs
+                editor.putString(trackKey, profile.encode()).apply()
             }
-            editor.putString(trackKey, profile.encode()).apply()
         } catch (_: Throwable) {}
     }
 
@@ -234,6 +253,9 @@ object NormalizationCache {
         synchronized(memoryCache) {
             memoryCache.remove(trackKey)
         }
+        synchronized(this) {
+            persistedKeyTimestamps?.remove(trackKey)
+        }
         try {
             prefs?.edit()?.remove(trackKey)?.apply()
         } catch (_: Throwable) {}
@@ -242,6 +264,9 @@ object NormalizationCache {
     fun clear() {
         synchronized(memoryCache) {
             memoryCache.clear()
+        }
+        synchronized(this) {
+            persistedKeyTimestamps?.clear()
         }
         try {
             prefs?.edit()?.clear()?.apply()
@@ -346,19 +371,19 @@ class AudioNormalizerProcessor : BaseAudioProcessor() {
     private val scratchShort = ShortArray(1024)
     private val scratchFloat = FloatArray(1024)
 
-    // Biquad filter state for K-weighting detection sidechain (left & right channels)
-    private var hpX1_0 = 0f; private var hpX2_0 = 0f; private var hpY1_0 = 0f; private var hpY2_0 = 0f
-    private var hpX1_1 = 0f; private var hpX2_1 = 0f; private var hpY1_1 = 0f; private var hpY2_1 = 0f
+    // 64-bit Biquad filter state for K-weighting detection sidechain (eliminates subnormal CPU traps)
+    private var hpX1_0 = 0.0; private var hpX2_0 = 0.0; private var hpY1_0 = 0.0; private var hpY2_0 = 0.0
+    private var hpX1_1 = 0.0; private var hpX2_1 = 0.0; private var hpY1_1 = 0.0; private var hpY2_1 = 0.0
 
-    private var hsX1_0 = 0f; private var hsX2_0 = 0f; private var hsY1_0 = 0f; private var hsY2_0 = 0f
-    private var hsX1_1 = 0f; private var hsX2_1 = 0f; private var hsY1_1 = 0f; private var hsY2_1 = 0f
+    private var hsX1_0 = 0.0; private var hsX2_0 = 0.0; private var hsY1_0 = 0.0; private var hsY2_0 = 0.0
+    private var hsX1_1 = 0.0; private var hsX2_1 = 0.0; private var hsY1_1 = 0.0; private var hsY2_1 = 0.0
 
     // Sample-rate-adaptive ITU-R BS.1770-4 K-weighting coefficients (updated in onConfigure)
-    private var hpB0 = 0.9950f; private var hpB1 = -1.9900f; private var hpB2 = 0.9950f
-    private var hpA1 = -1.9899f; private var hpA2 = 0.9901f
+    private var hpB0 = 0.9950; private var hpB1 = -1.9900; private var hpB2 = 0.9950
+    private var hpA1 = -1.9899; private var hpA2 = 0.9901
 
-    private var hsB0 = 1.3435f; private var hsB1 = -2.1893f; private var hsB2 = 0.9388f
-    private var hsA1 = -1.6917f; private var hsA2 = 0.7289f
+    private var hsB0 = 1.3435; private var hsB1 = -2.1893; private var hsB2 = 0.9388
+    private var hsA1 = -1.6917; private var hsA2 = 0.7289
 
     private var processedBlocksCount = 0
 
@@ -492,10 +517,10 @@ class AudioNormalizerProcessor : BaseAudioProcessor() {
     }
 
     private fun resetFilterState() {
-        hpX1_0 = 0f; hpX2_0 = 0f; hpY1_0 = 0f; hpY2_0 = 0f
-        hpX1_1 = 0f; hpX2_1 = 0f; hpY1_1 = 0f; hpY2_1 = 0f
-        hsX1_0 = 0f; hsX2_0 = 0f; hsY1_0 = 0f; hsY2_0 = 0f
-        hsX1_1 = 0f; hsX2_1 = 0f; hsY1_1 = 0f; hsY2_1 = 0f
+        hpX1_0 = 0.0; hpX2_0 = 0.0; hpY1_0 = 0.0; hpY2_0 = 0.0
+        hpX1_1 = 0.0; hpX2_1 = 0.0; hpY1_1 = 0.0; hpY2_1 = 0.0
+        hsX1_0 = 0.0; hsX2_0 = 0.0; hsY1_0 = 0.0; hsY2_0 = 0.0
+        hsX1_1 = 0.0; hsX2_1 = 0.0; hsY1_1 = 0.0; hsY2_1 = 0.0
     }
 
     override fun onConfigure(inputAudioFormat: AudioProcessor.AudioFormat): AudioProcessor.AudioFormat {
@@ -518,22 +543,22 @@ class AudioNormalizerProcessor : BaseAudioProcessor() {
         val vh = 10.0.pow(dbGain / 20.0)
         val vb = vh.pow(0.4996667741545416)
         val a0Shelf = 1.0 + kShelf / qShelf + kShelf * kShelf
-        hsB0 = ((vh + vb * kShelf / qShelf + kShelf * kShelf) / a0Shelf).toFloat()
-        hsB1 = (2.0 * (kShelf * kShelf - vh) / a0Shelf).toFloat()
-        hsB2 = ((vh - vb * kShelf / qShelf + kShelf * kShelf) / a0Shelf).toFloat()
-        hsA1 = (2.0 * (kShelf * kShelf - 1.0) / a0Shelf).toFloat()
-        hsA2 = ((1.0 - kShelf / qShelf + kShelf * kShelf) / a0Shelf).toFloat()
+        hsB0 = (vh + vb * kShelf / qShelf + kShelf * kShelf) / a0Shelf
+        hsB1 = 2.0 * (kShelf * kShelf - vh) / a0Shelf
+        hsB2 = (vh - vb * kShelf / qShelf + kShelf * kShelf) / a0Shelf
+        hsA1 = 2.0 * (kShelf * kShelf - 1.0) / a0Shelf
+        hsA2 = (1.0 - kShelf / qShelf + kShelf * kShelf) / a0Shelf
 
         // ITU-R BS.1770-4 Stage 2: RLB high-pass at 38.135 Hz
         val f0Hp = 38.13547087602444
         val qHp = 0.5003270373238773
         val kHp = tan(PI * f0Hp / fs)
         val a0Hp = 1.0 + kHp / qHp + kHp * kHp
-        hpB0 = (1.0 / a0Hp).toFloat()
-        hpB1 = (-2.0 / a0Hp).toFloat()
-        hpB2 = (1.0 / a0Hp).toFloat()
-        hpA1 = (2.0 * (kHp * kHp - 1.0) / a0Hp).toFloat()
-        hpA2 = ((1.0 - kHp / qHp + kHp * kHp) / a0Hp).toFloat()
+        hpB0 = 1.0 / a0Hp
+        hpB1 = -2.0 / a0Hp
+        hpB2 = 1.0 / a0Hp
+        hpA1 = 2.0 * (kHp * kHp - 1.0) / a0Hp
+        hpA2 = (1.0 - kHp / qHp + kHp * kHp) / a0Hp
         resetFilterState()
     }
 
@@ -582,14 +607,18 @@ class AudioNormalizerProcessor : BaseAudioProcessor() {
             val locked = !enabled || isTrackGainLocked
 
             var weightedSumSquares = 0.0
+            val trackSidechain = !locked && channelCount <= 2
             for (i in 0 until samplesToRead) {
                 val rawSample = inputBuffer.short
                 scratchShort[i] = rawSample
 
-                if (!locked) {
-                    val sFloat = rawSample.toFloat()
-                    val weighted = runSidechainFilter(i % channelCount, sFloat)
+                if (trackSidechain) {
+                    val sDouble = rawSample.toDouble()
+                    val weighted = runSidechainFilter(i % channelCount, sDouble)
                     weightedSumSquares += (weighted * weighted)
+                } else if (!locked) {
+                    val sDouble = rawSample.toDouble()
+                    weightedSumSquares += (sDouble * sDouble)
                 }
             }
 
@@ -642,14 +671,18 @@ class AudioNormalizerProcessor : BaseAudioProcessor() {
             val locked = !enabled || isTrackGainLocked
 
             var weightedSumSquares = 0.0
+            val trackSidechain = !locked && channelCount <= 2
             for (i in 0 until samplesToRead) {
                 val rawSample = inputBuffer.float
                 scratchFloat[i] = rawSample
 
-                if (!locked) {
-                    val s16Equiv = rawSample * 32768f
+                if (trackSidechain) {
+                    val s16Equiv = rawSample.toDouble() * 32768.0
                     val weighted = runSidechainFilter(i % channelCount, s16Equiv)
                     weightedSumSquares += (weighted * weighted)
+                } else if (!locked) {
+                    val s16Equiv = rawSample.toDouble() * 32768.0
+                    weightedSumSquares += (s16Equiv * s16Equiv)
                 }
             }
 
@@ -735,25 +768,29 @@ class AudioNormalizerProcessor : BaseAudioProcessor() {
         return nextGain
     }
 
-    private fun runSidechainFilter(channel: Int, sFloat: Float): Float {
-        val hpOut: Float
+    private fun runSidechainFilter(channel: Int, sIn: Double): Double {
+        var hpOut: Double
         if (channel == 0) {
-            hpOut = hpB0 * sFloat + hpB1 * hpX1_0 + hpB2 * hpX2_0 - hpA1 * hpY1_0 - hpA2 * hpY2_0
-            hpX2_0 = hpX1_0; hpX1_0 = sFloat
+            hpOut = hpB0 * sIn + hpB1 * hpX1_0 + hpB2 * hpX2_0 - hpA1 * hpY1_0 - hpA2 * hpY2_0
+            if (abs(hpOut) < 1e-18 || !hpOut.isFinite()) hpOut = 0.0
+            hpX2_0 = hpX1_0; hpX1_0 = sIn
             hpY2_0 = hpY1_0; hpY1_0 = hpOut
         } else {
-            hpOut = hpB0 * sFloat + hpB1 * hpX1_1 + hpB2 * hpX2_1 - hpA1 * hpY1_1 - hpA2 * hpY2_1
-            hpX2_1 = hpX1_1; hpX1_1 = sFloat
+            hpOut = hpB0 * sIn + hpB1 * hpX1_1 + hpB2 * hpX2_1 - hpA1 * hpY1_1 - hpA2 * hpY2_1
+            if (abs(hpOut) < 1e-18 || !hpOut.isFinite()) hpOut = 0.0
+            hpX2_1 = hpX1_1; hpX1_1 = sIn
             hpY2_1 = hpY1_1; hpY1_1 = hpOut
         }
 
-        val hsOut: Float
+        var hsOut: Double
         if (channel == 0) {
             hsOut = hsB0 * hpOut + hsB1 * hsX1_0 + hsB2 * hsX2_0 - hsA1 * hsY1_0 - hsA2 * hsY2_0
+            if (abs(hsOut) < 1e-18 || !hsOut.isFinite()) hsOut = 0.0
             hsX2_0 = hsX1_0; hsX1_0 = hpOut
             hsY2_0 = hsY1_0; hsY1_0 = hsOut
         } else {
             hsOut = hsB0 * hpOut + hsB1 * hsX1_1 + hsB2 * hsX2_1 - hsA1 * hsY1_1 - hsA2 * hsY2_1
+            if (abs(hsOut) < 1e-18 || !hsOut.isFinite()) hsOut = 0.0
             hsX2_1 = hsX1_1; hsX1_1 = hpOut
             hsY2_1 = hsY1_1; hsY1_1 = hsOut
         }

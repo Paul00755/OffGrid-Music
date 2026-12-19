@@ -1,6 +1,7 @@
 package com.example.data.model
 
 import com.example.data.sync.SongIdentityHelper
+import com.example.util.ArtistUtils
 
 data class SmartPlaylist(
     val id: Long = 0L,
@@ -71,6 +72,16 @@ data class SmartPlaylist(
         if (maxTrackLimit > 0) {
             badges.add("Limit: $maxTrackLimit")
         }
+        val sortLabel = when (sortCriteria.uppercase()) {
+            "MOST_PLAYED" -> "Most Played"
+            "RECENTLY_PLAYED" -> "Recently Played"
+            "TITLE" -> "Title"
+            "ARTIST" -> "Artist"
+            "DURATION_ASC" -> "Shortest"
+            "DURATION_DESC" -> "Longest"
+            else -> "Recently Added"
+        }
+        badges.add("Sort: $sortLabel")
         if (hasCustomTrackOrder) {
             badges.add("Custom Order")
         }
@@ -80,22 +91,24 @@ data class SmartPlaylist(
     fun filterSongs(allSongs: List<Song>): List<Song> {
         return try {
             val now = System.currentTimeMillis()
-            var sequence = allSongs.asSequence()
+            var sequence = allSongs.asSequence().filter { !it.isMissing && !it.isCorrupted }
 
             val selectedGenres = parsedGenres()
             if (selectedGenres.isNotEmpty()) {
                 sequence = sequence.filter { song ->
                     val rawGenre = song.genre.trim()
-                    if (rawGenre.isBlank() || rawGenre.equals("<unknown>", ignoreCase = true)) {
+                    if (rawGenre.isBlank() ||
+                        rawGenre.equals("<unknown>", ignoreCase = true) ||
+                        rawGenre.equals("Unknown", ignoreCase = true)
+                    ) {
                         false
                     } else {
-                        val songGenreTokens = rawGenre.split("/", ",", ";", "&")
+                        val songGenreTokens = rawGenre.split("/", ",", ";", "&", "|")
                             .map { it.trim() }
                             .filter { it.isNotBlank() }
                         selectedGenres.any { filter ->
                             rawGenre.equals(filter, ignoreCase = true) ||
-                                songGenreTokens.any { it.equals(filter, ignoreCase = true) } ||
-                                rawGenre.contains(filter, ignoreCase = true)
+                                songGenreTokens.any { it.equals(filter, ignoreCase = true) }
                         }
                     }
                 }
@@ -104,10 +117,11 @@ data class SmartPlaylist(
             val selectedArtists = parsedArtists()
             if (selectedArtists.isNotEmpty()) {
                 sequence = sequence.filter { song ->
-                    val artistText = song.displayArtist.trim()
+                    val rawDisplayArtist = song.displayArtist.trim()
+                    val rawArtist = song.artist.trim()
                     selectedArtists.any { filter ->
-                        artistText.equals(filter, ignoreCase = true) ||
-                            artistText.contains(filter, ignoreCase = true)
+                        ArtistUtils.songMatchesArtist(rawDisplayArtist, filter) ||
+                            ArtistUtils.songMatchesArtist(rawArtist, filter)
                     }
                 }
             }
@@ -117,7 +131,7 @@ data class SmartPlaylist(
             }
 
             if (unplayedOnly) {
-                sequence = sequence.filter { it.playCount == 0 }
+                sequence = sequence.filter { it.playCount <= 0 && it.lastPlayed <= 0L }
             } else if (minPlayCount > 0) {
                 sequence = sequence.filter { song -> song.playCount >= minPlayCount }
             }
@@ -127,7 +141,11 @@ data class SmartPlaylist(
                 sequence = sequence.filter { song ->
                     val normalizedAdded = normalizeEpochMillis(song.dateAdded)
                     val normalizedPlayed = normalizeEpochMillis(song.lastPlayed)
-                    normalizedAdded >= cutoffMs || normalizedPlayed >= cutoffMs
+                    if (unplayedOnly) {
+                        normalizedAdded >= cutoffMs
+                    } else {
+                        normalizedAdded >= cutoffMs || normalizedPlayed >= cutoffMs
+                    }
                 }
             }
 
@@ -137,7 +155,7 @@ data class SmartPlaylist(
                 "LONG" -> sequence = sequence.filter { it.durationMs > 300_000L }
             }
 
-            val sorted = when (sortCriteria) {
+            val sorted = when (sortCriteria.uppercase()) {
                 "MOST_PLAYED" -> sequence.sortedWith(
                     compareByDescending<Song> { it.playCount }
                         .thenByDescending { normalizeEpochMillis(it.lastPlayed) }
@@ -166,6 +184,7 @@ data class SmartPlaylist(
                 ).toList()
                 else -> sequence.sortedWith(
                     compareByDescending<Song> { normalizeEpochMillis(it.dateAdded) }
+                        .thenByDescending { it.id }
                         .thenBy { it.displayTitle.lowercase() }
                 ).toList()
             }

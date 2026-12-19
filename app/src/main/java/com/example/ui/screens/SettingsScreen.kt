@@ -740,6 +740,48 @@ val PRESET_ACCENT_COLORS = listOf(
     "DARK_AMBER" to Color(0xFF7F3300)
 )
 
+@Immutable
+data class SettingsAccountSyncState(
+    val userAccount: com.example.auth.UserAccount? = null,
+    val effectiveDisplayName: String = "Music Lover",
+    val customAvatarUri: String? = null,
+    val syncStatus: com.example.data.sync.SyncStatus = com.example.data.sync.SyncStatus.Idle,
+    val backupStatus: com.example.data.sync.BackupStatus = com.example.data.sync.BackupStatus.Idle,
+    val lastSyncedTimestamp: Long = 0L,
+    val lastBackupTimestamp: Long = 0L,
+    val automaticBackupEnabled: Boolean = true,
+    val backupFrequency: com.example.data.sync.BackupFrequency = com.example.data.sync.BackupFrequency.WEEKLY,
+    val onToggleAutomaticBackup: (Boolean) -> Unit = {},
+    val onSelectFrequency: (com.example.data.sync.BackupFrequency) -> Unit = {},
+    val onTriggerSync: () -> Unit = {},
+    val onTriggerBackup: () -> Unit = {},
+    val onSignOut: () -> Unit = {},
+    val onOpenAccount: () -> Unit = {},
+    val onOpenAuth: () -> Unit = {},
+    val onSignInGoogle: () -> Unit = onOpenAuth
+)
+
+@Immutable
+data class SettingsUpdateState(
+    val updateCheckResult: UpdateCheckResult = UpdateCheckResult.Idle,
+    val updateNotificationsEnabled: Boolean = true,
+    val onSetUpdateNotificationsEnabled: (Boolean) -> Unit = {},
+    val onCheckForUpdates: () -> Unit = {},
+    val onOpenUpdateDialog: () -> Unit = {}
+)
+
+@Immutable
+data class ThemeScheduleSettingsState(
+    val manualThemeMode: String = "DARK",
+    val config: ThemeScheduleConfig = ThemeScheduleConfig(),
+    val isActive: Boolean = false,
+    val isOverridden: Boolean = false,
+    val onSetEnabled: (Boolean) -> Unit = {},
+    val onSetMode: (String) -> Unit = {},
+    val onSetTimes: (Int, Int) -> Unit = { _, _ -> },
+    val onResume: () -> Unit = {}
+)
+
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun SettingsScreen(
@@ -750,6 +792,7 @@ fun SettingsScreen(
     onSetWaveformStyle: (String) -> Unit = {},
     themeMode: String = "DARK",
     onSetThemeMode: (String) -> Unit = {},
+    themeSchedule: ThemeScheduleSettingsState = ThemeScheduleSettingsState(manualThemeMode = themeMode),
     uiTheme: String = "MIDNIGHT_OBSIDIAN",
     onSetUiTheme: (String) -> Unit = {},
     displayScale: String = "DEFAULT",
@@ -936,34 +979,36 @@ fun SettingsScreen(
     onScanLibrary: () -> Unit = {},
     onQuickScanAndCleanLibrary: () -> Unit = {},
     scanProgress: com.example.scanner.ScanProgress = com.example.scanner.ScanProgress(),
-    userAccount: com.example.auth.UserAccount? = null,
-    effectiveDisplayName: String = "Music Lover",
-    customAvatarUri: String? = null,
-    syncStatus: com.example.data.sync.SyncStatus = com.example.data.sync.SyncStatus.Idle,
-    backupStatus: com.example.data.sync.BackupStatus = com.example.data.sync.BackupStatus.Idle,
-    lastSyncedTimestamp: Long = 0L,
-    lastBackupTimestamp: Long = 0L,
-    automaticBackupEnabled: Boolean = true,
-    backupFrequency: com.example.data.sync.BackupFrequency = com.example.data.sync.BackupFrequency.WEEKLY,
-    onToggleAutomaticBackup: (Boolean) -> Unit = {},
-    onSelectFrequency: (com.example.data.sync.BackupFrequency) -> Unit = {},
-    onTriggerSync: () -> Unit = {},
-    onTriggerBackup: () -> Unit = {},
-    onSignOut: () -> Unit = {},
-    onOpenAccount: () -> Unit = {},
-    onOpenAuth: () -> Unit = {},
-    onSignInGoogle: () -> Unit = onOpenAuth,
+    accountAndSync: SettingsAccountSyncState = SettingsAccountSyncState(),
     onBackClick: () -> Unit = {},
     initialTargetSection: String? = null,
     onTargetSectionConsumed: () -> Unit = {},
-    updateCheckResult: UpdateCheckResult = UpdateCheckResult.Idle,
-    updateNotificationsEnabled: Boolean = true,
-    onSetUpdateNotificationsEnabled: (Boolean) -> Unit = {},
-    onCheckForUpdates: () -> Unit = {},
-    onOpenUpdateDialog: () -> Unit = {},
+    updates: SettingsUpdateState = SettingsUpdateState(),
     onResetToDefaultSettings: () -> Unit = {},
     modifier: Modifier = Modifier
 ) {
+    val userAccount = accountAndSync.userAccount
+    val effectiveDisplayName = accountAndSync.effectiveDisplayName
+    val customAvatarUri = accountAndSync.customAvatarUri
+    val syncStatus = accountAndSync.syncStatus
+    val backupStatus = accountAndSync.backupStatus
+    val lastSyncedTimestamp = accountAndSync.lastSyncedTimestamp
+    val lastBackupTimestamp = accountAndSync.lastBackupTimestamp
+    val automaticBackupEnabled = accountAndSync.automaticBackupEnabled
+    val backupFrequency = accountAndSync.backupFrequency
+    val onToggleAutomaticBackup = accountAndSync.onToggleAutomaticBackup
+    val onSelectFrequency = accountAndSync.onSelectFrequency
+    val onTriggerSync = accountAndSync.onTriggerSync
+    val onTriggerBackup = accountAndSync.onTriggerBackup
+    val onSignOut = accountAndSync.onSignOut
+    val onOpenAccount = accountAndSync.onOpenAccount
+    val onOpenAuth = accountAndSync.onOpenAuth
+    val onSignInGoogle = accountAndSync.onSignInGoogle
+    val updateCheckResult = updates.updateCheckResult
+    val updateNotificationsEnabled = updates.updateNotificationsEnabled
+    val onSetUpdateNotificationsEnabled = updates.onSetUpdateNotificationsEnabled
+    val onCheckForUpdates = updates.onCheckForUpdates
+    val onOpenUpdateDialog = updates.onOpenUpdateDialog
     val context = LocalContext.current
     var searchQuery by remember { mutableStateOf("") }
     var highlightedSettingKey by remember { mutableStateOf<String?>(null) }
@@ -1856,7 +1901,7 @@ fun SettingsScreen(
             val matchAudioTranscribe = matchesSettingsTokens(
                 searchTokens,
                 "transcribe", "translate", "gemini", "api key", "find api key", "add api key", "how do i add", "aistudio",
-                "tamil", "tanglish", "hindi", "malayalam", "lyrics translation", "ai lyrics"
+                "tamil", "tanglish", "hindi", "malayalam", "lyrics translation", "ai lyrics", "internet", "online", "mobile data"
             )
             val matchAudioBalance = matchesSettingsTokens(
                 searchTokens,
@@ -1885,6 +1930,12 @@ fun SettingsScreen(
                 searchTokens,
                 "display mode", "theme", "themes", "dark", "light", "extra dark", "pitch black",
                 "amoled", "oled", "pure black", "obsidian", "midnight", "system"
+            )
+            val matchUiThemeSchedule = matchesSettingsTokens(
+                searchTokens,
+                "schedule", "scheduled", "theme schedule", "dark schedule", "amoled schedule",
+                "auto dark", "auto amoled", "automatic theme", "night mode", "night", "bedtime",
+                "sunrise", "sunset", "start time", "end time", "time window", "overnight", "dark", "amoled"
             )
             val matchUiDisplayScale = matchesSettingsTokens(
                 searchTokens,
@@ -1953,7 +2004,7 @@ fun SettingsScreen(
                 "artwork glass", "compact slim", "swipe to skip", "swipe up", "circular artwork",
                 "progress bar", "previous track button", "next track button", "favorite button"
             )
-            val anyUiItemMatches = matchUiScreenLayouts || matchUiDisplayMode ||
+            val anyUiItemMatches = matchUiScreenLayouts || matchUiDisplayMode || matchUiThemeSchedule ||
                 matchUiDisplayScale || matchUiAccentColor || matchUiDynamicArtwork || matchUiDarkColors ||
                 matchUiGradientGlass || matchUiHighResArtwork || matchUiLyricsAutoScroll || matchUiVolumeBar ||
                 matchUiAdvancedSongInfo || matchUiCurrentLyricLine || matchUiSeekButtons || matchUiWaveform || matchUiRefreshRate || matchUiMiniPlayer
@@ -2836,7 +2887,9 @@ fun SettingsScreen(
                                         verticalAlignment = Alignment.CenterVertically
                                     ) {
                                         Row(
-                                            modifier = Modifier.weight(1f, fill = false),
+                                            modifier = Modifier
+                                                .weight(1f)
+                                                .padding(end = 10.dp),
                                             verticalAlignment = Alignment.CenterVertically,
                                             horizontalArrangement = Arrangement.spacedBy(10.dp)
                                         ) {
@@ -2862,9 +2915,14 @@ fun SettingsScreen(
                                                     color = BentoTextPrimary
                                                 )
                                                 Text(
-                                                    text = if (isTranscribeTranslateEnabled) "Transcribe vocals or translate lyrics via Gemini AI" else "Default OFF — no Gemini API requests",
+                                                    text = if (isTranscribeTranslateEnabled) {
+                                                        "Uses an internet connection with your Gemini API key to process songs (Wi-Fi or mobile data may be used)"
+                                                    } else {
+                                                        "Default OFF — requires an internet connection with your Gemini API key to process songs (uses Wi-Fi or mobile data when enabled)"
+                                                    },
                                                     fontSize = 11.5.sp,
-                                                    color = BentoTextSecondary
+                                                    color = BentoTextSecondary,
+                                                    lineHeight = 15.sp
                                                 )
                                             }
                                         }
@@ -3381,9 +3439,12 @@ fun SettingsScreen(
                 }
 
                 // Group 2B: Theme, Colors & Effects
-                val showUiColorsGroup = !isSearching || broadUiMatch || matchUiDisplayMode || matchUiAccentColor || matchUiDynamicArtwork || matchUiDarkColors || matchUiGradientGlass
+                val showUiColorsGroup = !isSearching || broadUiMatch || matchUiDisplayMode || matchUiThemeSchedule || matchUiAccentColor || matchUiDynamicArtwork || matchUiDarkColors || matchUiGradientGlass
                 if (showUiColorsGroup) {
                     item(key = "settings_ui_theme_colors_card") {
+                        val is24HourClock = remember(context) {
+                            android.text.format.DateFormat.is24HourFormat(context)
+                        }
                         Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                             SettingsSubGroupLabel(title = "THEME, COLORS & EFFECTS")
                             SettingsCardContainer(accentGlow = BentoPrimary) {
@@ -3396,13 +3457,26 @@ fun SettingsScreen(
                                         ) {
                                             Column(modifier = Modifier.weight(1f).padding(end = 8.dp)) {
                                                 Text("Display Mode", fontSize = 14.5.sp, fontWeight = FontWeight.Bold, color = BentoTextPrimary)
+                                                val baseModeDesc = when (themeMode.uppercase()) {
+                                                    "AMOLED" -> "Pure extra-dark pitch black optimized for OLED displays"
+                                                    "LIGHT" -> "Clean high-contrast daylight slate surfaces"
+                                                    "SYSTEM" -> "Automatically follows your device appearance"
+                                                    else -> "Midnight Obsidian lite-dark slate surfaces"
+                                                }
+                                                val scheduleSuffix = when {
+                                                    themeSchedule.isActive -> {
+                                                        val sText = ThemeScheduleHelper.formatTime(themeSchedule.config.startMinutes, is24HourClock)
+                                                        val eText = ThemeScheduleHelper.formatTime(themeSchedule.config.endMinutes, is24HourClock)
+                                                        " • Active via schedule ($sText–$eText, outside: ${ThemeScheduleHelper.formatModeLabel(themeSchedule.manualThemeMode)})"
+                                                    }
+                                                    themeSchedule.config.enabled && themeSchedule.isOverridden -> {
+                                                        val eText = ThemeScheduleHelper.formatTime(themeSchedule.config.endMinutes, is24HourClock)
+                                                        " • Manual override until $eText"
+                                                    }
+                                                    else -> ""
+                                                }
                                                 Text(
-                                                    text = when (themeMode.uppercase()) {
-                                                        "AMOLED" -> "Pure extra-dark pitch black optimized for OLED displays"
-                                                        "LIGHT" -> "Clean high-contrast daylight slate surfaces"
-                                                        "SYSTEM" -> "Automatically follows your device appearance"
-                                                        else -> "Midnight Obsidian lite-dark slate surfaces"
-                                                    },
+                                                    text = baseModeDesc + scheduleSuffix,
                                                     fontSize = 11.5.sp,
                                                     color = BentoTextSecondary
                                                 )
@@ -3423,6 +3497,22 @@ fun SettingsScreen(
                                             accentColor = BentoPrimary
                                         )
                                     }
+                                    if (!isSearching || broadUiMatch || matchUiThemeSchedule) SettingsDivider()
+                                }
+
+                                if (!isSearching || matchUiThemeSchedule || broadUiMatch) {
+                                    ThemeScheduleSettingsCard(
+                                        config = themeSchedule.config,
+                                        manualThemeMode = themeSchedule.manualThemeMode,
+                                        isCurrentlyActive = themeSchedule.isActive,
+                                        isManuallyOverridden = themeSchedule.isOverridden,
+                                        is24HourClock = is24HourClock,
+                                        autoExpandFromSearch = isSearching && matchUiThemeSchedule,
+                                        onSetEnabled = themeSchedule.onSetEnabled,
+                                        onSetScheduledMode = themeSchedule.onSetMode,
+                                        onSetTimes = themeSchedule.onSetTimes,
+                                        onResumeSchedule = themeSchedule.onResume
+                                    )
                                     if (!isSearching || broadUiMatch) SettingsDivider()
                                 }
 
@@ -6818,6 +6908,824 @@ private fun SettingsSubGroupLabel(
             letterSpacing = 1.1.sp,
             color = BentoTextSecondary
         )
+    }
+}
+
+/**
+ * Unobtrusive expandable card under Settings -> UI & Theme for scheduling
+ * automatic Dark or AMOLED mode across custom Start & End times.
+ */
+@Composable
+private fun ThemeScheduleSettingsCard(
+    config: ThemeScheduleConfig,
+    manualThemeMode: String,
+    isCurrentlyActive: Boolean,
+    isManuallyOverridden: Boolean,
+    is24HourClock: Boolean,
+    autoExpandFromSearch: Boolean,
+    onSetEnabled: (Boolean) -> Unit,
+    onSetScheduledMode: (String) -> Unit,
+    onSetTimes: (Int, Int) -> Unit,
+    onResumeSchedule: () -> Unit
+) {
+    val context = LocalContext.current
+    var isExpanded by remember { mutableStateOf(config.enabled) }
+    var editingTimeTarget by remember { mutableStateOf<String?>(null) }
+
+    LaunchedEffect(config.enabled) {
+        if (config.enabled) {
+            isExpanded = true
+        }
+    }
+
+    val effectiveExpanded = isExpanded || autoExpandFromSearch
+    val scheduledMode = ThemeScheduleHelper.sanitizeScheduledMode(config.scheduledMode)
+    val startMinutes = ThemeScheduleHelper.sanitizeMinutesOfDay(config.startMinutes)
+    val endMinutes = ThemeScheduleHelper.sanitizeMinutesOfDay(config.endMinutes)
+    val startFormatted = ThemeScheduleHelper.formatTime(startMinutes, is24HourClock)
+    val endFormatted = ThemeScheduleHelper.formatTime(endMinutes, is24HourClock)
+    val modeLabel = ThemeScheduleHelper.formatModeLabel(scheduledMode)
+    val sameStartAndEnd = startMinutes == endMinutes
+
+    val headerSubtitle = when {
+        !config.enabled -> "Off • Optional automatic Dark or AMOLED hours"
+        sameStartAndEnd -> "$modeLabel selected • Set distinct Start and End times"
+        isManuallyOverridden -> "Paused until $endFormatted • Manual override active"
+        isCurrentlyActive -> "$modeLabel active now • $startFormatted – $endFormatted"
+        else -> "$modeLabel scheduled • $startFormatted – $endFormatted"
+    }
+
+    val statusBadgeText = when {
+        !config.enabled -> "OFF"
+        isManuallyOverridden -> "PAUSED"
+        isCurrentlyActive -> "ACTIVE"
+        else -> "ON"
+    }
+
+    val timePickerTarget = editingTimeTarget
+    if (timePickerTarget != null) {
+        val isEditingStart = timePickerTarget == "START"
+        ThemeScheduleTimePickerDialog(
+            title = if (isEditingStart) "Set Start Time" else "Set End Time",
+            initialMinutes = if (isEditingStart) startMinutes else endMinutes,
+            initialIs24Hour = is24HourClock,
+            onDismiss = { editingTimeTarget = null },
+            onConfirm = { pickedMinutes ->
+                if (isEditingStart) {
+                    onSetTimes(pickedMinutes, endMinutes)
+                } else {
+                    onSetTimes(startMinutes, pickedMinutes)
+                }
+                editingTimeTarget = null
+            }
+        )
+    }
+
+    Surface(
+        shape = RoundedCornerShape(14.dp),
+        color = if (config.enabled) BentoPrimary.copy(alpha = 0.09f) else BentoCardPurple.copy(alpha = 0.36f),
+        border = BorderStroke(
+            width = if (config.enabled) 1.dp else 0.8.dp,
+            color = if (config.enabled) BentoPrimary.copy(alpha = 0.38f) else BentoBorder.copy(alpha = 0.34f)
+        ),
+        modifier = Modifier
+            .fillMaxWidth()
+            .testTag("settings_theme_schedule_card")
+    ) {
+        Column(modifier = Modifier.fillMaxWidth()) {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clickable {
+                        HapticUtils.performClickHaptic(context)
+                        isExpanded = !effectiveExpanded
+                    }
+                    .padding(horizontal = 12.dp, vertical = 10.dp)
+                    .testTag("settings_theme_schedule_header"),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Row(
+                    modifier = Modifier
+                        .weight(1f)
+                        .padding(end = 8.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(10.dp)
+                ) {
+                    Box(
+                        modifier = Modifier
+                            .size(34.dp)
+                            .clip(CircleShape)
+                            .background(
+                                if (config.enabled) BentoPrimary.copy(alpha = 0.16f)
+                                else BentoCardPurple.copy(alpha = 0.65f)
+                            ),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Icon(
+                            imageVector = Icons.Default.Bedtime,
+                            contentDescription = null,
+                            tint = if (config.enabled) BentoPrimary else BentoTextSecondary,
+                            modifier = Modifier.size(18.dp)
+                        )
+                    }
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(
+                            text = "Dark / AMOLED Schedule",
+                            fontSize = 14.sp,
+                            fontWeight = if (config.enabled) FontWeight.Bold else FontWeight.Medium,
+                            color = BentoTextPrimary,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                        Text(
+                            text = headerSubtitle,
+                            fontSize = 11.5.sp,
+                            color = BentoTextSecondary,
+                            maxLines = 2,
+                            overflow = TextOverflow.Ellipsis,
+                            lineHeight = 15.sp
+                        )
+                    }
+                }
+
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    Surface(
+                        shape = CircleShape,
+                        color = when {
+                            isCurrentlyActive -> BentoPrimary.copy(alpha = 0.2f)
+                            config.enabled -> BentoPrimary.copy(alpha = 0.12f)
+                            else -> BentoCardDarkPurple.copy(alpha = 0.65f)
+                        },
+                        border = BorderStroke(
+                            0.8.dp,
+                            if (config.enabled) BentoPrimary.copy(alpha = 0.45f) else BentoBorder.copy(alpha = 0.35f)
+                        )
+                    ) {
+                        Text(
+                            text = statusBadgeText,
+                            fontSize = 10.sp,
+                            fontWeight = FontWeight.Bold,
+                            color = if (config.enabled) BentoPrimary else BentoTextSecondary,
+                            maxLines = 1,
+                            softWrap = false,
+                            modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp)
+                        )
+                    }
+                    Icon(
+                        imageVector = if (effectiveExpanded) Icons.Default.ExpandLess else Icons.Default.ExpandMore,
+                        contentDescription = if (effectiveExpanded) "Collapse schedule" else "Expand schedule",
+                        tint = BentoTextSecondary,
+                        modifier = Modifier.size(18.dp)
+                    )
+                }
+            }
+
+            AnimatedVisibility(
+                visible = effectiveExpanded,
+                enter = expandVertically(animationSpec = tween(200)) + fadeIn(animationSpec = tween(180)),
+                exit = shrinkVertically(animationSpec = tween(180)) + fadeOut(animationSpec = tween(140))
+            ) {
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(start = 12.dp, end = 12.dp, bottom = 12.dp),
+                    verticalArrangement = Arrangement.spacedBy(10.dp)
+                ) {
+                    SettingsDivider()
+
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clip(RoundedCornerShape(10.dp))
+                            .clickable {
+                                HapticUtils.performClickHaptic(context)
+                                onSetEnabled(!config.enabled)
+                            }
+                            .padding(vertical = 2.dp)
+                            .testTag("settings_theme_schedule_toggle"),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Column(modifier = Modifier.weight(1f).padding(end = 10.dp)) {
+                            Text(
+                                text = "Enable Schedule",
+                                fontSize = 13.5.sp,
+                                fontWeight = FontWeight.SemiBold,
+                                color = BentoTextPrimary
+                            )
+                            Text(
+                                text = "Automatically switch theme during your chosen hours",
+                                fontSize = 11.sp,
+                                color = BentoTextSecondary,
+                                lineHeight = 14.5.sp
+                            )
+                        }
+                        Switch(
+                            checked = config.enabled,
+                            onCheckedChange = { newVal ->
+                                HapticUtils.performClickHaptic(context)
+                                onSetEnabled(newVal)
+                            },
+                            colors = SwitchDefaults.colors(
+                                checkedThumbColor = BentoOnPrimary,
+                                checkedTrackColor = BentoPrimary,
+                                uncheckedThumbColor = BentoTextSecondary,
+                                uncheckedTrackColor = BentoCardPurple.copy(alpha = 0.6f),
+                                uncheckedBorderColor = BentoBorder.copy(alpha = 0.4f)
+                            )
+                        )
+                    }
+
+                    // Target Scheduled Mode: Dark vs AMOLED
+                    Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                        Text(
+                            text = "Apply During Schedule",
+                            fontSize = 12.sp,
+                            fontWeight = FontWeight.SemiBold,
+                            color = BentoTextSecondary
+                        )
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            listOf(
+                                Triple(ThemeScheduleHelper.MODE_DARK, "Dark", Icons.Default.DarkMode),
+                                Triple(ThemeScheduleHelper.MODE_AMOLED, "AMOLED", Icons.Default.Contrast)
+                            ).forEach { (modeId, label, icon) ->
+                                val isSelected = scheduledMode.equals(modeId, ignoreCase = true)
+                                Surface(
+                                    onClick = {
+                                        HapticUtils.performClickHaptic(context)
+                                        onSetScheduledMode(modeId)
+                                    },
+                                    shape = RoundedCornerShape(12.dp),
+                                    color = if (isSelected) BentoPrimary.copy(alpha = 0.18f) else BentoCardDarkPurple.copy(alpha = 0.65f),
+                                    border = BorderStroke(
+                                        width = if (isSelected) 1.5.dp else 1.dp,
+                                        color = if (isSelected) BentoPrimary else BentoBorder.copy(alpha = 0.35f)
+                                    ),
+                                    modifier = Modifier
+                                        .weight(1f)
+                                        .testTag("settings_theme_schedule_mode_${modeId.lowercase()}")
+                                ) {
+                                    Row(
+                                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 9.dp),
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.Center
+                                    ) {
+                                        Icon(
+                                            imageVector = icon,
+                                            contentDescription = null,
+                                            tint = if (isSelected) BentoPrimary else BentoTextSecondary,
+                                            modifier = Modifier.size(16.dp)
+                                        )
+                                        Spacer(modifier = Modifier.width(6.dp))
+                                        Text(
+                                            text = label,
+                                            fontSize = 12.5.sp,
+                                            fontWeight = if (isSelected) FontWeight.Bold else FontWeight.Medium,
+                                            color = if (isSelected) BentoPrimary else BentoTextPrimary,
+                                            maxLines = 1,
+                                            softWrap = false,
+                                            overflow = TextOverflow.Ellipsis
+                                        )
+                                    }
+                                }
+                            }
+                        }
+                    }
+
+                    // Start Time & End Time selectors
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        ThemeScheduleTimeBox(
+                            label = "START TIME",
+                            timeDisplay = startFormatted,
+                            icon = Icons.Default.AccessTime,
+                            onClick = {
+                                HapticUtils.performClickHaptic(context)
+                                editingTimeTarget = "START"
+                            },
+                            modifier = Modifier
+                                .weight(1f)
+                                .testTag("settings_theme_schedule_start_button")
+                        )
+                        ThemeScheduleTimeBox(
+                            label = "END TIME",
+                            timeDisplay = endFormatted,
+                            icon = Icons.Default.WbSunny,
+                            onClick = {
+                                HapticUtils.performClickHaptic(context)
+                                editingTimeTarget = "END"
+                            },
+                            modifier = Modifier
+                                .weight(1f)
+                                .testTag("settings_theme_schedule_end_button")
+                        )
+                    }
+
+                    // Quick overnight window presets
+                    val presets = listOf(
+                        21 * 60 to 7 * 60,
+                        22 * 60 to 6 * 60,
+                        19 * 60 to 7 * 60
+                    )
+                    LazyRow(
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        items(presets, key = { "${it.first}_${it.second}" }) { (pStart, pEnd) ->
+                            val isSelected = startMinutes == pStart && endMinutes == pEnd
+                            val label = "${ThemeScheduleHelper.formatTime(pStart, is24HourClock)} – ${ThemeScheduleHelper.formatTime(pEnd, is24HourClock)}"
+                            Surface(
+                                onClick = {
+                                    HapticUtils.performClickHaptic(context)
+                                    onSetTimes(pStart, pEnd)
+                                },
+                                shape = CircleShape,
+                                color = if (isSelected) BentoPrimary.copy(alpha = 0.2f) else BentoCardDarkPurple.copy(alpha = 0.55f),
+                                border = BorderStroke(
+                                    1.dp,
+                                    if (isSelected) BentoPrimary else BentoBorder.copy(alpha = 0.35f)
+                                )
+                            ) {
+                                Text(
+                                    text = label,
+                                    fontSize = 11.sp,
+                                    fontWeight = if (isSelected) FontWeight.Bold else FontWeight.Medium,
+                                    color = if (isSelected) BentoPrimary else BentoTextSecondary,
+                                    maxLines = 1,
+                                    softWrap = false,
+                                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp)
+                                )
+                            }
+                        }
+                    }
+
+                    // Window summary & outside-schedule info
+                    if (sameStartAndEnd) {
+                        Text(
+                            text = "Start and end times are identical. Choose different times to activate the schedule.",
+                            fontSize = 11.sp,
+                            color = BentoError,
+                            lineHeight = 15.sp
+                        )
+                    } else {
+                        val windowKind = if (ThemeScheduleHelper.isOvernightWindow(startMinutes, endMinutes)) {
+                            "Overnight"
+                        } else {
+                            "Daytime"
+                        }
+                        val duration = ThemeScheduleHelper.formatDurationShort(
+                            ThemeScheduleHelper.windowDurationMinutes(startMinutes, endMinutes)
+                        )
+                        val outsideModeLabel = ThemeScheduleHelper.formatModeLabel(manualThemeMode)
+                        Text(
+                            text = "$windowKind window ($duration) • Outside schedule: $outsideModeLabel",
+                            fontSize = 11.sp,
+                            color = BentoTextSecondary,
+                            lineHeight = 15.sp
+                        )
+                    }
+
+                    if (config.enabled && isManuallyOverridden) {
+                        Surface(
+                            onClick = {
+                                HapticUtils.performClickHaptic(context)
+                                onResumeSchedule()
+                            },
+                            shape = RoundedCornerShape(10.dp),
+                            color = BentoPrimary.copy(alpha = 0.14f),
+                            border = BorderStroke(1.dp, BentoPrimary.copy(alpha = 0.45f)),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .testTag("settings_theme_schedule_resume_button")
+                        ) {
+                            Row(
+                                modifier = Modifier.padding(horizontal = 10.dp, vertical = 8.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.Center
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Default.Refresh,
+                                    contentDescription = null,
+                                    tint = BentoPrimary,
+                                    modifier = Modifier.size(15.dp)
+                                )
+                                Spacer(modifier = Modifier.width(6.dp))
+                                Text(
+                                    text = "Manual override active • Tap to resume $modeLabel",
+                                    fontSize = 11.5.sp,
+                                    fontWeight = FontWeight.SemiBold,
+                                    color = BentoPrimary,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                            }
+                        }
+                    } else if (config.enabled && manualThemeMode.equals(scheduledMode, ignoreCase = true)) {
+                        Text(
+                            text = "Tip: Set Display Mode above to Light or System for automatic day/night switching.",
+                            fontSize = 10.5.sp,
+                            color = BentoTextSubtle,
+                            lineHeight = 14.sp
+                        )
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun ThemeScheduleTimeBox(
+    label: String,
+    timeDisplay: String,
+    icon: androidx.compose.ui.graphics.vector.ImageVector,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier
+) {
+    Surface(
+        onClick = onClick,
+        shape = RoundedCornerShape(12.dp),
+        color = BentoCardDarkPurple.copy(alpha = 0.65f),
+        border = BorderStroke(1.dp, BentoBorder.copy(alpha = 0.4f)),
+        modifier = modifier
+    ) {
+        Row(
+            modifier = Modifier.padding(horizontal = 11.dp, vertical = 9.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.SpaceBetween
+        ) {
+            Column(modifier = Modifier.weight(1f)) {
+                Text(
+                    text = label,
+                    fontSize = 9.5.sp,
+                    fontWeight = FontWeight.Bold,
+                    letterSpacing = 0.8.sp,
+                    color = BentoTextSubtle,
+                    maxLines = 1,
+                    softWrap = false
+                )
+                Spacer(modifier = Modifier.height(2.dp))
+                Text(
+                    text = timeDisplay,
+                    fontSize = 14.5.sp,
+                    fontWeight = FontWeight.Bold,
+                    color = BentoTextPrimary,
+                    maxLines = 1,
+                    softWrap = false,
+                    overflow = TextOverflow.Ellipsis
+                )
+            }
+            Icon(
+                imageVector = icon,
+                contentDescription = null,
+                tint = BentoPrimary,
+                modifier = Modifier.size(16.dp)
+            )
+        }
+    }
+}
+
+@Composable
+private fun ThemeScheduleTimePickerDialog(
+    title: String,
+    initialMinutes: Int,
+    initialIs24Hour: Boolean,
+    onDismiss: () -> Unit,
+    onConfirm: (Int) -> Unit
+) {
+    val context = LocalContext.current
+    var is24Hour by remember { mutableStateOf(initialIs24Hour) }
+    var selectedMinutes by remember(initialMinutes) {
+        mutableIntStateOf(ThemeScheduleHelper.sanitizeMinutesOfDay(initialMinutes))
+    }
+
+    val hour24 = selectedMinutes / 60
+    val minute = selectedMinutes % 60
+    val isPm = hour24 >= 12
+    val hourDisplay = if (is24Hour) {
+        String.format(java.util.Locale.US, "%02d", hour24)
+    } else {
+        val h12 = when (val h = hour24 % 12) {
+            0 -> 12
+            else -> h
+        }
+        String.format(java.util.Locale.US, "%02d", h12)
+    }
+    val minuteDisplay = String.format(java.util.Locale.US, "%02d", minute)
+
+    AdaptiveDialogWindow(
+        onDismissRequest = onDismiss,
+        size = AdaptiveDialogSize.COMPACT
+    ) { dlgMetrics, _, _ ->
+        Surface(
+            shape = RoundedCornerShape(dlgMetrics.dialogCornerRadius),
+            color = BentoCardSurface,
+            border = BorderStroke(
+                1.dp,
+                Brush.verticalGradient(
+                    listOf(
+                        BentoPrimary.copy(alpha = 0.7f),
+                        BentoBorder.copy(alpha = 0.4f)
+                    )
+                )
+            ),
+            modifier = Modifier
+                .fillMaxWidth()
+                .testTag("theme_schedule_time_picker_dialog")
+        ) {
+            Column(
+                modifier = Modifier
+                    .padding(dlgMetrics.dialogContentPadding)
+                    .verticalScroll(rememberScrollState()),
+                verticalArrangement = Arrangement.spacedBy(if (dlgMetrics.isShortScreen) 10.dp else 14.dp),
+                horizontalAlignment = Alignment.CenterHorizontally
+            ) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        Icon(
+                            imageVector = Icons.Default.AccessTime,
+                            contentDescription = null,
+                            tint = BentoPrimary,
+                            modifier = Modifier.size(20.dp)
+                        )
+                        Text(
+                            text = title,
+                            fontSize = 17.sp,
+                            fontWeight = FontWeight.Bold,
+                            color = BentoTextPrimary
+                        )
+                    }
+
+                    Surface(
+                        onClick = {
+                            HapticUtils.performClickHaptic(context)
+                            is24Hour = !is24Hour
+                        },
+                        shape = CircleShape,
+                        color = BentoCardPurple.copy(alpha = 0.7f),
+                        border = BorderStroke(1.dp, BentoBorder.copy(alpha = 0.45f)),
+                        modifier = Modifier.testTag("time_picker_format_toggle")
+                    ) {
+                        Text(
+                            text = if (is24Hour) "24h" else "12h",
+                            fontSize = 11.sp,
+                            fontWeight = FontWeight.Bold,
+                            color = BentoPrimary,
+                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp)
+                        )
+                    }
+                }
+
+                // Live formatted preview
+                Surface(
+                    shape = RoundedCornerShape(14.dp),
+                    color = BentoPrimary.copy(alpha = 0.12f),
+                    border = BorderStroke(1.dp, BentoPrimary.copy(alpha = 0.35f)),
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Column(
+                        modifier = Modifier.padding(vertical = 10.dp, horizontal = 12.dp),
+                        horizontalAlignment = Alignment.CenterHorizontally
+                    ) {
+                        Text(
+                            text = ThemeScheduleHelper.formatTime(selectedMinutes, is24Hour),
+                            fontSize = 26.sp,
+                            fontWeight = FontWeight.ExtraBold,
+                            color = BentoPrimary,
+                            modifier = Modifier.testTag("time_picker_preview_text")
+                        )
+                        Text(
+                            text = ThemeScheduleHelper.formatTime(selectedMinutes, !is24Hour),
+                            fontSize = 11.sp,
+                            color = BentoTextSecondary
+                        )
+                    }
+                }
+
+                // Hour : Minute steppers (+ optional AM/PM)
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.Center,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    ThemeScheduleStepperColumn(
+                        label = "Hour",
+                        valueText = hourDisplay,
+                        onIncrement = {
+                            HapticUtils.performClickHaptic(context)
+                            selectedMinutes = ThemeScheduleHelper.wrapMinutesOfDay(selectedMinutes + 60)
+                        },
+                        onDecrement = {
+                            HapticUtils.performClickHaptic(context)
+                            selectedMinutes = ThemeScheduleHelper.wrapMinutesOfDay(selectedMinutes - 60)
+                        },
+                        plusTag = "time_picker_hour_plus",
+                        minusTag = "time_picker_hour_minus"
+                    )
+
+                    Text(
+                        text = ":",
+                        fontSize = 26.sp,
+                        fontWeight = FontWeight.Bold,
+                        color = BentoTextPrimary,
+                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 8.dp)
+                    )
+
+                    ThemeScheduleStepperColumn(
+                        label = "Minute",
+                        valueText = minuteDisplay,
+                        onIncrement = {
+                            HapticUtils.performClickHaptic(context)
+                            selectedMinutes = ThemeScheduleHelper.toMinutesOfDay(hour24, (minute + 1) % 60)
+                        },
+                        onDecrement = {
+                            HapticUtils.performClickHaptic(context)
+                            selectedMinutes = ThemeScheduleHelper.toMinutesOfDay(hour24, (minute + 59) % 60)
+                        },
+                        plusTag = "time_picker_minute_plus",
+                        minusTag = "time_picker_minute_minus"
+                    )
+
+                    if (!is24Hour) {
+                        Spacer(modifier = Modifier.width(12.dp))
+                        Column(
+                            verticalArrangement = Arrangement.spacedBy(8.dp),
+                            horizontalAlignment = Alignment.CenterHorizontally
+                        ) {
+                            listOf(false to "AM", true to "PM").forEach { (targetPm, periodLabel) ->
+                                val selected = isPm == targetPm
+                                Surface(
+                                    onClick = {
+                                        HapticUtils.performClickHaptic(context)
+                                        if (isPm != targetPm) {
+                                            val nextHour = if (targetPm) hour24 + 12 else hour24 - 12
+                                            selectedMinutes = ThemeScheduleHelper.toMinutesOfDay(nextHour, minute)
+                                        }
+                                    },
+                                    shape = RoundedCornerShape(10.dp),
+                                    color = if (selected) BentoPrimary else BentoCardPurple.copy(alpha = 0.6f),
+                                    border = BorderStroke(
+                                        1.dp,
+                                        if (selected) BentoPrimary else BentoBorder.copy(alpha = 0.45f)
+                                    ),
+                                    modifier = Modifier.testTag("time_picker_${periodLabel.lowercase()}_button")
+                                ) {
+                                    Text(
+                                        text = periodLabel,
+                                        fontSize = 12.sp,
+                                        fontWeight = FontWeight.Bold,
+                                        color = if (selected) BentoOnPrimary else BentoTextPrimary,
+                                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp)
+                                    )
+                                }
+                            }
+                        }
+                    }
+                }
+
+                // Quick minute chips
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    listOf(0, 15, 30, 45).forEach { mPreset ->
+                        val isSelected = minute == mPreset
+                        Surface(
+                            onClick = {
+                                HapticUtils.performClickHaptic(context)
+                                selectedMinutes = ThemeScheduleHelper.toMinutesOfDay(hour24, mPreset)
+                            },
+                            shape = CircleShape,
+                            color = if (isSelected) BentoPrimary else BentoCardPurple.copy(alpha = 0.55f),
+                            border = BorderStroke(1.dp, if (isSelected) BentoPrimary else BentoBorder.copy(alpha = 0.4f)),
+                            modifier = Modifier
+                                .weight(1f)
+                                .testTag("time_picker_minute_preset_$mPreset")
+                        ) {
+                            Text(
+                                text = String.format(java.util.Locale.US, ":%02d", mPreset),
+                                fontSize = 12.sp,
+                                fontWeight = if (isSelected) FontWeight.Bold else FontWeight.Medium,
+                                color = if (isSelected) BentoOnPrimary else BentoTextPrimary,
+                                textAlign = TextAlign.Center,
+                                modifier = Modifier.padding(vertical = 7.dp)
+                            )
+                        }
+                    }
+                }
+
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(10.dp)
+                ) {
+                    OutlinedButton(
+                        onClick = onDismiss,
+                        shape = CircleShape,
+                        modifier = Modifier
+                            .weight(1f)
+                            .testTag("time_picker_cancel_button")
+                    ) {
+                        Text("Cancel", color = BentoTextSecondary, maxLines = 1)
+                    }
+                    Button(
+                        onClick = {
+                            HapticUtils.performClickHaptic(context)
+                            onConfirm(selectedMinutes)
+                        },
+                        shape = CircleShape,
+                        colors = ButtonDefaults.buttonColors(
+                            containerColor = BentoPrimary,
+                            contentColor = BentoOnPrimary
+                        ),
+                        modifier = Modifier
+                            .weight(1f)
+                            .testTag("time_picker_confirm_button")
+                    ) {
+                        Text("Save Time", fontWeight = FontWeight.Bold, maxLines = 1)
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun ThemeScheduleStepperColumn(
+    label: String,
+    valueText: String,
+    onIncrement: () -> Unit,
+    onDecrement: () -> Unit,
+    plusTag: String,
+    minusTag: String
+) {
+    Column(
+        horizontalAlignment = Alignment.CenterHorizontally,
+        verticalArrangement = Arrangement.spacedBy(6.dp)
+    ) {
+        Text(
+            text = label,
+            fontSize = 10.5.sp,
+            fontWeight = FontWeight.SemiBold,
+            color = BentoTextSubtle
+        )
+        Surface(
+            onClick = onIncrement,
+            shape = CircleShape,
+            color = BentoCardPurple.copy(alpha = 0.7f),
+            border = BorderStroke(1.dp, BentoBorder.copy(alpha = 0.4f)),
+            modifier = Modifier
+                .size(38.dp)
+                .testTag(plusTag)
+        ) {
+            Box(contentAlignment = Alignment.Center) {
+                Icon(Icons.Default.Add, contentDescription = "Increase $label", tint = BentoPrimary, modifier = Modifier.size(18.dp))
+            }
+        }
+        Surface(
+            shape = RoundedCornerShape(12.dp),
+            color = BentoCardDarkPurple.copy(alpha = 0.8f),
+            border = BorderStroke(1.dp, BentoBorder.copy(alpha = 0.45f))
+        ) {
+            Text(
+                text = valueText,
+                fontSize = 22.sp,
+                fontWeight = FontWeight.Bold,
+                color = BentoTextPrimary,
+                textAlign = TextAlign.Center,
+                modifier = Modifier
+                    .widthIn(min = 56.dp)
+                    .padding(horizontal = 10.dp, vertical = 8.dp)
+            )
+        }
+        Surface(
+            onClick = onDecrement,
+            shape = CircleShape,
+            color = BentoCardPurple.copy(alpha = 0.7f),
+            border = BorderStroke(1.dp, BentoBorder.copy(alpha = 0.4f)),
+            modifier = Modifier
+                .size(38.dp)
+                .testTag(minusTag)
+        ) {
+            Box(contentAlignment = Alignment.Center) {
+                Icon(Icons.Default.Remove, contentDescription = "Decrease $label", tint = BentoPrimary, modifier = Modifier.size(18.dp))
+            }
+        }
     }
 }
 

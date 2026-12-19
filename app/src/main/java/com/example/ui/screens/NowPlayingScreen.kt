@@ -31,9 +31,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.FormatListBulleted
-import androidx.compose.material.icons.automirrored.filled.HelpOutline
 import androidx.compose.material.icons.automirrored.filled.InsertDriveFile
-import androidx.compose.material.icons.automirrored.filled.KeyboardArrowRight
 import androidx.compose.material.icons.automirrored.filled.QueueMusic
 import androidx.compose.material.icons.filled.*
 import androidx.compose.material.icons.outlined.Shuffle
@@ -144,6 +142,7 @@ fun NowPlayingScreen(
     lyricsSyncOffsetMs: Long? = null,
     onFlushLyricsOffset: ((Long) -> Unit)? = null,
     isTranscribeTranslateEnabled: Boolean = false,
+    hasValidatedApiKey: Boolean? = null,
     audioTranscribeMode: String = "OFF",
     audioTranscribeTargetLang: String = "ta",
     isTranscribingLyrics: Boolean = false,
@@ -273,6 +272,12 @@ fun NowPlayingScreen(
             onDismissRequest = { showSearchLyricsDialog = false },
             size = AdaptiveDialogSize.WIDE
         ) { dialogMetrics, maxDialogWidth, maxDialogHeight ->
+            val lyricsBodyMaxHeight = dialogMetrics.proportionalDialogBodyMaxHeight(
+                fraction = if (dialogMetrics.isImeVisible) 0.44f else 0.56f,
+                reservedChromeDp = 228.dp,
+                minHeight = 88.dp,
+                maxHeight = 440.dp
+            )
             Surface(
                 shape = RoundedCornerShape(dialogMetrics.dialogCornerRadius),
                 color = dialogBg,
@@ -282,7 +287,7 @@ fun NowPlayingScreen(
                 modifier = Modifier
                     .widthIn(max = maxDialogWidth)
                     .fillMaxWidth()
-                    .heightIn(min = minOf(240.dp, maxDialogHeight), max = maxDialogHeight)
+                    .heightIn(min = minOf(200.dp, maxDialogHeight), max = maxDialogHeight)
                     .testTag("lyrics_online_search_dialog")
             ) {
                 Column(
@@ -290,7 +295,7 @@ fun NowPlayingScreen(
                         .fillMaxWidth()
                         .padding(
                             horizontal = dialogMetrics.dialogContentPadding,
-                            vertical = if (dialogMetrics.isShortScreen) 12.dp else 16.dp
+                            vertical = if (dialogMetrics.isShortScreen || dialogMetrics.isImeVisible) 12.dp else 16.dp
                         )
                 ) {
                     // Header
@@ -446,14 +451,14 @@ fun NowPlayingScreen(
                         modifier = Modifier
                             .fillMaxWidth()
                             .weight(1f, fill = false)
-                            .heightIn(min = 180.dp, max = 440.dp)
+                            .heightIn(min = minOf(120.dp, lyricsBodyMaxHeight), max = lyricsBodyMaxHeight)
                     ) {
                         when {
                             isSearchingLyrics -> {
                                 Column(
                                     modifier = Modifier
                                         .fillMaxWidth()
-                                        .height(200.dp),
+                                        .height(minOf(190.dp, lyricsBodyMaxHeight)),
                                     horizontalAlignment = Alignment.CenterHorizontally,
                                     verticalArrangement = Arrangement.Center
                                 ) {
@@ -475,7 +480,7 @@ fun NowPlayingScreen(
                                 Column(
                                     modifier = Modifier
                                         .fillMaxWidth()
-                                        .height(180.dp)
+                                        .height(minOf(170.dp, lyricsBodyMaxHeight))
                                         .padding(horizontal = 16.dp),
                                     horizontalAlignment = Alignment.CenterHorizontally,
                                     verticalArrangement = Arrangement.Center
@@ -1414,6 +1419,7 @@ fun NowPlayingScreen(
                             onCloseLyrics = { showLyricsView = false },
                             coroutineScope = coroutineScope,
                             isTranscribeTranslateEnabled = isTranscribeTranslateEnabled,
+                            hasValidatedApiKey = hasValidatedApiKey,
                             audioTranscribeMode = audioTranscribeMode,
                             audioTranscribeTargetLang = audioTranscribeTargetLang,
                             isTranscribingLyrics = isTranscribingLyrics,
@@ -1456,6 +1462,7 @@ fun NowPlayingScreen(
                             onCloseLyrics = { showLyricsView = false },
                             coroutineScope = coroutineScope,
                             isTranscribeTranslateEnabled = isTranscribeTranslateEnabled,
+                            hasValidatedApiKey = hasValidatedApiKey,
                             audioTranscribeMode = audioTranscribeMode,
                             audioTranscribeTargetLang = audioTranscribeTargetLang,
                             isTranscribingLyrics = isTranscribingLyrics,
@@ -1947,9 +1954,9 @@ fun NowPlayingScreen(
 
                             com.example.ui.components.NowPlayingCurrentLyricBanner(
                                 enabled = showCurrentLyricLineInNowPlaying,
-                                hasSufficientSpace = !adaptiveMetrics.isShortScreen &&
+                                hasSufficientSpace = adaptiveMetrics.usableHeightDp >= 550.dp &&
                                     !isDenseClassicOverlay &&
-                                    bentoContainerMaxHeight >= 590.dp,
+                                    bentoContainerMaxHeight >= 570.dp,
                                 currentLyrics = currentLyrics,
                                 positionMs = livePositionMs,
                                 playbackPositionFlow = playbackPositionFlow,
@@ -1960,7 +1967,8 @@ fun NowPlayingScreen(
                                 },
                                 inkColor = bentoInk,
                                 accentColor = Color.White,
-                                containerColor = pillBgColor,
+                                containerColor = Color.Transparent,
+                                style = com.example.ui.components.NowPlayingLyricBannerStyle.BORDERLESS_BOLD,
                                 modifier = Modifier.fillMaxWidth()
                             )
 
@@ -2459,6 +2467,7 @@ fun NowPlayingScreen(
                     onCloseLyrics = { showLyricsView = false },
                     coroutineScope = coroutineScope,
                     isTranscribeTranslateEnabled = isTranscribeTranslateEnabled,
+                    hasValidatedApiKey = hasValidatedApiKey,
                     audioTranscribeMode = audioTranscribeMode,
                     audioTranscribeTargetLang = audioTranscribeTargetLang,
                     isTranscribingLyrics = isTranscribingLyrics,
@@ -2500,6 +2509,7 @@ fun NowPlayingScreen(
                     onCloseLyrics = { showLyricsView = false },
                     coroutineScope = coroutineScope,
                     isTranscribeTranslateEnabled = isTranscribeTranslateEnabled,
+                    hasValidatedApiKey = hasValidatedApiKey,
                     audioTranscribeMode = audioTranscribeMode,
                     audioTranscribeTargetLang = audioTranscribeTargetLang,
                     isTranscribingLyrics = isTranscribingLyrics,
@@ -2707,6 +2717,7 @@ private fun LyricsPanelContent(
     onCloseLyrics: () -> Unit,
     coroutineScope: kotlinx.coroutines.CoroutineScope,
     isTranscribeTranslateEnabled: Boolean = false,
+    hasValidatedApiKey: Boolean? = null,
     audioTranscribeMode: String = "OFF",
     audioTranscribeTargetLang: String = "ta",
     isTranscribingLyrics: Boolean = false,
@@ -2725,6 +2736,11 @@ private fun LyricsPanelContent(
 ) {
     val livePositionState = playbackPositionFlow?.collectAsStateWithLifecycle(initialValue = positionMs)
     val context = LocalContext.current
+    val canUseGeminiLyrics = com.example.ui.screens.layouts.rememberResolvedGeminiLyricsReady(
+        isTranscribeTranslateEnabled = isTranscribeTranslateEnabled,
+        hasValidatedApiKey = hasValidatedApiKey,
+        refreshKey = Pair(song.id, showLyricsView)
+    )
     var syncOffsetMs by remember(song.id) {
         mutableLongStateOf(lyricsSyncOffsetMs ?: onGetLyricsOffset?.invoke(song.id) ?: 0L)
     }
@@ -2844,11 +2860,11 @@ private fun LyricsPanelContent(
                                 val sec = syncOffsetMs / 1000.0
                                 if (syncOffsetMs > 0) "Offset +${"%.1f".format(sec)}s" else "Offset ${"%.1f".format(sec)}s"
                             }
-                            Text(offsetText, fontSize = 12.sp, fontWeight = FontWeight.Bold)
+                            Text(offsetText, fontSize = 12.sp, fontWeight = FontWeight.Bold, maxLines = 1, softWrap = false)
                         }
                     }
 
-                    if (isTranscribeTranslateEnabled) {
+                    if (canUseGeminiLyrics) {
                         Surface(
                             onClick = {
                                 com.example.util.HapticUtils.performClickHaptic(context)
@@ -2858,7 +2874,9 @@ private fun LyricsPanelContent(
                             shape = CircleShape,
                             color = BentoPrimary.copy(alpha = 0.16f),
                             border = androidx.compose.foundation.BorderStroke(1.dp, BentoPrimary.copy(alpha = 0.4f)),
-                            modifier = Modifier.size(36.dp)
+                            modifier = Modifier
+                                .size(36.dp)
+                                .testTag("lyrics_transcribe_translate_button")
                         ) {
                             Box(contentAlignment = Alignment.Center) {
                                 Icon(
@@ -2876,7 +2894,7 @@ private fun LyricsPanelContent(
                         contentPadding = PaddingValues(horizontal = 8.dp, vertical = 4.dp),
                         colors = ButtonDefaults.textButtonColors(contentColor = BentoPrimary)
                     ) {
-                        Text(".LRC File", fontSize = 12.sp, fontWeight = FontWeight.Bold)
+                        Text(".LRC File", fontSize = 12.sp, fontWeight = FontWeight.Bold, maxLines = 1, softWrap = false)
                     }
 
                     if (!isLandscape) {
@@ -2986,15 +3004,17 @@ private fun LyricsPanelContent(
                             color = BentoTextPrimary,
                             modifier = Modifier.weight(1f)
                         )
-                        TextButton(
-                            onClick = {
-                                onClearTranscribeError()
-                                transcribeDialogInitialMode = if (hasLyrics) AudioTranscribeMode.TRANSLATE else AudioTranscribeMode.TRANSCRIBE
-                                showTranscribeDialog = true
-                            },
-                            contentPadding = PaddingValues(horizontal = 6.dp, vertical = 2.dp)
-                        ) {
-                            Text("Retry", fontSize = 11.sp, color = BentoPrimary, fontWeight = FontWeight.Bold)
+                        if (canUseGeminiLyrics) {
+                            TextButton(
+                                onClick = {
+                                    onClearTranscribeError()
+                                    transcribeDialogInitialMode = if (hasLyrics) AudioTranscribeMode.TRANSLATE else AudioTranscribeMode.TRANSCRIBE
+                                    showTranscribeDialog = true
+                                },
+                                contentPadding = PaddingValues(horizontal = 6.dp, vertical = 2.dp)
+                            ) {
+                                Text("Retry", fontSize = 11.sp, color = BentoPrimary, fontWeight = FontWeight.Bold)
+                            }
                         }
                         IconButton(
                             onClick = onClearTranscribeError,
@@ -3243,7 +3263,7 @@ private fun LyricsPanelContent(
                             ) {
                                 Icon(Icons.Default.Sync, contentDescription = "Sync to current line", tint = BentoOnPrimary, modifier = Modifier.size(16.dp))
                                 Spacer(modifier = Modifier.width(6.dp))
-                                Text("Sync", color = BentoOnPrimary, fontSize = 13.sp, fontWeight = FontWeight.Bold)
+                                Text("Sync", color = BentoOnPrimary, fontSize = 13.sp, fontWeight = FontWeight.Bold, maxLines = 1, softWrap = false)
                             }
 
                             // Offset option with icon represent alone
@@ -3303,7 +3323,9 @@ private fun LyricsPanelContent(
                                     text = "Search Lyrics",
                                     color = if (isDarkTheme) Color.White else Color(0xFF1E293B),
                                     fontSize = 13.sp,
-                                    fontWeight = FontWeight.Bold
+                                    fontWeight = FontWeight.Bold,
+                                    maxLines = 1,
+                                    softWrap = false
                                 )
                             }
                         }
@@ -3340,180 +3362,60 @@ private fun LyricsPanelContent(
                         }
                         item {
                             Spacer(modifier = Modifier.height(8.dp))
-                            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(horizontal = 8.dp),
+                                horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.CenterHorizontally),
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
                                 OutlinedButton(
                                     onClick = onPickLrcFile,
                                     border = androidx.compose.foundation.BorderStroke(1.dp, BentoPrimary.copy(alpha = 0.6f)),
-                                    colors = ButtonDefaults.outlinedButtonColors(contentColor = BentoPrimary)
+                                    colors = ButtonDefaults.outlinedButtonColors(contentColor = BentoPrimary),
+                                    contentPadding = PaddingValues(horizontal = 12.dp, vertical = 8.dp),
+                                    modifier = Modifier.weight(1f, fill = false)
                                 ) {
                                     Icon(Icons.AutoMirrored.Filled.InsertDriveFile, contentDescription = null, tint = BentoPrimary)
-                                    Spacer(modifier = Modifier.width(8.dp))
-                                    Text("Change or Pick .LRC", fontSize = 12.sp, color = BentoPrimary)
+                                    Spacer(modifier = Modifier.width(6.dp))
+                                    Text("Change or Pick .LRC", fontSize = 12.sp, color = BentoPrimary, maxLines = 1, softWrap = false, overflow = TextOverflow.Ellipsis)
                                 }
                                 OutlinedButton(
                                     onClick = onOpenSearchLyrics,
                                     border = androidx.compose.foundation.BorderStroke(1.dp, BentoPrimary.copy(alpha = 0.6f)),
-                                    colors = ButtonDefaults.outlinedButtonColors(contentColor = BentoPrimary)
+                                    colors = ButtonDefaults.outlinedButtonColors(contentColor = BentoPrimary),
+                                    contentPadding = PaddingValues(horizontal = 12.dp, vertical = 8.dp),
+                                    modifier = Modifier.weight(1f, fill = false)
                                 ) {
                                     Icon(Icons.Default.Search, contentDescription = null, tint = BentoPrimary)
-                                    Spacer(modifier = Modifier.width(8.dp))
-                                    Text("Search Online", fontSize = 12.sp, color = BentoPrimary)
+                                    Spacer(modifier = Modifier.width(6.dp))
+                                    Text("Search Online", fontSize = 12.sp, color = BentoPrimary, maxLines = 1, softWrap = false, overflow = TextOverflow.Ellipsis)
                                 }
                             }
                         }
                     }
                 } else {
-                    Column(
-                        modifier = Modifier
-                            .fillMaxSize()
-                            .verticalScroll(rememberScrollState())
-                            .padding(horizontal = 12.dp, vertical = 12.dp),
-                        horizontalAlignment = Alignment.CenterHorizontally,
-                        verticalArrangement = Arrangement.Center
-                    ) {
-                        if (currentLyrics?.source == "loading") {
-                            androidx.compose.material3.CircularProgressIndicator(
-                                color = BentoPrimary,
-                                modifier = Modifier.size(40.dp)
-                            )
-                            Spacer(modifier = Modifier.height(12.dp))
-                            Text(
-                                text = "Fetching Lyrics...",
-                                fontSize = 15.sp,
-                                fontWeight = FontWeight.SemiBold,
-                                color = BentoTextSecondary,
-                                textAlign = TextAlign.Center
-                            )
-                        } else {
-                            Icon(
-                                imageVector = Icons.Default.ChatBubbleOutline,
-                                contentDescription = null,
-                                tint = BentoPrimary,
-                                modifier = Modifier.size(38.dp)
-                            )
-                            Spacer(modifier = Modifier.height(8.dp))
-                            Text(
-                                text = "No lyrics found for this track",
-                                fontSize = 14.5.sp,
-                                fontWeight = FontWeight.SemiBold,
-                                color = if (isDarkTheme) BentoTextPrimary else Color(0xFF0F172A),
-                                textAlign = TextAlign.Center,
-                                modifier = Modifier.padding(horizontal = 12.dp)
-                            )
-                            Spacer(modifier = Modifier.height(6.dp))
-                            Text(
-                                text = "Try searching manually with the exact song name spelling, or add your Gemini API key in Settings → Audio & Sound to transcribe the audio and get lyrics in your desired language.",
-                                fontSize = 12.5.sp,
-                                lineHeight = 18.sp,
-                                fontWeight = FontWeight.Normal,
-                                color = if (isDarkTheme) BentoTextSecondary else Color(0xFF475569),
-                                textAlign = TextAlign.Center,
-                                modifier = Modifier
-                                    .widthIn(max = 360.dp)
-                                    .padding(horizontal = 10.dp)
-                            )
-                            Spacer(modifier = Modifier.height(14.dp))
-                            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                                Button(
-                                    onClick = onForceFetchLyrics,
-                                    colors = ButtonDefaults.buttonColors(
-                                        containerColor = if (isDarkTheme) BentoCardDarkPurple else Color(0xFFF1F5F9)
-                                    ),
-                                    border = androidx.compose.foundation.BorderStroke(1.dp, if (isDarkTheme) Color.Transparent else Color(0xFFCBD5E1))
-                                ) {
-                                    Icon(Icons.Default.CloudDownload, contentDescription = null, tint = if (isDarkTheme) BentoTextPrimary else Color(0xFF1E293B), modifier = Modifier.size(16.dp))
-                                    Spacer(modifier = Modifier.width(6.dp))
-                                    Text("Auto Fetch", fontSize = 12.sp, color = if (isDarkTheme) BentoTextPrimary else Color(0xFF1E293B))
-                                }
-                                Button(
-                                    onClick = onPickLrcFile,
-                                    colors = ButtonDefaults.buttonColors(
-                                        containerColor = if (isDarkTheme) BentoCardDarkPurple else Color(0xFFF1F5F9)
-                                    ),
-                                    border = androidx.compose.foundation.BorderStroke(1.dp, if (isDarkTheme) Color.Transparent else Color(0xFFCBD5E1))
-                                ) {
-                                    Icon(Icons.AutoMirrored.Filled.InsertDriveFile, contentDescription = null, tint = if (isDarkTheme) BentoTextPrimary else Color(0xFF1E293B), modifier = Modifier.size(16.dp))
-                                    Spacer(modifier = Modifier.width(6.dp))
-                                    Text("Local .LRC", fontSize = 12.sp, color = if (isDarkTheme) BentoTextPrimary else Color(0xFF1E293B))
-                                }
-                                Button(
-                                    onClick = onOpenSearchLyrics,
-                                    colors = ButtonDefaults.buttonColors(
-                                        containerColor = if (isDarkTheme) BentoCardDarkPurple else Color(0xFFF1F5F9)
-                                    ),
-                                    border = androidx.compose.foundation.BorderStroke(1.dp, if (isDarkTheme) Color.Transparent else Color(0xFFCBD5E1))
-                                ) {
-                                    Icon(Icons.Default.Search, contentDescription = null, tint = if (isDarkTheme) BentoTextPrimary else Color(0xFF1E293B), modifier = Modifier.size(16.dp))
-                                    Spacer(modifier = Modifier.width(6.dp))
-                                    Text("Search", fontSize = 12.sp, color = if (isDarkTheme) BentoTextPrimary else Color(0xFF1E293B))
-                                }
-                            }
-                            if (isTranscribeTranslateEnabled) {
-                                Spacer(modifier = Modifier.height(10.dp))
-                                Button(
-                                    onClick = {
-                                        transcribeDialogInitialMode = AudioTranscribeMode.TRANSCRIBE
-                                        showTranscribeDialog = true
-                                    },
-                                    shape = RoundedCornerShape(14.dp),
-                                    colors = ButtonDefaults.buttonColors(containerColor = BentoPrimary.copy(alpha = 0.18f)),
-                                    border = BorderStroke(1.dp, BentoPrimary)
-                                ) {
-                                    Icon(Icons.Default.GraphicEq, contentDescription = null, tint = BentoPrimary, modifier = Modifier.size(16.dp))
-                                    Spacer(modifier = Modifier.width(6.dp))
-                                    Text("Transcribe Audio (♪)", fontSize = 12.sp, color = BentoPrimary, fontWeight = FontWeight.Bold)
-                                }
-                            }
-                            Spacer(modifier = Modifier.height(12.dp))
-                            Surface(
-                                onClick = {
-                                    HapticUtils.performClickHaptic(context)
-                                    showApiKeyGuideDialog = true
-                                },
-                                shape = RoundedCornerShape(12.dp),
-                                color = BentoPrimary.copy(alpha = if (isDarkTheme) 0.14f else 0.09f),
-                                border = BorderStroke(1.dp, BentoPrimary.copy(alpha = 0.34f)),
-                                modifier = Modifier
-                                    .widthIn(max = 340.dp)
-                                    .fillMaxWidth()
-                                    .defaultMinSize(minHeight = 48.dp)
-                                    .testTag("lyrics_how_to_find_api_key_button")
-                            ) {
-                                Row(
-                                    modifier = Modifier
-                                        .fillMaxWidth()
-                                        .padding(horizontal = 12.dp, vertical = 10.dp),
-                                    verticalAlignment = Alignment.CenterVertically,
-                                    horizontalArrangement = Arrangement.SpaceBetween
-                                ) {
-                                    Row(
-                                        verticalAlignment = Alignment.CenterVertically,
-                                        horizontalArrangement = Arrangement.spacedBy(8.dp),
-                                        modifier = Modifier.weight(1f)
-                                    ) {
-                                        Icon(
-                                            imageVector = Icons.AutoMirrored.Filled.HelpOutline,
-                                            contentDescription = null,
-                                            tint = BentoPrimary,
-                                            modifier = Modifier.size(17.dp)
-                                        )
-                                        Text(
-                                            text = "How do I add / find my Gemini API key?",
-                                            fontSize = 12.5.sp,
-                                            fontWeight = FontWeight.SemiBold,
-                                            color = BentoPrimary
-                                        )
-                                    }
-                                    Icon(
-                                        imageVector = Icons.AutoMirrored.Filled.KeyboardArrowRight,
-                                        contentDescription = "Open API key instructions",
-                                        tint = BentoPrimary,
-                                        modifier = Modifier.size(18.dp)
-                                    )
-                                }
-                            }
-                        }
-                    }
+                    com.example.ui.screens.layouts.LyricsLoadingAndEmptyState(
+                        isLoading = currentLyrics?.source == "loading",
+                        canUseGeminiLyrics = canUseGeminiLyrics,
+                        emptyIcon = Icons.Default.ChatBubbleOutline,
+                        emptyIconSize = 38.dp,
+                        accentColor = BentoPrimary,
+                        primaryInk = if (isDarkTheme) BentoTextPrimary else Color(0xFF0F172A),
+                        secondaryInk = if (isDarkTheme) BentoTextSecondary else Color(0xFF475569),
+                        buttonSurfaceBg = if (isDarkTheme) BentoCardDarkPurple else Color(0xFFF1F5F9),
+                        buttonBorderColor = if (isDarkTheme) Color.Transparent else Color(0xFFCBD5E1),
+                        buttonInk = if (isDarkTheme) BentoTextPrimary else Color(0xFF1E293B),
+                        isDarkTheme = isDarkTheme,
+                        onForceFetchLyrics = onForceFetchLyrics,
+                        onPickLrcFile = onPickLrcFile,
+                        onOpenSearchLyrics = onOpenSearchLyrics,
+                        onOpenTranscribeDialog = {
+                            transcribeDialogInitialMode = AudioTranscribeMode.TRANSCRIBE
+                            showTranscribeDialog = true
+                        },
+                        onOpenApiKeyGuide = { showApiKeyGuideDialog = true }
+                    )
                 }
             } // Close else
         } // Close main Column

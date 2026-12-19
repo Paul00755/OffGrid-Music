@@ -80,7 +80,7 @@ private val SMART_PLAYLIST_PRESETS = listOf(
         label = "Unplayed Gems",
         defaultName = "Unplayed Gems",
         unplayedOnly = true,
-        maxTrackLimit = 50,
+        maxTrackLimit = 0,
         sortCriteria = "RECENTLY_ADDED"
     ),
     SmartPlaylistPreset(
@@ -159,14 +159,18 @@ fun SmartPlaylistCriteriaDialog(
             .map { it.key }
     }
 
-    // Extract artists sorted by track count descending
+    // Extract individual artists sorted by track count descending
     val availableArtists = remember(allSongs) {
         val counts = LinkedHashMap<String, Int>()
         allSongs.forEach { song ->
-            val artist = song.displayArtist.trim()
-            if (artist.isNotBlank() && !artist.equals("Unknown Artist", ignoreCase = true) && !artist.equals("<unknown>", ignoreCase = true)) {
-                val existingKey = counts.keys.firstOrNull { it.equals(artist, ignoreCase = true) } ?: artist
-                counts[existingKey] = (counts[existingKey] ?: 0) + 1
+            val rawArtist = song.displayArtist.trim()
+            if (!com.example.util.ArtistUtils.isUnknownArtist(rawArtist)) {
+                val individualArtists = com.example.util.ArtistUtils.splitArtists(rawArtist)
+                    .ifEmpty { listOf(rawArtist) }
+                individualArtists.forEach { artistName ->
+                    val existingKey = counts.keys.firstOrNull { it.equals(artistName, ignoreCase = true) } ?: artistName
+                    counts[existingKey] = (counts[existingKey] ?: 0) + 1
+                }
             }
         }
         counts.entries
@@ -270,6 +274,12 @@ fun SmartPlaylistCriteriaDialog(
 
     val metrics = LocalAdaptiveMetrics.current
     val sheetHorizontalPadding = metrics.dialogContentPadding
+    val sheetBodyMaxHeight = metrics.proportionalSheetBodyMaxHeight(
+        fraction = if (metrics.isImeVisible) 0.58f else 0.66f,
+        reservedChromeDp = 160.dp,
+        minHeight = 120.dp,
+        maxHeight = 540.dp
+    )
 
     ModalBottomSheet(
         onDismissRequest = onDismiss,
@@ -285,7 +295,7 @@ fun SmartPlaylistCriteriaDialog(
             modifier = Modifier
                 .fillMaxWidth()
                 .widthIn(max = metrics.sheetContentMaxWidth)
-                .heightIn(max = metrics.dialogMaxHeight)
+                .heightIn(max = metrics.sheetMaxHeight)
                 .navigationBarsPadding()
                 .imePadding()
                 .testTag("smart_playlist_criteria_dialog")
@@ -385,10 +395,10 @@ fun SmartPlaylistCriteriaDialog(
                 modifier = Modifier
                     .fillMaxWidth()
                     .weight(1f, fill = false)
-                    .heightIn(max = 540.dp)
+                    .heightIn(max = sheetBodyMaxHeight)
                     .verticalScroll(rememberScrollState())
-                    .padding(horizontal = 20.dp),
-                verticalArrangement = Arrangement.spacedBy(16.dp)
+                    .padding(horizontal = sheetHorizontalPadding),
+                verticalArrangement = Arrangement.spacedBy(if (metrics.isShortScreen || metrics.isImeVisible) 12.dp else 16.dp)
             ) {
                 // Quick Presets Row (Create Mode)
                 if (!isEditMode) {
@@ -427,6 +437,7 @@ fun SmartPlaylistCriteriaDialog(
                                         timeframeDays = preset.timeframeDays
                                         durationFilter = preset.durationFilter
                                         trackLimit = preset.maxTrackLimit
+                                        sortCriteria = preset.sortCriteria
                                     },
                                     shape = RoundedCornerShape(14.dp),
                                     color = if (isSelected) BentoPrimary.copy(alpha = 0.20f) else BentoCardSurface,
@@ -943,7 +954,10 @@ fun SmartPlaylistCriteriaDialog(
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .padding(horizontal = 20.dp, vertical = 14.dp),
+                    .padding(
+                        horizontal = sheetHorizontalPadding,
+                        vertical = if (metrics.isShortScreen || metrics.isImeVisible) 10.dp else 14.dp
+                    ),
                 horizontalArrangement = Arrangement.spacedBy(12.dp),
                 verticalAlignment = Alignment.CenterVertically
             ) {

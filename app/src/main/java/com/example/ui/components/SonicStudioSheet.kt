@@ -85,8 +85,23 @@ fun SonicStudioBottomSheet(
         )
     }
 
+    val metrics = LocalAdaptiveMetrics.current
+    val bookmarksListMaxHeight = metrics.proportionalSheetBodyMaxHeight(
+        fraction = 0.34f,
+        reservedChromeDp = 240.dp,
+        minHeight = 96.dp,
+        maxHeight = 180.dp
+    )
+    val dnaListMaxHeight = metrics.proportionalSheetBodyMaxHeight(
+        fraction = 0.42f,
+        reservedChromeDp = 220.dp,
+        minHeight = 110.dp,
+        maxHeight = 240.dp
+    )
+
     ModalBottomSheet(
         onDismissRequest = onDismiss,
+        sheetMaxWidth = metrics.sheetContentMaxWidth,
         containerColor = BentoCardSurface,
         scrimColor = Color.Black.copy(alpha = 0.68f),
         shape = RoundedCornerShape(topStart = 26.dp, topEnd = 26.dp)
@@ -94,8 +109,12 @@ fun SonicStudioBottomSheet(
         Column(
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(horizontal = 20.dp)
-                .padding(bottom = 28.dp)
+                .widthIn(max = metrics.sheetContentMaxWidth)
+                .heightIn(max = metrics.sheetMaxHeight)
+                .navigationBarsPadding()
+                .imePadding()
+                .padding(horizontal = metrics.horizontalPadding)
+                .padding(bottom = if (metrics.isShortScreen) 16.dp else 24.dp)
         ) {
             // Header
             Row(
@@ -734,7 +753,7 @@ fun SonicStudioBottomSheet(
                     LazyColumn(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .heightIn(max = 180.dp),
+                            .heightIn(max = bookmarksListMaxHeight),
                         verticalArrangement = Arrangement.spacedBy(6.dp)
                     ) {
                         items(songBookmarks, key = { it.id }) { bookmark ->
@@ -843,7 +862,7 @@ fun SonicStudioBottomSheet(
                 LazyColumn(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .heightIn(max = 240.dp),
+                        .heightIn(max = dnaListMaxHeight),
                     verticalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
                     items(dnaMatches, key = { "${it.song.id}_${it.song.path}" }) { match ->

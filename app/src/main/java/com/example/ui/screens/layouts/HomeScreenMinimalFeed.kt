@@ -11,6 +11,9 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.*
+import androidx.compose.material.icons.automirrored.filled.KeyboardArrowRight
+import androidx.compose.material.icons.automirrored.filled.QueueMusic
+import androidx.compose.ui.platform.testTag
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
@@ -84,6 +87,8 @@ fun HomeScreenMinimalFeed(
     onGoToArtist: ((Song) -> Unit)? = null,
     onOpenAlbum: ((String) -> Unit)? = null,
     onOpenArtist: ((String) -> Unit)? = null,
+    onOpenPreviousQueues: () -> Unit = {},
+    previousQueuesCount: Int = 0,
     modifier: Modifier = Modifier
 ) {
     val context = LocalContext.current
@@ -180,6 +185,64 @@ fun HomeScreenMinimalFeed(
                         }
                     }
 
+                    HorizontalDivider(thickness = 0.5.dp, color = BentoBorder.copy(alpha = 0.5f))
+                }
+            }
+
+            item(key = "minimal_previous_queues_action", contentType = "previous_queues_action") {
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clickable(onClick = onOpenPreviousQueues)
+                        .testTag("home_minimal_previous_queues_btn")
+                ) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 20.dp, vertical = 14.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(12.dp)
+                    ) {
+                        Icon(
+                            imageVector = Icons.AutoMirrored.Filled.QueueMusic,
+                            contentDescription = "Previous Queues",
+                            tint = BentoPrimary,
+                            modifier = Modifier.size(22.dp)
+                        )
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                text = "Previous Queues",
+                                style = MaterialTheme.typography.titleSmall,
+                                fontWeight = FontWeight.SemiBold,
+                                color = BentoTextPrimary,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                            Text(
+                                text = if (previousQueuesCount > 0) {
+                                    "$previousQueuesCount of 4 slots • Resume, playlist or M3U"
+                                } else {
+                                    "Queues A–D • Restore, playlist or export"
+                                },
+                                style = MaterialTheme.typography.bodySmall,
+                                color = BentoTextSecondary,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                        }
+                        Text(
+                            text = if (previousQueuesCount > 0) "$previousQueuesCount/4" else "A–D",
+                            style = MaterialTheme.typography.labelMedium,
+                            fontWeight = FontWeight.Bold,
+                            color = BentoPrimary
+                        )
+                        Icon(
+                            imageVector = Icons.AutoMirrored.Filled.KeyboardArrowRight,
+                            contentDescription = null,
+                            tint = BentoTextSecondary,
+                            modifier = Modifier.size(18.dp)
+                        )
+                    }
                     HorizontalDivider(thickness = 0.5.dp, color = BentoBorder.copy(alpha = 0.5f))
                 }
             }

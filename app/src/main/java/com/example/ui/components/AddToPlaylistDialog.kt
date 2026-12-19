@@ -427,10 +427,16 @@ fun AddToPlaylistDialog(
                         }
                     }
                 } else {
+                    val playlistListMaxHeight = metrics.proportionalDialogBodyMaxHeight(
+                        fraction = if (metrics.isImeVisible) 0.42f else 0.48f,
+                        reservedChromeDp = 220.dp,
+                        minHeight = 96.dp,
+                        maxHeight = 280.dp
+                    )
                     LazyColumn(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .heightIn(max = 280.dp),
+                            .heightIn(max = playlistListMaxHeight),
                         verticalArrangement = Arrangement.spacedBy(8.dp)
                     ) {
                         items(filteredPlaylists, key = { it.id }) { playlist ->

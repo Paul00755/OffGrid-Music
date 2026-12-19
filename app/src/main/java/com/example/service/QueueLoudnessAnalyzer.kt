@@ -330,6 +330,12 @@ class QueueLoudnessAnalyzer(private val context: Context) {
                 }
 
                 onTrackStartedAnalyzing(key, song)
+                if (isPlaying) {
+                    // Yield briefly before launching MediaCodec decode + storage seeks so ExoPlayer
+                    // fills its playback buffer uninterrupted during track starts and transitions.
+                    delay(if (idx == 0) 200L else 280L)
+                    if (!isActive) break
+                }
                 try {
                     val profile = analyzeSongWindows(song, signature) { isActive }
                     if (profile != null && isActive) {
@@ -342,7 +348,7 @@ class QueueLoudnessAnalyzer(private val context: Context) {
                 yield()
                 // Breather between uncached songs so playback decode & battery stay unaffected
                 if (idx < orderedWindow.lastIndex) {
-                    delay(60L)
+                    delay(140L)
                 }
             }
         }
@@ -476,8 +482,14 @@ class QueueLoudnessAnalyzer(private val context: Context) {
             var activeChannelCount = channelCount
             var activePcmEncoding = android.media.AudioFormat.ENCODING_PCM_16BIT
 
-            for (windowStartUs in windowStartsUs) {
+            for ((wIdx, windowStartUs) in windowStartsUs.withIndex()) {
                 if (!isStillActive()) return null
+                if (wIdx > 0) {
+                    // Brief cooperative pause between random-access seek windows so ExoPlayer audio
+                    // I/O and MediaCodec threads never starve during active playback.
+                    try { Thread.sleep(8L) } catch (_: InterruptedException) { return null }
+                    if (!isStillActive()) return null
+                }
                 extractor.seekTo(windowStartUs, MediaExtractor.SEEK_TO_CLOSEST_SYNC)
                 try {
                     codec.flush()

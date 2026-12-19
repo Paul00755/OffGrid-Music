@@ -290,6 +290,7 @@ class MainActivity : ComponentActivity() {
                     val currentLyrics by viewModel.currentLyrics.collectAsStateWithLifecycle()
                     val currentAudioRoute by viewModel.currentAudioRoute.collectAsStateWithLifecycle()
                     val castSessionState by viewModel.castSessionState.collectAsStateWithLifecycle()
+                    val dualVolumeState by viewModel.castManager.dualVolumeState.collectAsStateWithLifecycle()
                     val showCastSheet by viewModel.showCastSheet.collectAsStateWithLifecycle()
                     val openCastSheetInHelpMode by viewModel.openCastSheetInHelpMode.collectAsStateWithLifecycle()
                     val librarySortOption by viewModel.librarySortOption.collectAsStateWithLifecycle()
@@ -310,6 +311,8 @@ class MainActivity : ComponentActivity() {
                     val customDisplayName by viewModel.customDisplayName.collectAsStateWithLifecycle()
                     val showAuthScreen by viewModel.showAuthScreen.collectAsStateWithLifecycle()
                     val showAccountScreen by viewModel.showAccountScreen.collectAsStateWithLifecycle()
+                    val showPreviousQueues by viewModel.showPreviousQueues.collectAsStateWithLifecycle()
+                    val previousQueues by viewModel.previousQueues.collectAsStateWithLifecycle()
                     val authUiState by viewModel.authUiState.collectAsStateWithLifecycle()
                     val syncStatus by viewModel.syncStatus.collectAsStateWithLifecycle()
                     val signInSyncWorkflowState by viewModel.signInSyncWorkflowState.collectAsStateWithLifecycle()
@@ -433,6 +436,8 @@ class MainActivity : ComponentActivity() {
                             viewModel.closeAuthScreen()
                         } else if (showAccountScreen) {
                             viewModel.closeAccountScreen()
+                        } else if (showPreviousQueues) {
+                            viewModel.closePreviousQueues()
                         } else if (selectedPlaylistVal != null) {
                             viewModel.selectPlaylist(null)
                         } else if (selectedSmartVal != null) {
@@ -468,7 +473,7 @@ class MainActivity : ComponentActivity() {
                                 val currentTab = viewModel.selectedTab.value
                                 if (!viewModel.showSplash.value &&
                                     viewModel.isOnboardingCompleted.value &&
-                                    (currentTab == NavTab.HOME || currentTab == NavTab.LIBRARY)
+                                    (currentTab == NavTab.HOME || currentTab == NavTab.LIBRARY || currentTab == NavTab.PLAYLISTS)
                                 ) {
                                     viewModel.onScreenEnteredForAutoScan(currentTab.name)
                                     if (currentTab == NavTab.HOME) {
@@ -557,6 +562,7 @@ class MainActivity : ComponentActivity() {
                                 selectedPlaylist == null &&
                                 selectedSmartPlaylist == null &&
                                 !showAccountScreen &&
+                                !showPreviousQueues &&
                                 !showAuthScreen &&
                                 com.example.ui.theme.HomeScreenLayout.fromId(homeScreenLayout) == com.example.ui.theme.HomeScreenLayout.HERO_SPOTLIGHT
                             ) {
@@ -604,6 +610,7 @@ class MainActivity : ComponentActivity() {
                                             // & Account screen, but hide the bottom navigation bar (Home, Library, Playlists, Search)
                                             // while in the Settings screen or Account screen.
                                             val isSettingsOrAccountActive = showAccountScreen ||
+                                                showPreviousQueues ||
                                                 (selectedTab == NavTab.SETTINGS && selectedPlaylist == null && selectedSmartPlaylist == null)
                                             val shouldShowMiniPlayer = playbackState.currentSong != null && !showAuthScreen
                                             val shouldShowBottomNavBar = !showAuthScreen && !isSettingsOrAccountActive
@@ -653,6 +660,7 @@ class MainActivity : ComponentActivity() {
                                                     playbackState = playbackState,
                                                     onTabSelected = {
                                                         viewModel.closeAccountScreen()
+                                                        viewModel.closePreviousQueues()
                                                         viewModel.closeAuthScreen()
                                                         viewModel.closeArtistAbout()
                                                         viewModel.closeAlbumPage()
@@ -717,6 +725,78 @@ class MainActivity : ComponentActivity() {
                                                 onSignOut = { viewModel.signOut() },
                                                 onBackClick = { viewModel.closeAccountScreen() }
                                             )
+                                        } else if (showPreviousQueues) {
+                                            com.example.ui.screens.PreviousQueuesScreen(
+                                                previousQueues = previousQueues,
+                                                allSongs = allSongs,
+                                                allPlaylists = allPlaylists,
+                                                playbackState = playbackState,
+                                                onBackClick = { viewModel.closePreviousQueues() },
+                                                onRestoreQueue = { snapshot, resumeFromLastPosition ->
+                                                    viewModel.restorePreviousQueue(snapshot, resumeFromLastPosition) { result ->
+                                                        val msg = when {
+                                                            !result.success || result.restoredQueueSize <= 0 ->
+                                                                "No available songs to restore"
+                                                            result.skippedUnavailableCount > 0 ->
+                                                                "Restored ${result.restoredQueueSize} songs (${result.skippedUnavailableCount} unavailable skipped)"
+                                                            resumeFromLastPosition && result.restoredIndex >= 0 ->
+                                                                "Resumed ${snapshot.slotLabel} at track ${result.restoredIndex + 1}"
+                                                            else ->
+                                                                "Playing ${snapshot.slotLabel} from beginning"
+                                                        }
+                                                        android.widget.Toast.makeText(
+                                                            this@MainActivity,
+                                                            msg,
+                                                            android.widget.Toast.LENGTH_SHORT
+                                                        ).show()
+                                                    }
+                                                },
+                                                onMakePlaylist = { playlistName, snapshot ->
+                                                    viewModel.makePlaylistFromPreviousQueue(playlistName, snapshot) { playlistId, addedCount ->
+                                                        val msg = if (playlistId > 0L && addedCount > 0) {
+                                                            "Created playlist \"$playlistName\" ($addedCount songs)"
+                                                        } else {
+                                                            "No available songs to add to playlist"
+                                                        }
+                                                        android.widget.Toast.makeText(
+                                                            this@MainActivity,
+                                                            msg,
+                                                            android.widget.Toast.LENGTH_SHORT
+                                                        ).show()
+                                                    }
+                                                },
+                                                onPlaySongInQueue = { queue, index ->
+                                                    viewModel.playQueueAtIndex(
+                                                        queue = queue,
+                                                        startIndex = index,
+                                                        sourceContext = "PREVIOUS_QUEUE",
+                                                        forceShuffle = false
+                                                    )
+                                                },
+                                                onPlayNext = { viewModel.playNext(it) },
+                                                onAddToQueue = { viewModel.addToQueue(it) },
+                                                onFavoriteToggle = { viewModel.toggleFavorite(it) },
+                                                onAddSongToPlaylist = { playlistId, songId ->
+                                                    viewModel.addSongToPlaylist(playlistId, songId) { added ->
+                                                        val msg = if (added) "Added to playlist" else "Already in playlist"
+                                                        android.widget.Toast.makeText(
+                                                            this@MainActivity,
+                                                            msg,
+                                                            android.widget.Toast.LENGTH_SHORT
+                                                        ).show()
+                                                    }
+                                                },
+                                                onCreateNewPlaylist = { name -> viewModel.createPlaylist(name) },
+                                                onGetPlaylistsContainingSong = { viewModel.getPlaylistsContainingSong(it) },
+                                                onRemoveFromPlaylist = { playlistId, songId ->
+                                                    viewModel.removeSongFromPlaylist(playlistId, songId)
+                                                },
+                                                onEditTags = { songForTagEditing = it },
+                                                onGoToAlbum = { viewModel.openAlbumForSong(it) },
+                                                onGoToArtist = { viewModel.openArtistForSong(it) },
+                                                onDeleteSong = { song -> executeDeleteSong(song) },
+                                                onDeletePreviousQueue = { queueId -> viewModel.deletePreviousQueue(queueId) }
+                                            )
                                         } else if (currentPlaylist != null) {
                                             com.example.ui.screens.PlaylistDetailScreen(
                                                 playlist = currentPlaylist,
@@ -768,6 +848,18 @@ class MainActivity : ComponentActivity() {
                                             onGoToArtist = { viewModel.openArtistForSong(it) },
                                             onReorderSongs = { updatedSongs ->
                                                 viewModel.reorderPlaylistSongs(currentPlaylist.id, updatedSongs)
+                                            },
+                                            onPlayPlaylistNext = { songs ->
+                                                if (songs.isNotEmpty()) {
+                                                    viewModel.recordPlaylistPlay(currentPlaylist.id)
+                                                    viewModel.playbackManager.playNext(songs)
+                                                }
+                                            },
+                                            onAddPlaylistToQueue = { songs ->
+                                                if (songs.isNotEmpty()) {
+                                                    viewModel.recordPlaylistPlay(currentPlaylist.id)
+                                                    viewModel.playbackManager.addToQueue(songs)
+                                                }
                                             }
                                         )
                                     } else if (currentSmartPlaylist != null) {
@@ -810,7 +902,14 @@ class MainActivity : ComponentActivity() {
                                             onDeleteSong = { song -> executeDeleteSong(song) },
                                             onEditTags = { songForTagEditing = it },
                                             onGoToAlbum = { viewModel.openAlbumForSong(it) },
-                                            onGoToArtist = { viewModel.openArtistForSong(it) }
+                                            onGoToArtist = { viewModel.openArtistForSong(it) },
+                                            onPlayPlaylistNext = { songs ->
+                                                if (songs.isNotEmpty()) viewModel.playbackManager.playNext(songs)
+                                            },
+                                            onAddPlaylistToQueue = { songs ->
+                                                if (songs.isNotEmpty()) viewModel.playbackManager.addToQueue(songs)
+                                            },
+                                            onScreenEntered = { viewModel.onScreenEnteredForAutoScan("SMART_PLAYLIST") }
                                         )
                                     } else {
                                         when (selectedTab) {
@@ -872,7 +971,9 @@ class MainActivity : ComponentActivity() {
                                                 waveformStyle = homeWaveformStyle,
                                                 onSeekTo = { pos -> viewModel.seekTo(pos) },
                                                 castSessionState = castSessionState,
-                                                onOpenCastSheet = { openHelp -> viewModel.openCastSheet(openHelp) }
+                                                onOpenCastSheet = { openHelp -> viewModel.openCastSheet(openHelp) },
+                                                onOpenPreviousQueues = { viewModel.openPreviousQueues() },
+                                                previousQueuesCount = previousQueues.size
                                              )
                                             NavTab.LIBRARY -> LibraryScreen(
                                                 allSongs = allSongs,
@@ -983,7 +1084,8 @@ class MainActivity : ComponentActivity() {
                                                     onOpenSettings = { viewModel.openSettings() },
                                                     onReorderPlaylists = { viewModel.reorderPlaylists(it) },
                                                     onReorderSmartPlaylists = { viewModel.reorderSmartPlaylists(it) },
-                                                    playlistsLayout = playlistsLayout
+                                                    playlistsLayout = playlistsLayout,
+                                                    onScreenEntered = { viewModel.onScreenEnteredForAutoScan("PLAYLISTS") }
                                                 )
                                             }
                                             NavTab.SEARCH -> SearchScreen(
@@ -1028,6 +1130,7 @@ class MainActivity : ComponentActivity() {
                                                     artistChooserForSong != null ||
                                                     showAuthScreen ||
                                                     showAccountScreen ||
+                                                    showPreviousQueues ||
                                                     showStoragePermissionDialog
                                             )
                                             NavTab.FAVORITES -> FavoritesScreen(
@@ -1140,6 +1243,7 @@ class MainActivity : ComponentActivity() {
                                 val gesturePlaybackEnabled by viewModel.gesturePlaybackEnabled.collectAsStateWithLifecycle()
                                 val lyricsAutoScroll by viewModel.lyricsAutoScroll.collectAsStateWithLifecycle()
                                 val isTranscribeTranslateEnabled by viewModel.isTranscribeTranslateEnabled.collectAsStateWithLifecycle()
+                                val hasUserApiKey by viewModel.hasUserApiKey.collectAsStateWithLifecycle()
                                 val audioTranscribeMode by viewModel.audioTranscribeMode.collectAsStateWithLifecycle()
                                 val audioTranscribeTargetLang by viewModel.audioTranscribeTargetLang.collectAsStateWithLifecycle()
                                 val isTranscribingLyrics by viewModel.isTranscribingLyrics.collectAsStateWithLifecycle()
@@ -1237,6 +1341,7 @@ class MainActivity : ComponentActivity() {
                                     isSearchingLyrics = viewModel.isSearchingLyrics.collectAsState().value,
                                     onApplyLyricsCandidate = { viewModel.applySelectedLyrics(it) },
                                     isTranscribeTranslateEnabled = isTranscribeTranslateEnabled,
+                                    hasValidatedApiKey = hasUserApiKey,
                                     audioTranscribeMode = audioTranscribeMode,
                                     audioTranscribeTargetLang = audioTranscribeTargetLang,
                                     isTranscribingLyrics = isTranscribingLyrics,
@@ -1535,7 +1640,7 @@ class MainActivity : ComponentActivity() {
 
                             val activeUpdate = (updateCheckResult as? UpdateCheckResult.UpdateAvailable)?.takeIf { !it.isDismissed }
                             val isEligibleForUpdateDialog = forceShowUpdateDialog ||
-                                (selectedTab == NavTab.HOME && !showNowPlaying && !showAuthScreen && !showAccountScreen)
+                                (selectedTab == NavTab.HOME && !showNowPlaying && !showAuthScreen && !showAccountScreen && !showPreviousQueues)
                             if (activeUpdate != null && !showSplash && isOnboardingCompleted && isEligibleForUpdateDialog) {
                                 AppUpdateDialog(
                                     release = activeUpdate.release,
@@ -1569,6 +1674,56 @@ class MainActivity : ComponentActivity() {
                                     }
                                 )
                             }
+
+                            var isInteractingWithVolumeHud by remember { mutableStateOf(false) }
+                            LaunchedEffect(viewModel.castManager) {
+                                viewModel.castManager.setHostActivityForeground(
+                                    lifecycle.currentState.isAtLeast(androidx.lifecycle.Lifecycle.State.RESUMED)
+                                )
+                            }
+                            val isVolumeHudVisible = castSessionState.isConnected && dualVolumeState.hudVisible
+                            LaunchedEffect(
+                                isVolumeHudVisible,
+                                dualVolumeState.hudEventId,
+                                isInteractingWithVolumeHud
+                            ) {
+                                if (isVolumeHudVisible && !isInteractingWithVolumeHud) {
+                                    kotlinx.coroutines.delay(3800L)
+                                    viewModel.castManager.dismissDualVolumeHud()
+                                }
+                            }
+                            com.example.ui.components.CastVolumeHudOverlay(
+                                visible = isVolumeHudVisible,
+                                state = dualVolumeState,
+                                onSelectTargetMode = { mode ->
+                                    viewModel.castManager.setVolumeTargetMode(mode, showHud = true)
+                                },
+                                onSetTvVolume = { vol ->
+                                    viewModel.castManager.setRemoteVolume(vol)
+                                },
+                                onSetPhoneVolume = { vol ->
+                                    viewModel.castManager.setPhoneVolume(vol)
+                                },
+                                onToggleTvMute = {
+                                    viewModel.castManager.toggleTvMute(showHud = true)
+                                },
+                                onTogglePhoneMute = {
+                                    viewModel.castManager.togglePhoneMute(showHud = true)
+                                },
+                                onOpenSystemVolumePanel = {
+                                    viewModel.castManager.openSystemVolumePanel(this@MainActivity)
+                                },
+                                onInteractionChanged = { interacting ->
+                                    isInteractingWithVolumeHud = interacting
+                                    if (!interacting) {
+                                        viewModel.castManager.showDualVolumeHud()
+                                    }
+                                },
+                                onDismiss = {
+                                    isInteractingWithVolumeHud = false
+                                    viewModel.castManager.dismissDualVolumeHud()
+                                }
+                            )
                         }
                     }
 
@@ -1781,9 +1936,19 @@ class MainActivity : ComponentActivity() {
         super.onResume()
         isActivityAlive = true
         try {
+            com.example.cast.CastManager.activeInstance?.setHostActivityForeground(true)
+        } catch (_: Throwable) {}
+        try {
             com.example.service.PlaybackManager.activeInstance?.onAppForegroundStateChanged(true)
         } catch (_: Throwable) {}
         // No heavy scanning in onResume to prevent UI stutter and resource starvation
+    }
+
+    override fun onPause() {
+        try {
+            com.example.cast.CastManager.activeInstance?.setHostActivityForeground(false)
+        } catch (_: Throwable) {}
+        super.onPause()
     }
 
     private var lastScanTriggerTime = 0L
@@ -1897,15 +2062,21 @@ class MainActivity : ComponentActivity() {
         ) {
             return
         }
-        val observer = object : android.database.ContentObserver(android.os.Handler(android.os.Looper.getMainLooper())) {
+        val observerHandler = android.os.Handler(android.os.Looper.getMainLooper())
+        val observer = object : android.database.ContentObserver(observerHandler) {
             private var lastScanTime = 0L
-            override fun onChange(selfChange: Boolean, uri: Uri?) {
-                super.onChange(selfChange, uri)
+            private val pendingScanRunnable = Runnable {
                 val now = System.currentTimeMillis()
-                if (now - lastScanTime > 60000L) {
+                if (now - lastScanTime > 5000L) {
                     lastScanTime = now
                     triggerQuickScan(force = false)
                 }
+            }
+
+            override fun onChange(selfChange: Boolean, uri: Uri?) {
+                super.onChange(selfChange, uri)
+                observerHandler.removeCallbacks(pendingScanRunnable)
+                observerHandler.postDelayed(pendingScanRunnable, 1500L)
             }
         }
         try {
@@ -1965,13 +2136,27 @@ class MainActivity : ComponentActivity() {
             when (event.keyCode) {
                 android.view.KeyEvent.KEYCODE_VOLUME_UP -> {
                     if (event.action == android.view.KeyEvent.ACTION_DOWN) {
-                        cm.adjustRemoteVolume(0.05f)
+                        cm.handleHardwareVolumeKey(
+                            direction = 1,
+                            isRepeat = event.repeatCount > 0,
+                            showSystemUiForPhone = false
+                        )
                     }
                     return true
                 }
                 android.view.KeyEvent.KEYCODE_VOLUME_DOWN -> {
                     if (event.action == android.view.KeyEvent.ACTION_DOWN) {
-                        cm.adjustRemoteVolume(-0.05f)
+                        cm.handleHardwareVolumeKey(
+                            direction = -1,
+                            isRepeat = event.repeatCount > 0,
+                            showSystemUiForPhone = false
+                        )
+                    }
+                    return true
+                }
+                android.view.KeyEvent.KEYCODE_VOLUME_MUTE -> {
+                    if (event.action == android.view.KeyEvent.ACTION_DOWN && event.repeatCount == 0) {
+                        cm.toggleHardwareMute()
                     }
                     return true
                 }

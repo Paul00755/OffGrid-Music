@@ -404,6 +404,12 @@ fun TagEditorDialog(
                     }
 
                     // Embedded Lyrics Field
+                    val lyricsBoxMaxHeight = metrics.proportionalDialogBodyMaxHeight(
+                        fraction = 0.34f,
+                        reservedChromeDp = 240.dp,
+                        minHeight = 96.dp,
+                        maxHeight = 220.dp
+                    )
                     OutlinedTextField(
                         value = lyrics,
                         onValueChange = { lyrics = it },
@@ -412,7 +418,7 @@ fun TagEditorDialog(
                         leadingIcon = { Icon(Icons.Default.Lyrics, contentDescription = null, tint = BentoPrimary) },
                         modifier = Modifier
                             .fillMaxWidth()
-                            .heightIn(min = 120.dp, max = 220.dp),
+                            .heightIn(min = minOf(100.dp, lyricsBoxMaxHeight), max = lyricsBoxMaxHeight),
                         singleLine = false,
                         shape = RoundedCornerShape(12.dp),
                         colors = OutlinedTextFieldDefaults.colors(

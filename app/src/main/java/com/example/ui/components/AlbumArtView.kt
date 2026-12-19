@@ -21,6 +21,7 @@ import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
@@ -74,10 +75,16 @@ object ArtworkResolutionCache {
         }
     }
 
-    // Pre-decoded 128x128 RGB_565 ImageBitmap cache (~48MB max, holds ~750+ song thumbnails in RAM for 0ms synchronous rendering)
     private val thumbnailBitmapCache = object : android.util.LruCache<String, androidx.compose.ui.graphics.ImageBitmap>(48 * 1024 * 1024) {
         override fun sizeOf(key: String, value: androidx.compose.ui.graphics.ImageBitmap): Int {
             return (value.width * value.height * 2).coerceAtLeast(1024)
+        }
+    }
+
+    // Card-resolution ARGB_8888 ImageBitmap cache (~32MB max, holds ~30+ sharp <=512px covers for Home/Album cards)
+    private val cardBitmapCache = object : android.util.LruCache<String, Pair<String?, androidx.compose.ui.graphics.ImageBitmap>>(32 * 1024 * 1024) {
+        override fun sizeOf(key: String, value: Pair<String?, androidx.compose.ui.graphics.ImageBitmap>): Int {
+            return (value.second.width * value.second.height * 4).coerceAtLeast(1024)
         }
     }
 
@@ -96,6 +103,8 @@ object ArtworkResolutionCache {
 
     @Volatile
     private var activePreloadJob: Job? = null
+    @Volatile
+    private var activeCardPreloadJob: Job? = null
     @Volatile
     private var activeWarmAllJob: Job? = null
 
@@ -217,7 +226,171 @@ object ArtworkResolutionCache {
         }
     }
 
-    private val fullResBitmapCache = android.util.LruCache<String, androidx.compose.ui.graphics.ImageBitmap>(16)
+    private val fullResBitmapCache = android.util.LruCache<String, Pair<String?, androidx.compose.ui.graphics.ImageBitmap>>(16)
+
+    private fun matchesSongCacheKey(cacheKey: String, songId: Long, identity: String): Boolean {
+        return cacheKey == identity ||
+            cacheKey == "id:$songId" ||
+            cacheKey.startsWith("id:$songId:") ||
+            cacheKey.startsWith("id:$songId|")
+    }
+
+    private fun isMediaStoreAlbumArtUri(uriStr: String): Boolean {
+        return uriStr.startsWith("content://media/", ignoreCase = true) && (
+            uriStr.contains("/audio/albumart", ignoreCase = true) ||
+                uriStr.contains("/audio/albums", ignoreCase = true) ||
+                uriStr.endsWith("/albumart", ignoreCase = true)
+            )
+    }
+
+    private fun scaleBitmapPreservingAspect(
+        bmp: android.graphics.Bitmap,
+        maxDimPx: Int,
+        recycleSource: Boolean
+    ): android.graphics.Bitmap {
+        val w = bmp.width
+        val h = bmp.height
+        if (w <= maxDimPx && h <= maxDimPx) return bmp
+        val maxSide = maxOf(w, h).coerceAtLeast(1)
+        val scale = maxDimPx.toFloat() / maxSide.toFloat()
+        val dstW = (w * scale).toInt().coerceAtLeast(1)
+        val dstH = (h * scale).toInt().coerceAtLeast(1)
+        return try {
+            val safeSource = if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.O &&
+                bmp.config == android.graphics.Bitmap.Config.HARDWARE
+            ) {
+                bmp.copy(android.graphics.Bitmap.Config.ARGB_8888, false) ?: bmp
+            } else {
+                bmp
+            }
+            val scaled = android.graphics.Bitmap.createScaledBitmap(safeSource, dstW, dstH, true)
+            if (safeSource !== bmp && safeSource !== scaled) {
+                safeSource.recycle()
+            }
+            if (recycleSource && scaled !== bmp) {
+                bmp.recycle()
+            }
+            scaled
+        } catch (_: Throwable) {
+            bmp
+        }
+    }
+
+    private fun decodeBitmapForTarget(
+        context: Context,
+        uriStr: String,
+        sampleTargetPx: Int,
+        preferredConfig: android.graphics.Bitmap.Config,
+        maxOutputPx: Int? = null
+    ): android.graphics.Bitmap? {
+        val rawBmp = if (uriStr.startsWith("file://")) {
+            val filePath = android.net.Uri.parse(uriStr).path ?: return null
+            val f = File(filePath)
+            if (!f.exists() || f.length() < 256L) return null
+            val bounds = android.graphics.BitmapFactory.Options().apply { inJustDecodeBounds = true }
+            android.graphics.BitmapFactory.decodeFile(filePath, bounds)
+            if (bounds.outWidth <= 0 || bounds.outHeight <= 0) return null
+            val sample = ArtworkManager.calculateInSampleSize(bounds, sampleTargetPx, sampleTargetPx)
+            val decodeOpts = android.graphics.BitmapFactory.Options().apply {
+                inSampleSize = sample
+                inPreferredConfig = preferredConfig
+            }
+            android.graphics.BitmapFactory.decodeFile(filePath, decodeOpts)
+        } else if (uriStr.startsWith("content://") && !isMediaStoreAlbumArtUri(uriStr)) {
+            ArtworkManager.decodeBitmapFromUri(context, uriStr, sampleTargetPx)
+        } else {
+            null
+        }
+        if (rawBmp == null || rawBmp.isRecycled) return null
+        return if (maxOutputPx != null && (rawBmp.width > maxOutputPx || rawBmp.height > maxOutputPx)) {
+            scaleBitmapPreservingAspect(rawBmp, maxOutputPx, recycleSource = true)
+        } else {
+            rawBmp
+        }
+    }
+
+    private fun emitThumbnailSignal(songId: Long, identity: String) {
+        val stamp = nextVersionStamp()
+        val knownPath = trackArtworkPathById[songId]
+        val knownIdentity = if (!knownPath.isNullOrBlank()) trackIdentity(songId, knownPath) else null
+        thumbnailUpdateFlows.computeIfAbsent(identity) { kotlinx.coroutines.flow.MutableStateFlow(0L) }.value = stamp
+        thumbnailUpdateFlows.computeIfAbsent("id:$songId") { kotlinx.coroutines.flow.MutableStateFlow(0L) }.value = stamp
+        if (knownIdentity != null && knownIdentity != identity) {
+            thumbnailUpdateFlows.computeIfAbsent(knownIdentity) { kotlinx.coroutines.flow.MutableStateFlow(0L) }.value = stamp
+        }
+    }
+
+    fun getCardBitmap(
+        songId: Long,
+        path: String? = null,
+        uriStr: String? = null
+    ): androidx.compose.ui.graphics.ImageBitmap? {
+        if (songId <= 0L) return null
+        val identity = trackIdentity(songId, path)
+        val knownPath = trackArtworkPathById[songId]
+        val knownIdentity = if (!knownPath.isNullOrBlank()) trackIdentity(songId, knownPath) else null
+        val mayUseIdFallback = path.isNullOrBlank() || knownPath == null || knownPath == normalizedTrackPath(path)
+        return synchronized(cardBitmapCache) {
+            val entry = cardBitmapCache.get(identity)
+                ?: (if (path.isNullOrBlank() && knownIdentity != null) cardBitmapCache.get(knownIdentity) else null)
+                ?: (if (mayUseIdFallback) cardBitmapCache.get("id:$songId") else null)
+            entry?.takeIf { uriStr.isNullOrBlank() || it.first.isNullOrBlank() || it.first == uriStr }?.second
+        }
+    }
+
+    fun putCardBitmap(
+        songId: Long,
+        imageBitmap: androidx.compose.ui.graphics.ImageBitmap,
+        path: String? = null,
+        uriStr: String? = null
+    ) {
+        if (songId <= 0L) return
+        val identity = trackIdentity(songId, path)
+        if (!path.isNullOrBlank()) {
+            trackArtworkPathById.putIfAbsent(songId, normalizedTrackPath(path))
+        }
+        var changed = false
+        synchronized(cardBitmapCache) {
+            val prev = cardBitmapCache.get(identity)
+            changed = prev?.second !== imageBitmap || (uriStr != null && prev.first != uriStr)
+            cardBitmapCache.put(identity, uriStr to imageBitmap)
+        }
+        if (changed) {
+            emitThumbnailSignal(songId, identity)
+        }
+    }
+
+    fun decodeAndCacheCardBitmap(
+        context: Context,
+        songId: Long,
+        uriStr: String,
+        path: String? = null,
+        forceReplace: Boolean = false
+    ): androidx.compose.ui.graphics.ImageBitmap? {
+        if (songId <= 0L || uriStr.isBlank()) return null
+        if (!forceReplace) {
+            getCardBitmap(songId, path, uriStr)?.let { return it }
+        }
+        return try {
+            val bmp = decodeBitmapForTarget(
+                context = context,
+                uriStr = uriStr,
+                sampleTargetPx = 384,
+                preferredConfig = android.graphics.Bitmap.Config.ARGB_8888,
+                maxOutputPx = 512
+            )
+            if (bmp != null && !bmp.isRecycled) {
+                val imgBmp = bmp.asImageBitmap()
+                putCardBitmap(songId, imgBmp, path, uriStr)
+                if (getThumbnailBitmap(songId, path) == null) {
+                    cacheDecodedBitmapAsThumbnail(songId, bmp, path)
+                }
+                imgBmp
+            } else null
+        } catch (_: Throwable) {
+            null
+        }
+    }
 
     fun getFullResBitmap(
         songId: Long,
@@ -226,14 +399,14 @@ object ArtworkResolutionCache {
     ): androidx.compose.ui.graphics.ImageBitmap? {
         if (songId <= 0L) return null
         val identity = trackIdentity(songId, path)
+        val knownPath = trackArtworkPathById[songId]
+        val knownIdentity = if (!knownPath.isNullOrBlank()) trackIdentity(songId, knownPath) else null
+        val mayUseIdFallback = path.isNullOrBlank() || knownPath == null || knownPath == normalizedTrackPath(path)
         return synchronized(fullResBitmapCache) {
-            if (!uriStr.isNullOrBlank()) {
-                fullResBitmapCache.get("${identity}|$uriStr")
-                    ?: fullResBitmapCache.get("id:$songId|$uriStr")
-            } else {
-                fullResBitmapCache.get(identity)
-                    ?: fullResBitmapCache.get("id:$songId")
-            }
+            val entry = fullResBitmapCache.get(identity)
+                ?: (if (path.isNullOrBlank() && knownIdentity != null) fullResBitmapCache.get(knownIdentity) else null)
+                ?: (if (mayUseIdFallback) fullResBitmapCache.get("id:$songId") else null)
+            entry?.takeIf { uriStr.isNullOrBlank() || it.first.isNullOrBlank() || it.first == uriStr }?.second
         }
     }
 
@@ -245,17 +418,13 @@ object ArtworkResolutionCache {
     ) {
         if (songId <= 0L) return
         val identity = trackIdentity(songId, path)
-        synchronized(fullResBitmapCache) {
-            fullResBitmapCache.put(identity, imageBitmap)
-            fullResBitmapCache.put("id:$songId", imageBitmap)
-            if (!uriStr.isNullOrBlank()) {
-                fullResBitmapCache.put("${identity}|$uriStr", imageBitmap)
-                fullResBitmapCache.put("id:$songId|$uriStr", imageBitmap)
-            }
+        if (!path.isNullOrBlank()) {
+            trackArtworkPathById.putIfAbsent(songId, normalizedTrackPath(path))
         }
-        val stamp = nextVersionStamp()
-        thumbnailUpdateFlows.computeIfAbsent(identity) { kotlinx.coroutines.flow.MutableStateFlow(0L) }.value = stamp
-        thumbnailUpdateFlows.computeIfAbsent("id:$songId") { kotlinx.coroutines.flow.MutableStateFlow(0L) }.value = stamp
+        synchronized(fullResBitmapCache) {
+            fullResBitmapCache.put(identity, uriStr to imageBitmap)
+        }
+        emitThumbnailSignal(songId, identity)
     }
 
     fun decodeAndCacheFullResBitmap(
@@ -270,23 +439,13 @@ object ArtworkResolutionCache {
             getFullResBitmap(songId, path, uriStr)?.let { return it }
         }
         return try {
-            val bmp = if (uriStr.startsWith("file://")) {
-                val filePath = android.net.Uri.parse(uriStr).path ?: return null
-                val f = File(filePath)
-                if (!f.exists() || f.length() < 256L) return null
-                val bounds = android.graphics.BitmapFactory.Options().apply { inJustDecodeBounds = true }
-                android.graphics.BitmapFactory.decodeFile(filePath, bounds)
-                val sample = ArtworkManager.calculateInSampleSize(bounds, 1200, 1200)
-                val decodeOpts = android.graphics.BitmapFactory.Options().apply {
-                    inSampleSize = sample
-                    inPreferredConfig = android.graphics.Bitmap.Config.ARGB_8888
-                }
-                android.graphics.BitmapFactory.decodeFile(filePath, decodeOpts)
-            } else if (uriStr.startsWith("content://") && !uriStr.contains("audio/albumart")) {
-                ArtworkManager.decodeBitmapFromUri(context, uriStr, 1200)
-            } else {
-                null
-            }
+            val bmp = decodeBitmapForTarget(
+                context = context,
+                uriStr = uriStr,
+                sampleTargetPx = 1200,
+                preferredConfig = android.graphics.Bitmap.Config.ARGB_8888,
+                maxOutputPx = null
+            )
             if (bmp != null && !bmp.isRecycled) {
                 val imgBmp = bmp.asImageBitmap()
                 putFullResBitmap(songId, imgBmp, path, uriStr)
@@ -308,7 +467,7 @@ object ArtworkResolutionCache {
         if (songId <= 0L || sourceBitmap.isRecycled) return null
         return try {
             val thumbBmp = if (sourceBitmap.width > 160 || sourceBitmap.height > 160) {
-                android.graphics.Bitmap.createScaledBitmap(sourceBitmap, 128, 128, true)
+                scaleBitmapPreservingAspect(sourceBitmap, maxDimPx = 144, recycleSource = false)
             } else {
                 sourceBitmap
             }
@@ -323,7 +482,7 @@ object ArtworkResolutionCache {
     fun isSupportedArtworkUriSyntax(uriStr: String?): Boolean {
         if (uriStr.isNullOrBlank()) return false
         if (uriStr.startsWith("file://")) return true
-        if (uriStr.startsWith("content://")) return !uriStr.contains("audio/albumart")
+        if (uriStr.startsWith("content://")) return !isMediaStoreAlbumArtUri(uriStr)
         return uriStr.startsWith("http://") || uriStr.startsWith("https://")
     }
 
@@ -334,7 +493,7 @@ object ArtworkResolutionCache {
             return ArtworkManager.isValidCompleteImageFile(filePath?.let(::File))
         }
         if (uriStr.startsWith("content://")) {
-            return !uriStr.contains("audio/albumart")
+            return !isMediaStoreAlbumArtUri(uriStr)
         }
         return uriStr.startsWith("http://") || uriStr.startsWith("https://")
     }
@@ -472,35 +631,14 @@ object ArtworkResolutionCache {
             getThumbnailBitmap(songId, path)?.let { return it }
         }
         return try {
-            val bmp = if (uriStr.startsWith("file://")) {
-                val filePath = android.net.Uri.parse(uriStr).path ?: return null
-                val f = File(filePath)
-                if (!f.exists() || f.length() < 256L) return null
-                val bounds = android.graphics.BitmapFactory.Options().apply { inJustDecodeBounds = true }
-                android.graphics.BitmapFactory.decodeFile(filePath, bounds)
-                val sample = ArtworkManager.calculateInSampleSize(bounds, 128, 128)
-                val decodeOpts = android.graphics.BitmapFactory.Options().apply {
-                    inSampleSize = sample
-                    inPreferredConfig = android.graphics.Bitmap.Config.RGB_565
-                }
-                android.graphics.BitmapFactory.decodeFile(filePath, decodeOpts)
-            } else if (uriStr.startsWith("content://") && !uriStr.contains("audio/albumart")) {
-                ArtworkManager.decodeBitmapFromUri(context, uriStr, 128)
-            } else {
-                null
-            }
-            if (bmp != null && !bmp.isRecycled) {
-                val compactBmp = if (bmp.width > 128 || bmp.height > 128) {
-                    try {
-                        val scaled = android.graphics.Bitmap.createScaledBitmap(bmp, 112, 112, true)
-                        if (scaled !== bmp) bmp.recycle()
-                        scaled
-                    } catch (_: Throwable) {
-                        bmp
-                    }
-                } else {
-                    bmp
-                }
+            val compactBmp = decodeBitmapForTarget(
+                context = context,
+                uriStr = uriStr,
+                sampleTargetPx = 144,
+                preferredConfig = android.graphics.Bitmap.Config.RGB_565,
+                maxOutputPx = 144
+            )
+            if (compactBmp != null && !compactBmp.isRecycled) {
                 val imgBmp = compactBmp.asImageBitmap()
                 putThumbnailBitmap(songId, imgBmp, path)
                 if (!path.isNullOrBlank()) {
@@ -602,7 +740,7 @@ object ArtworkResolutionCache {
                 if (!isActive) return@launch
                 if (song.id <= 0L) continue
                 val existingUri = getMemory(song.id, song.path)
-                    ?: song.artworkUri?.takeIf { it.isNotBlank() && !it.contains("audio/albumart") }
+                    ?: song.artworkUri?.takeIf { it.isNotBlank() && !isMediaStoreAlbumArtUri(it) }
                 if (!existingUri.isNullOrBlank()) {
                     cacheArtwork(song.id, song.path, existingUri)
                     if (decodedCount < 600 && getThumbnailBitmap(song.id, song.path) == null) {
@@ -681,45 +819,13 @@ object ArtworkResolutionCache {
     }
 
     private fun decodeAndCacheThumbnailFromFileUri(
+        context: Context,
         songId: Long,
         uriStr: String,
         path: String? = null
     ): androidx.compose.ui.graphics.ImageBitmap? {
         if (songId <= 0L || !uriStr.startsWith("file://")) return null
-        return try {
-            val filePath = android.net.Uri.parse(uriStr).path ?: return null
-            val f = File(filePath)
-            if (!f.exists() || f.length() < 256L) return null
-            val bounds = android.graphics.BitmapFactory.Options().apply { inJustDecodeBounds = true }
-            android.graphics.BitmapFactory.decodeFile(filePath, bounds)
-            val sample = ArtworkManager.calculateInSampleSize(bounds, 128, 128)
-            val decodeOpts = android.graphics.BitmapFactory.Options().apply {
-                inSampleSize = sample
-                inPreferredConfig = android.graphics.Bitmap.Config.RGB_565
-            }
-            val bmp = android.graphics.BitmapFactory.decodeFile(filePath, decodeOpts)
-            if (bmp != null && !bmp.isRecycled) {
-                val compactBmp = if (bmp.width > 128 || bmp.height > 128) {
-                    try {
-                        val scaled = android.graphics.Bitmap.createScaledBitmap(bmp, 112, 112, true)
-                        if (scaled !== bmp) bmp.recycle()
-                        scaled
-                    } catch (_: Throwable) {
-                        bmp
-                    }
-                } else {
-                    bmp
-                }
-                val imgBmp = compactBmp.asImageBitmap()
-                putThumbnailBitmap(songId, imgBmp, path)
-                if (!path.isNullOrBlank()) {
-                    putThumbnailBitmap(songId, imgBmp, null)
-                }
-                imgBmp
-            } else null
-        } catch (_: Throwable) {
-            null
-        }
+        return decodeAndCacheThumbnail(context, songId, uriStr, path, forceReplace = true)
     }
 
     fun notifyArtworkChanged(
@@ -734,15 +840,29 @@ object ArtworkResolutionCache {
         val knownIdentity = if (!knownPath.isNullOrBlank()) trackIdentity(songId, knownPath) else null
         synchronized(fullResBitmapCache) {
             fullResBitmapCache.snapshot().keys
-                .filter { it.startsWith(identity) || it.startsWith("id:$songId") }
+                .filter { matchesSongCacheKey(it, songId, identity) }
                 .forEach(fullResBitmapCache::remove)
+        }
+        synchronized(cardBitmapCache) {
+            cardBitmapCache.snapshot().keys
+                .filter { matchesSongCacheKey(it, songId, identity) }
+                .forEach(cardBitmapCache::remove)
         }
         if (!newArtworkUri.isNullOrBlank()) {
             cacheArtwork(songId, path, newArtworkUri)
             if (path.isNullOrBlank()) manualCoverCache[songId] = newArtworkUri
             if (newArtworkUri.startsWith("file://")) {
                 if (!preserveThumbnailCache || getThumbnailBitmap(songId, path) == null) {
-                    decodeAndCacheThumbnailFromFileUri(songId, newArtworkUri, path)
+                    val ctx = com.example.service.PlaybackManager.activeInstance?.context
+                    if (ctx != null) {
+                        decodeAndCacheThumbnailFromFileUri(ctx, songId, newArtworkUri, path)
+                    } else {
+                        decodeBitmapForTargetNoContext(newArtworkUri)?.let { bmp ->
+                            val imgBmp = bmp.asImageBitmap()
+                            putThumbnailBitmap(songId, imgBmp, path)
+                            if (!path.isNullOrBlank()) putThumbnailBitmap(songId, imgBmp, null)
+                        }
+                    }
                 }
             } else if (!preserveThumbnailCache) {
                 synchronized(thumbnailBitmapCache) {
@@ -772,7 +892,12 @@ object ArtworkResolutionCache {
             manualCoverCache.remove(songId)
         }
         manualPathCache.clear()
-        preloadedKeys.removeIf { it.startsWith("art_id:$songId") || it.startsWith("art_thumb_id:$songId") || it.startsWith("art_full_id:$songId") }
+        preloadedKeys.removeIf {
+            it.startsWith("art_id:$songId") ||
+                it.startsWith("art_thumb_id:$songId:") ||
+                it.startsWith("art_card_id:$songId:") ||
+                it.startsWith("art_full_id:$songId:")
+        }
         try {
             ArtworkManager.invalidateNotificationArtwork(songId, path)
         } catch (_: Throwable) {}
@@ -862,10 +987,114 @@ object ArtworkResolutionCache {
         }
         synchronized(fullResBitmapCache) {
             fullResBitmapCache.snapshot().keys
-                .filter { it.startsWith(key) || it.startsWith("id:$songId") }
+                .filter { matchesSongCacheKey(it, songId, key) }
                 .forEach(fullResBitmapCache::remove)
         }
+        synchronized(cardBitmapCache) {
+            cardBitmapCache.snapshot().keys
+                .filter { matchesSongCacheKey(it, songId, key) }
+                .forEach(cardBitmapCache::remove)
+        }
         failedLookupAt.remove(key)
+    }
+
+    private fun decodeBitmapForTargetNoContext(uriStr: String): android.graphics.Bitmap? {
+        if (!uriStr.startsWith("file://")) return null
+        return try {
+            val filePath = android.net.Uri.parse(uriStr).path ?: return null
+            val f = File(filePath)
+            if (!f.exists() || f.length() < 256L) return null
+            val bounds = android.graphics.BitmapFactory.Options().apply { inJustDecodeBounds = true }
+            android.graphics.BitmapFactory.decodeFile(filePath, bounds)
+            if (bounds.outWidth <= 0 || bounds.outHeight <= 0) return null
+            val sample = ArtworkManager.calculateInSampleSize(bounds, 144, 144)
+            val decodeOpts = android.graphics.BitmapFactory.Options().apply {
+                inSampleSize = sample
+                inPreferredConfig = android.graphics.Bitmap.Config.RGB_565
+            }
+            val raw = android.graphics.BitmapFactory.decodeFile(filePath, decodeOpts) ?: return null
+            scaleBitmapPreservingAspect(raw, 144, recycleSource = true)
+        } catch (_: Throwable) {
+            null
+        }
+    }
+
+    private suspend fun resolveOrExtractArtworkUri(
+        appCtx: Context,
+        song: Song
+    ): String? {
+        var uri = getMemory(song.id, song.path)
+        if (uri == null) {
+            uri = getOrCheckDisk(appCtx, song.id, song.path)
+                ?: song.artworkUri?.takeIf { isKnownValidLocalUri(it) }
+                ?: if (shouldAttemptArtworkLookup(song.id, song.path)) ArtworkManager.getOrExtractArtworkUri(
+                    context = appCtx,
+                    songId = song.id,
+                    filePath = song.path,
+                    albumId = song.albumId,
+                    albumName = song.displayAlbum
+                ) else null
+            if (!uri.isNullOrBlank()) cacheArtwork(song.id, song.path, uri)
+        }
+        return uri
+    }
+
+    fun preloadCardArtwork(
+        context: Context,
+        songs: List<Song>
+    ) {
+        if (songs.isEmpty()) return
+        val snapshot = songs.toList()
+        activeCardPreloadJob?.cancel()
+        activeCardPreloadJob = preloaderScope.launch {
+            val appCtx = context.applicationContext
+            ensureDiskIndexWarm(appCtx)
+            val imageLoader = coil.Coil.imageLoader(appCtx)
+            for (song in snapshot) {
+                if (!isActive) break
+                if (song.id <= 0L) continue
+
+                var uri = resolveOrExtractArtworkUri(appCtx, song)
+                if (!uri.isNullOrBlank()) {
+                    val isManualArt = com.example.util.ManualTagStore.isArtworkManuallyEdited(appCtx, song.id, song.path)
+                    if (!isManualArt) {
+                        val upgraded = ArtworkManager.upgradeEmbeddedArtworkToFullResIfNeeded(
+                            context = appCtx,
+                            songId = song.id,
+                            filePath = song.path,
+                            currentUri = uri
+                        )
+                        if (!upgraded.isNullOrBlank()) {
+                            uri = upgraded
+                            cacheArtwork(song.id, song.path, upgraded)
+                        }
+                    }
+                    val cardBmp = getCardBitmap(song.id, song.path, uri)
+                        ?: decodeAndCacheCardBitmap(appCtx, song.id, uri, song.path)
+                    if (cardBmp == null && (uri.startsWith("http://") || uri.startsWith("https://"))) {
+                        val identity = trackIdentity(song.id, song.path)
+                        val version = getSongArtworkVersion(song.id, song.path)
+                        val cacheKey = "art_card_${identity}_${uri.hashCode()}_$version"
+                        if (preloadedKeys.add(cacheKey)) {
+                            try {
+                                val request = ImageRequest.Builder(appCtx)
+                                    .data(uri)
+                                    .memoryCacheKey(cacheKey)
+                                    .diskCacheKey(cacheKey)
+                                    .size(512, 512)
+                                    .precision(coil.size.Precision.INEXACT)
+                                    .bitmapConfig(android.graphics.Bitmap.Config.ARGB_8888)
+                                    .memoryCachePolicy(coil.request.CachePolicy.ENABLED)
+                                    .diskCachePolicy(coil.request.CachePolicy.ENABLED)
+                                    .allowHardware(true)
+                                    .build()
+                                imageLoader.enqueue(request)
+                            } catch (_: Throwable) {}
+                        }
+                    }
+                }
+            }
+        }
     }
 
     val cache: MutableMap<Long, String> = object : AbstractMutableMap<Long, String>() {
@@ -913,19 +1142,7 @@ object ArtworkResolutionCache {
                 if (!isActive) break
                 if (song.id <= 0L) continue
 
-                var uri = getMemory(song.id, song.path)
-                if (uri == null) {
-                    uri = getOrCheckDisk(appCtx, song.id, song.path)
-                        ?: song.artworkUri?.takeIf { isKnownValidLocalUri(it) }
-                        ?: if (shouldAttemptArtworkLookup(song.id, song.path)) ArtworkManager.getOrExtractArtworkUri(
-                            context = appCtx,
-                            songId = song.id,
-                            filePath = song.path,
-                            albumId = song.albumId,
-                            albumName = song.displayAlbum
-                        ) else null
-                    if (!uri.isNullOrBlank()) cacheArtwork(song.id, song.path, uri)
-                }
+                val uri = resolveOrExtractArtworkUri(appCtx, song)
 
                 if (!uri.isNullOrBlank()) {
                     val thumb = getThumbnailBitmap(song.id, song.path)
@@ -1154,18 +1371,19 @@ object ArtworkResolutionCache {
                 val valid = if (cached.startsWith("file://")) {
                     val filePath = try { android.net.Uri.parse(cached).path } catch (_: Exception) { null }
                     ArtworkManager.isValidCompleteImageFile(filePath?.let(::File))
-                } else !cached.startsWith("content://") || !cached.contains("audio/albumart")
+                } else !cached.startsWith("content://") || !isMediaStoreAlbumArtUri(cached)
                 if (valid) return cached
                 invalidateTrack(song.id, song.path, cached)
             }
         }
 
-        // A Room reference tied to this song path wins over ID-only legacy cache entries.
-        if (!song.artworkUri.isNullOrBlank()) {
+        val songArtIsLowPriorityThumb = isLowPriorityThumbnailUri(song.artworkUri)
+        // A Room reference tied to this song path wins over ID-only legacy cache entries (unless it points to a non-manual .thumbnail).
+        if (!song.artworkUri.isNullOrBlank() && !songArtIsLowPriorityThumb) {
             val valid = if (song.artworkUri.startsWith("file://")) {
                 val filePath = try { android.net.Uri.parse(song.artworkUri).path } catch (_: Exception) { null }
                 ArtworkManager.isValidCompleteImageFile(filePath?.let(::File))
-            } else song.artworkUri.startsWith("content://") && !song.artworkUri.contains("audio/albumart")
+            } else song.artworkUri.startsWith("content://") && !isMediaStoreAlbumArtUri(song.artworkUri)
             if (valid) {
                 cacheArtwork(song.id, song.path, song.artworkUri)
                 return song.artworkUri
@@ -1176,7 +1394,7 @@ object ArtworkResolutionCache {
             val valid = if (cached.startsWith("file://")) {
                 val filePath = try { android.net.Uri.parse(cached).path } catch (_: Exception) { null }
                 ArtworkManager.isValidCompleteImageFile(filePath?.let(::File))
-            } else !cached.startsWith("content://") || !cached.contains("audio/albumart")
+            } else !cached.startsWith("content://") || !isMediaStoreAlbumArtUri(cached)
             if (valid) return cached
             invalidateTrack(song.id, song.path, cached)
         }
@@ -1195,8 +1413,15 @@ object ArtworkResolutionCache {
             albumId = song.albumId,
             albumName = song.displayAlbum
         )
-        if (!extracted.isNullOrBlank()) cacheArtwork(song.id, song.path, extracted)
-        return extracted
+        if (!extracted.isNullOrBlank()) {
+            cacheArtwork(song.id, song.path, extracted)
+            return extracted
+        }
+        if (songArtIsLowPriorityThumb && isKnownValidLocalUri(song.artworkUri)) {
+            cacheArtwork(song.id, song.path, song.artworkUri!!)
+            return song.artworkUri
+        }
+        return null
     }
 
     fun invalidate(songId: Long) {
@@ -1205,8 +1430,12 @@ object ArtworkResolutionCache {
                 .forEach(thumbnailBitmapCache::remove)
         }
         synchronized(fullResBitmapCache) {
-            fullResBitmapCache.snapshot().keys.filter { it.startsWith("id:$songId") }
+            fullResBitmapCache.snapshot().keys.filter { it.startsWith("id:$songId:") || it == "id:$songId" || it.startsWith("id:$songId|") }
                 .forEach(fullResBitmapCache::remove)
+        }
+        synchronized(cardBitmapCache) {
+            cardBitmapCache.snapshot().keys.filter { it.startsWith("id:$songId:") || it == "id:$songId" || it.startsWith("id:$songId|") }
+                .forEach(cardBitmapCache::remove)
         }
         synchronized(trackArtworkCache) {
             trackArtworkCache.snapshot().keys.filter { it.startsWith("id:$songId:") || it == "id:$songId" }
@@ -1218,7 +1447,12 @@ object ArtworkResolutionCache {
         songArtworkVersions.keys.removeIf { it.startsWith("id:$songId:") || it == "id:$songId" }
         failedLookupAt.keys.removeIf { it.startsWith("id:$songId:") || it == "id:$songId" }
         manualPathCache.clear()
-        preloadedKeys.removeIf { it.startsWith("art_id:$songId") || it.startsWith("art_thumb_id:$songId") || it.startsWith("art_full_id:$songId") }
+        preloadedKeys.removeIf {
+            it.startsWith("art_id:$songId") ||
+                it.startsWith("art_thumb_id:$songId:") ||
+                it.startsWith("art_card_id:$songId:") ||
+                it.startsWith("art_full_id:$songId:")
+        }
         try {
             val ctx = com.example.service.PlaybackManager.activeInstance?.context
             if (ctx != null) {
@@ -1236,6 +1470,9 @@ object ArtworkResolutionCache {
         }
         synchronized(fullResBitmapCache) {
             fullResBitmapCache.evictAll()
+        }
+        synchronized(cardBitmapCache) {
+            cardBitmapCache.evictAll()
         }
         synchronized(trackArtworkCache) { trackArtworkCache.evictAll() }
         cache.clear()
@@ -1272,13 +1509,29 @@ val ARTWORK_GRADIENTS = listOf(
 
 private val PRECOMPUTED_ARTWORK_BRUSHES = ARTWORK_GRADIENTS.map { Brush.linearGradient(it) }
 
+private data class DecodedArtworkBundle(
+    val uri: String,
+    val thumb: androidx.compose.ui.graphics.ImageBitmap?,
+    val card: androidx.compose.ui.graphics.ImageBitmap?,
+    val fullRes: androidx.compose.ui.graphics.ImageBitmap?
+)
+
+private fun isLowPriorityThumbnailUri(uri: String?): Boolean {
+    if (uri.isNullOrBlank()) return false
+    val normalized = uri.replace("%5C", "/", ignoreCase = true)
+        .replace("%5c", "/")
+        .replace('\\', '/')
+    return normalized.contains("/.thumbnail", ignoreCase = true)
+}
+
 @Composable
 fun AlbumArtView(
     song: Song?,
     modifier: Modifier = Modifier,
     cornerRadius: Int = 12,
     showTitleOverlay: Boolean = false,
-    forceHighResOnline: Boolean = false
+    forceHighResOnline: Boolean = false,
+    preferSharpCardArtwork: Boolean = false
 ) {
     val context = LocalContext.current
     val prefsRepo = remember(context) {
@@ -1291,7 +1544,10 @@ fun AlbumArtView(
 
     val isHighResPreferred = preferHighResSetting
     val isCacheEnabled = cacheAlbumArtSetting && cacheSongArtSetting
-    val isThumbnail = !forceHighResOnline
+    var requiresCardBySize by remember { mutableStateOf(false) }
+    val isFullRes = forceHighResOnline
+    val isCardRes = !forceHighResOnline && (preferSharpCardArtwork || requiresCardBySize)
+    val isThumbnailOnly = !isFullRes && !isCardRes
 
     val songId = song?.id ?: 0L
     val songPath = song?.path
@@ -1320,15 +1576,21 @@ fun AlbumArtView(
     }
     val songArtwork = song?.artworkUri?.takeIf { it.isNotBlank() }
 
-    // 0ms synchronous lookup of pre-decoded ImageBitmap for thumbnails
+    // 0ms synchronous lookup of pre-decoded ImageBitmaps for thumbnail, card, and full-res tiers
     val initialThumbBmp = remember(trackKey, artworkVersion, perSongArtworkSignal, perSongThumbSignal, songArtwork) {
         if (songId > 0L) {
             ArtworkResolutionCache.getThumbnailBitmap(songId, song?.path)
                 ?: ArtworkResolutionCache.getThumbnailBitmap(songId, null)
         } else null
     }
-    val initialFullResBmp = remember(trackKey, artworkVersion, perSongArtworkSignal, isThumbnail, songArtwork) {
-        if (!isThumbnail && songId > 0L) {
+    val initialCardBmp = remember(trackKey, artworkVersion, perSongArtworkSignal, perSongThumbSignal, isCardRes, isFullRes, songArtwork) {
+        if ((isCardRes || isFullRes) && songId > 0L) {
+            ArtworkResolutionCache.getCardBitmap(songId, song?.path)
+                ?: ArtworkResolutionCache.getCardBitmap(songId, null)
+        } else null
+    }
+    val initialFullResBmp = remember(trackKey, artworkVersion, perSongArtworkSignal, perSongThumbSignal, isFullRes, isCardRes, songArtwork) {
+        if ((isFullRes || isCardRes) && songId > 0L) {
             ArtworkResolutionCache.getFullResBitmap(songId, song?.path)
                 ?: ArtworkResolutionCache.getFullResBitmap(songId, null)
         } else null
@@ -1336,6 +1598,9 @@ fun AlbumArtView(
 
     var resolvedThumbBmp by remember(trackKey) {
         mutableStateOf(initialThumbBmp)
+    }
+    var resolvedCardBmp by remember(trackKey) {
+        mutableStateOf(initialCardBmp)
     }
     var resolvedFullResBmp by remember(trackKey) {
         mutableStateOf(initialFullResBmp)
@@ -1348,16 +1613,26 @@ fun AlbumArtView(
     if (initialThumbBmp != null && resolvedThumbBmp !== initialThumbBmp) {
         resolvedThumbBmp = initialThumbBmp
     }
+    if (initialCardBmp != null && resolvedCardBmp !== initialCardBmp) {
+        resolvedCardBmp = initialCardBmp
+    }
     if (initialFullResBmp != null && resolvedFullResBmp !== initialFullResBmp) {
         resolvedFullResBmp = initialFullResBmp
     }
 
-    val initialUri = remember(trackKey, songArtwork, artworkVersion, perSongArtworkSignal, perSongThumbSignal, isThumbnail) {
+    val initialUri = remember(trackKey, songArtwork, artworkVersion, perSongArtworkSignal, perSongThumbSignal, isThumbnailOnly) {
         if (song == null || songId == 0L) return@remember null
         val mem = ArtworkResolutionCache.getMemory(songId, song.path)?.takeIf {
             ArtworkResolutionCache.isSupportedArtworkUriSyntax(it)
         }
         if (artworkVersion > 0L && !mem.isNullOrBlank()) {
+            return@remember mem
+        }
+        val songArtIsLowPriorityThumbOrRemote = isLowPriorityThumbnailUri(songArtwork) ||
+            songArtwork?.startsWith("http://") == true ||
+            songArtwork?.startsWith("https://") == true
+        val memIsLocalFile = mem?.startsWith("file://") == true && !isLowPriorityThumbnailUri(mem)
+        if (songArtIsLowPriorityThumbOrRemote && memIsLocalFile) {
             return@remember mem
         }
         if (!songArtwork.isNullOrBlank() && ArtworkResolutionCache.isSupportedArtworkUriSyntax(songArtwork)) {
@@ -1366,7 +1641,7 @@ fun AlbumArtView(
         if (!mem.isNullOrBlank()) {
             return@remember mem
         }
-        if (!isThumbnail) {
+        if (!isThumbnailOnly) {
             ArtworkResolutionCache.getOrCheckDisk(context, songId, song.path)?.takeIf {
                 ArtworkResolutionCache.isSupportedArtworkUriSyntax(it)
             }
@@ -1382,13 +1657,15 @@ fun AlbumArtView(
         if (initialThumbBmp != null) {
             resolvedThumbBmp = initialThumbBmp
         }
-        if (!isThumbnail) {
+        if (isCardRes || isFullRes) {
+            resolvedCardBmp = initialCardBmp
             resolvedFullResBmp = initialFullResBmp
         }
         if (!initialUri.isNullOrBlank()) {
             resolvedArtworkUri = initialUri
         } else if (songArtwork == null && ArtworkResolutionCache.getMemory(songId, songPath) == null) {
             resolvedThumbBmp = null
+            resolvedCardBmp = null
             resolvedFullResBmp = null
             resolvedArtworkUri = null
         }
@@ -1419,15 +1696,23 @@ fun AlbumArtView(
         }
     }
 
+    val hasTargetTierBitmap = when {
+        isFullRes -> resolvedFullResBmp != null
+        isCardRes -> (resolvedFullResBmp ?: resolvedCardBmp) != null
+        else -> resolvedThumbBmp != null
+    }
     val needsBackgroundWork = song != null && songId > 0L &&
-        (!isThumbnail || resolvedThumbBmp == null || resolvedArtworkUri.isNullOrBlank() || needsHighResUpgrade)
+        (!isThumbnailOnly || !hasTargetTierBitmap || resolvedArtworkUri.isNullOrBlank() || needsHighResUpgrade)
 
-    var localDecodeAttempted by remember(trackKey, resolvedArtworkUri, artworkVersion, perSongArtworkSignal) { mutableStateOf(false) }
+    var localDecodeAttempted by remember(trackKey, resolvedArtworkUri, artworkVersion, perSongArtworkSignal, isCardRes, isFullRes) {
+        mutableStateOf(false)
+    }
 
     if (needsBackgroundWork && song != null && songId > 0L) {
         LaunchedEffect(
             trackKey,
-            isThumbnail,
+            isFullRes,
+            isCardRes,
             isHighResPreferred,
             isCacheEnabled,
             songArtwork,
@@ -1439,26 +1724,38 @@ fun AlbumArtView(
             songAlbumKey
         ) {
             val currentSongSnapshot = song
-            if (isThumbnail && resolvedArtworkUri.isNullOrBlank() && resolvedThumbBmp == null) {
+            if (isThumbnailOnly && resolvedArtworkUri.isNullOrBlank() && resolvedThumbBmp == null) {
                 // Tiny yield when URI is not yet in memory so items flung past at 120Hz cancel before touching disk I/O
                 kotlinx.coroutines.delay(12L)
                 if (!isActive || latestTrackKey != trackKey) return@LaunchedEffect
             }
-            // Step 1: Resolve local/cached artwork URI, thumbnail bitmap, and (for Now Playing) full-res bitmap
-            val fastTriple = withContext(Dispatchers.IO) {
+            // Step 1: Resolve local/cached artwork URI, thumbnail bitmap, and card/full-res bitmap
+            val fastBundle = withContext(Dispatchers.IO) {
                 if (!isActive || currentSongSnapshot.trackIdentityKey != latestTrackKey) return@withContext null
                 val latestMem = ArtworkResolutionCache.getMemory(songId, currentSongSnapshot.path)?.takeIf {
                     ArtworkResolutionCache.isKnownValidLocalUri(it)
                 }
+                val isManualArt = com.example.util.ManualTagStore.isArtworkManuallyEdited(context, songId, currentSongSnapshot.path)
+                val songArtIsLowPriorityThumbOrRemote = !isManualArt && (
+                    songArtwork?.contains("/.thumbnail") == true ||
+                        songArtwork?.startsWith("http://") == true ||
+                        songArtwork?.startsWith("https://") == true
+                    )
+                val latestLocalFileMem = latestMem?.takeIf { it.startsWith("file://") && !it.contains("/.thumbnail") }
                 var candidateUri = if (artworkVersion > 0L && !latestMem.isNullOrBlank()) {
                     latestMem
+                } else if (songArtIsLowPriorityThumbOrRemote && !latestLocalFileMem.isNullOrBlank()) {
+                    latestLocalFileMem
                 } else {
                     songArtwork?.takeIf { ArtworkResolutionCache.isKnownValidLocalUri(it) }
                         ?: resolvedArtworkUri?.takeIf { ArtworkResolutionCache.isKnownValidLocalUri(it) }
                         ?: latestMem
                 }
-                if (candidateUri.isNullOrBlank()) {
-                    candidateUri = ArtworkResolutionCache.getAuthoritativeArtwork(context, currentSongSnapshot, isHighResPreferred)
+                if (candidateUri.isNullOrBlank() || (!isManualArt && candidateUri.contains("/.thumbnail"))) {
+                    val auth = ArtworkResolutionCache.getAuthoritativeArtwork(context, currentSongSnapshot, isHighResPreferred)
+                    if (!auth.isNullOrBlank()) {
+                        candidateUri = auth
+                    }
                 }
                 if (!candidateUri.isNullOrBlank()) {
                     var decodedThumb = ArtworkResolutionCache.getThumbnailBitmap(songId, currentSongSnapshot.path)
@@ -1489,16 +1786,27 @@ fun AlbumArtView(
                     }
                     if (!candidateUri.isNullOrBlank()) {
                         ArtworkResolutionCache.cacheArtwork(songId, currentSongSnapshot.path, candidateUri)
-                        val decodedFullRes = if (!isThumbnail) {
-                            ArtworkResolutionCache.getFullResBitmap(songId, currentSongSnapshot.path)
-                                ?: ArtworkResolutionCache.decodeAndCacheFullResBitmap(
+                        val decodedFullRes = if (isFullRes || isCardRes) {
+                            ArtworkResolutionCache.getFullResBitmap(songId, currentSongSnapshot.path, candidateUri)
+                                ?: if (isFullRes) {
+                                    ArtworkResolutionCache.decodeAndCacheFullResBitmap(
+                                        context = context,
+                                        songId = songId,
+                                        uriStr = candidateUri,
+                                        path = currentSongSnapshot.path
+                                    )
+                                } else null
+                        } else null
+                        val decodedCard = if (isCardRes && decodedFullRes == null) {
+                            ArtworkResolutionCache.getCardBitmap(songId, currentSongSnapshot.path, candidateUri)
+                                ?: ArtworkResolutionCache.decodeAndCacheCardBitmap(
                                     context = context,
                                     songId = songId,
                                     uriStr = candidateUri,
                                     path = currentSongSnapshot.path
                                 )
                         } else null
-                        Triple(candidateUri, decodedThumb, decodedFullRes)
+                        DecodedArtworkBundle(candidateUri, decodedThumb, decodedCard, decodedFullRes)
                     } else null
                 } else {
                     null
@@ -1508,26 +1816,29 @@ fun AlbumArtView(
             if (!isActive || latestTrackKey != trackKey) return@LaunchedEffect
 
             localDecodeAttempted = true
-            if (fastTriple != null) {
-                if (resolvedArtworkUri != fastTriple.first) {
-                    resolvedArtworkUri = fastTriple.first
+            if (fastBundle != null) {
+                if (resolvedArtworkUri != fastBundle.uri) {
+                    resolvedArtworkUri = fastBundle.uri
                 }
-                if (fastTriple.second != null) {
-                    resolvedThumbBmp = fastTriple.second
+                if (fastBundle.thumb != null) {
+                    resolvedThumbBmp = fastBundle.thumb
                 }
-                if (!isThumbnail && fastTriple.third != null) {
-                    resolvedFullResBmp = fastTriple.third
+                if (fastBundle.card != null) {
+                    resolvedCardBmp = fastBundle.card
                 }
-                // Step 2: For full-res views (Now Playing / Hero Spotlight), upgrade embedded artwork in the background
+                if (fastBundle.fullRes != null) {
+                    resolvedFullResBmp = fastBundle.fullRes
+                }
+                // Step 2: For card/full-res views (or non-manual .thumbnail files), upgrade embedded artwork in the background
                 // if the cached file was previously a low-res thumbnail or lower-dimension copy
-                if (!isThumbnail) {
-                    val upgradedTriple = withContext(Dispatchers.IO) {
+                if (!isThumbnailOnly || fastBundle.uri.contains("/.thumbnail")) {
+                    val upgradedBundle = withContext(Dispatchers.IO) {
                         if (!isActive || currentSongSnapshot.trackIdentityKey != latestTrackKey) return@withContext null
                         val upUri = ArtworkManager.upgradeEmbeddedArtworkToFullResIfNeeded(
                             context = context,
                             songId = songId,
                             filePath = currentSongSnapshot.path,
-                            currentUri = fastTriple.first
+                            currentUri = fastBundle.uri
                         )
                         if (!upUri.isNullOrBlank()) {
                             val upThumb = ArtworkResolutionCache.decodeAndCacheThumbnail(
@@ -1537,25 +1848,39 @@ fun AlbumArtView(
                                 path = currentSongSnapshot.path,
                                 forceReplace = true
                             )
-                            val upFullRes = ArtworkResolutionCache.getFullResBitmap(songId, currentSongSnapshot.path)
-                                ?: ArtworkResolutionCache.decodeAndCacheFullResBitmap(
+                            val upFullRes = if (isFullRes) {
+                                ArtworkResolutionCache.getFullResBitmap(songId, currentSongSnapshot.path, upUri)
+                                    ?: ArtworkResolutionCache.decodeAndCacheFullResBitmap(
+                                        context = context,
+                                        songId = songId,
+                                        uriStr = upUri,
+                                        path = currentSongSnapshot.path,
+                                        forceReplace = true
+                                    )
+                            } else null
+                            val upCard = if (isCardRes) {
+                                ArtworkResolutionCache.decodeAndCacheCardBitmap(
                                     context = context,
                                     songId = songId,
                                     uriStr = upUri,
                                     path = currentSongSnapshot.path,
                                     forceReplace = true
                                 )
-                            Triple(upUri, upThumb, upFullRes)
+                            } else null
+                            DecodedArtworkBundle(upUri, upThumb, upCard, upFullRes)
                         } else null
                     }
-                    if (isActive && latestTrackKey == trackKey && upgradedTriple != null) {
-                        ArtworkResolutionCache.cacheArtwork(songId, currentSongSnapshot.path, upgradedTriple.first)
-                        resolvedArtworkUri = upgradedTriple.first
-                        if (upgradedTriple.second != null) {
-                            resolvedThumbBmp = upgradedTriple.second
+                    if (isActive && latestTrackKey == trackKey && upgradedBundle != null) {
+                        ArtworkResolutionCache.cacheArtwork(songId, currentSongSnapshot.path, upgradedBundle.uri)
+                        resolvedArtworkUri = upgradedBundle.uri
+                        if (upgradedBundle.thumb != null) {
+                            resolvedThumbBmp = upgradedBundle.thumb
                         }
-                        if (upgradedTriple.third != null) {
-                            resolvedFullResBmp = upgradedTriple.third
+                        if (upgradedBundle.card != null) {
+                            resolvedCardBmp = upgradedBundle.card
+                        }
+                        if (upgradedBundle.fullRes != null) {
+                            resolvedFullResBmp = upgradedBundle.fullRes
                         }
                     }
                 }
@@ -1588,22 +1913,35 @@ fun AlbumArtView(
                 if (onlinePair.second != null) {
                     resolvedThumbBmp = onlinePair.second
                 }
-                if (!isThumbnail) {
-                    val fullBmp = withContext(Dispatchers.IO) {
-                        ArtworkResolutionCache.getFullResBitmap(songId, currentSongSnapshot.path)
-                            ?: ArtworkResolutionCache.decodeAndCacheFullResBitmap(
+                if (!isThumbnailOnly) {
+                    val decodedPair = withContext(Dispatchers.IO) {
+                        val full = if (isFullRes) {
+                            ArtworkResolutionCache.getFullResBitmap(songId, currentSongSnapshot.path)
+                                ?: ArtworkResolutionCache.decodeAndCacheFullResBitmap(
+                                    context = context,
+                                    songId = songId,
+                                    uriStr = onlinePair.first,
+                                    path = currentSongSnapshot.path,
+                                    forceReplace = true
+                                )
+                        } else null
+                        val card = if (isCardRes) {
+                            ArtworkResolutionCache.decodeAndCacheCardBitmap(
                                 context = context,
                                 songId = songId,
                                 uriStr = onlinePair.first,
                                 path = currentSongSnapshot.path,
                                 forceReplace = true
                             )
+                        } else null
+                        card to full
                     }
-                    if (isActive && latestTrackKey == trackKey && fullBmp != null) {
-                        resolvedFullResBmp = fullBmp
+                    if (isActive && latestTrackKey == trackKey) {
+                        if (decodedPair.first != null) resolvedCardBmp = decodedPair.first
+                        if (decodedPair.second != null) resolvedFullResBmp = decodedPair.second
                     }
                 }
-            } else if (fastTriple == null) {
+            } else if (fastBundle == null) {
                 ArtworkResolutionCache.markArtworkLookupFailed(songId, currentSongSnapshot.path)
             }
         }
@@ -1613,15 +1951,28 @@ fun AlbumArtView(
 
     Box(
         modifier = modifier
+            .onSizeChanged { intSize ->
+                if (!forceHighResOnline && !preferSharpCardArtwork && !requiresCardBySize) {
+                    if (maxOf(intSize.width, intSize.height) > 192) {
+                        requiresCardBySize = true
+                    }
+                }
+            }
             .clip(shape)
             .background(backgroundBrush),
         contentAlignment = Alignment.Center
     ) {
         val thumbBmp = resolvedThumbBmp
+        val cardBmp = resolvedCardBmp
         val fullResBmp = resolvedFullResBmp
+        val activeSharpBmp = when {
+            isFullRes -> fullResBmp
+            isCardRes -> fullResBmp ?: cardBmp
+            else -> null
+        }
         val uri = resolvedArtworkUri
 
-        if (thumbBmp == null && fullResBmp == null && !asyncImageLoaded) {
+        if (thumbBmp == null && cardBmp == null && fullResBmp == null && !asyncImageLoaded) {
             Column(
                 modifier = Modifier.fillMaxSize(),
                 horizontalAlignment = Alignment.CenterHorizontally,
@@ -1645,20 +1996,26 @@ fun AlbumArtView(
             }
         }
 
-        // For thumbnails, or as an instant 0ms layer behind Now Playing while full-res decodes
-        if (thumbBmp != null && (isThumbnail || (fullResBmp == null && !asyncImageLoaded))) {
+        // Instant 0ms placeholder for card/full-res views while sharper bitmap decodes, or primary bitmap for compact list thumbnails
+        val instantLayerBmp = if (isFullRes) (cardBmp ?: thumbBmp) else thumbBmp
+        if (instantLayerBmp != null && (isThumbnailOnly || (activeSharpBmp == null && !asyncImageLoaded))) {
             Image(
-                bitmap = thumbBmp,
+                bitmap = instantLayerBmp,
                 contentDescription = "Album Artwork",
                 modifier = Modifier.fillMaxSize(),
-                contentScale = ContentScale.Crop
+                contentScale = ContentScale.Crop,
+                filterQuality = if (instantLayerBmp === cardBmp) {
+                    androidx.compose.ui.graphics.FilterQuality.High
+                } else {
+                    androidx.compose.ui.graphics.FilterQuality.Medium
+                }
             )
         }
 
-        // For full-res views (Now Playing / Hero Spotlight), render the high-res ARGB_8888 ImageBitmap directly
-        if (!isThumbnail && fullResBmp != null) {
+        // For card-res & full-res views, render crisp ARGB_8888 ImageBitmap with high-quality filtering
+        if (activeSharpBmp != null) {
             Image(
-                bitmap = fullResBmp,
+                bitmap = activeSharpBmp,
                 contentDescription = "Album Artwork",
                 modifier = Modifier.fillMaxSize(),
                 contentScale = ContentScale.Crop,
@@ -1666,9 +2023,17 @@ fun AlbumArtView(
             )
         }
 
-        if (((!isThumbnail && fullResBmp == null) || (isThumbnail && thumbBmp == null)) && !uri.isNullOrBlank() && (!isThumbnail || !uri.startsWith("file://") || localDecodeAttempted)) {
-            val imageReq = remember(uri, cornerRadius, context, artworkVersion, perSongArtworkSignal, trackKey, isThumbnail) {
-                val sizeTag = if (isThumbnail) "thumb" else "full"
+        val needsCoilFallback = ((isThumbnailOnly && thumbBmp == null) || (!isThumbnailOnly && activeSharpBmp == null)) &&
+            !uri.isNullOrBlank() &&
+            (!uri.startsWith("file://") || localDecodeAttempted)
+
+        if (needsCoilFallback) {
+            val sizeTag = when {
+                isFullRes -> "full"
+                isCardRes -> "card"
+                else -> "thumb"
+            }
+            val imageReq = remember(uri, cornerRadius, context, artworkVersion, perSongArtworkSignal, trackKey, sizeTag) {
                 val cacheKey = "art_${sizeTag}_${trackKey}_${uri.hashCode()}_${artworkVersion}_$perSongArtworkSignal"
                 ImageRequest.Builder(context)
                     .data(uri)
@@ -1679,13 +2044,21 @@ fun AlbumArtView(
                     .diskCachePolicy(coil.request.CachePolicy.ENABLED)
                     .allowHardware(true)
                     .apply {
-                        if (isThumbnail) {
-                            size(160, 160)
-                            precision(coil.size.Precision.INEXACT)
-                        } else {
-                            size(1440, 1440)
-                            precision(coil.size.Precision.INEXACT)
-                            bitmapConfig(android.graphics.Bitmap.Config.ARGB_8888)
+                        when (sizeTag) {
+                            "full" -> {
+                                size(1440, 1440)
+                                precision(coil.size.Precision.INEXACT)
+                                bitmapConfig(android.graphics.Bitmap.Config.ARGB_8888)
+                            }
+                            "card" -> {
+                                size(512, 512)
+                                precision(coil.size.Precision.INEXACT)
+                                bitmapConfig(android.graphics.Bitmap.Config.ARGB_8888)
+                            }
+                            else -> {
+                                size(160, 160)
+                                precision(coil.size.Precision.INEXACT)
+                            }
                         }
                     }
                     .build()
@@ -1695,7 +2068,11 @@ fun AlbumArtView(
                 contentDescription = "Album Artwork",
                 modifier = Modifier.fillMaxSize(),
                 contentScale = ContentScale.Crop,
-                filterQuality = if (isThumbnail) androidx.compose.ui.graphics.FilterQuality.Low else androidx.compose.ui.graphics.FilterQuality.High,
+                filterQuality = if (isThumbnailOnly) {
+                    androidx.compose.ui.graphics.FilterQuality.Medium
+                } else {
+                    androidx.compose.ui.graphics.FilterQuality.High
+                },
                 onSuccess = { state ->
                     asyncImageLoaded = true
                     if (songId > 0L) {
@@ -1707,9 +2084,14 @@ fun AlbumArtView(
                                     resolvedThumbBmp = imgBmp
                                 }
                             }
-                            if (!isThumbnail && resolvedFullResBmp == null && bmp.width >= 256) {
+                            if (isCardRes && resolvedCardBmp == null && bmp.width >= 192) {
+                                val cardImg = bmp.asImageBitmap()
+                                ArtworkResolutionCache.putCardBitmap(songId, cardImg, songPath, uri)
+                                resolvedCardBmp = cardImg
+                            }
+                            if (isFullRes && resolvedFullResBmp == null && bmp.width >= 256) {
                                 val fullImg = bmp.asImageBitmap()
-                                ArtworkResolutionCache.putFullResBitmap(songId, fullImg, songPath)
+                                ArtworkResolutionCache.putFullResBitmap(songId, fullImg, songPath, uri)
                                 resolvedFullResBmp = fullImg
                             }
                         }
@@ -1732,27 +2114,38 @@ fun AlbumArtView(
                                     resolvedArtworkUri = extracted
                                     val decoded = withContext(Dispatchers.IO) {
                                         val th = ArtworkResolutionCache.decodeAndCacheThumbnail(context, songId, extracted, failedSong.path, forceReplace = true)
-                                        val fl = if (!isThumbnail) {
+                                        val cd = if (isCardRes) {
+                                            ArtworkResolutionCache.decodeAndCacheCardBitmap(context, songId, extracted, failedSong.path, forceReplace = true)
+                                        } else null
+                                        val fl = if (isFullRes) {
                                             ArtworkResolutionCache.decodeAndCacheFullResBitmap(context, songId, extracted, failedSong.path, forceReplace = true)
                                         } else null
-                                        th to fl
+                                        DecodedArtworkBundle(extracted, th, cd, fl)
                                     }
                                     if (latestTrackKey == trackKey) {
-                                        if (decoded.first != null) resolvedThumbBmp = decoded.first
-                                        if (decoded.second != null) resolvedFullResBmp = decoded.second
+                                        if (decoded.thumb != null) resolvedThumbBmp = decoded.thumb
+                                        if (decoded.card != null) resolvedCardBmp = decoded.card
+                                        if (decoded.fullRes != null) resolvedFullResBmp = decoded.fullRes
                                     }
                                 } else if (!com.example.util.ManualTagStore.isArtworkManuallyEdited(context, songId, failedSong.path)) {
                                     val online = fetchOnlineArtwork(failedSong)
                                     if (latestTrackKey == trackKey && online != null) {
                                         resolvedArtworkUri = online.first
                                         if (online.second != null) resolvedThumbBmp = online.second
-                                        if (!isThumbnail) {
-                                            val fl = withContext(Dispatchers.IO) {
-                                                ArtworkResolutionCache.getFullResBitmap(songId, failedSong.path)
-                                                    ?: ArtworkResolutionCache.decodeAndCacheFullResBitmap(context, songId, online.first, failedSong.path, forceReplace = true)
+                                        if (!isThumbnailOnly) {
+                                            val pair = withContext(Dispatchers.IO) {
+                                                val cd = if (isCardRes) {
+                                                    ArtworkResolutionCache.decodeAndCacheCardBitmap(context, songId, online.first, failedSong.path, forceReplace = true)
+                                                } else null
+                                                val fl = if (isFullRes) {
+                                                    ArtworkResolutionCache.getFullResBitmap(songId, failedSong.path)
+                                                        ?: ArtworkResolutionCache.decodeAndCacheFullResBitmap(context, songId, online.first, failedSong.path, forceReplace = true)
+                                                } else null
+                                                cd to fl
                                             }
-                                            if (latestTrackKey == trackKey && fl != null) {
-                                                resolvedFullResBmp = fl
+                                            if (latestTrackKey == trackKey) {
+                                                if (pair.first != null) resolvedCardBmp = pair.first
+                                                if (pair.second != null) resolvedFullResBmp = pair.second
                                             }
                                         }
                                     } else if (online == null) {

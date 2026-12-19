@@ -255,13 +255,19 @@ fun TranscribePreviewDialog(
                 }
 
                 // Lyrics Preview & Editing Area
+                val transcribeBodyMaxHeight = metrics.proportionalDialogBodyMaxHeight(
+                    fraction = 0.44f,
+                    reservedChromeDp = 210.dp,
+                    minHeight = 96.dp,
+                    maxHeight = 260.dp
+                )
                 if (isEditMode) {
                     OutlinedTextField(
                         value = editableLyrics,
                         onValueChange = { editableLyrics = it },
                         modifier = Modifier
                             .fillMaxWidth()
-                            .heightIn(min = 140.dp, max = 260.dp),
+                            .heightIn(min = minOf(110.dp, transcribeBodyMaxHeight), max = transcribeBodyMaxHeight),
                         shape = RoundedCornerShape(14.dp),
                         textStyle = TextStyle(
                             fontFamily = FontFamily.Monospace,
@@ -287,7 +293,7 @@ fun TranscribePreviewDialog(
                         border = BorderStroke(1.dp, BentoBorder.copy(alpha = 0.45f)),
                         modifier = Modifier
                             .fillMaxWidth()
-                            .heightIn(min = 120.dp, max = 260.dp)
+                            .heightIn(min = minOf(100.dp, transcribeBodyMaxHeight), max = transcribeBodyMaxHeight)
                             .clip(RoundedCornerShape(14.dp))
                             .clickable { isEditMode = true }
                     ) {

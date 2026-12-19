@@ -1742,30 +1742,32 @@ private fun StorySlideShareDialog(
         }
     }
 
-    Dialog(
+    AdaptiveDialogWindow(
         onDismissRequest = onDismiss,
-        properties = DialogProperties(
-            usePlatformDefaultWidth = false,
-            dismissOnBackPress = true,
-            dismissOnClickOutside = true
+        size = AdaptiveDialogSize.STANDARD,
+        dismissOnBackPress = true,
+        dismissOnClickOutside = true
+    ) { metrics, _, _ ->
+        val previewMaxHeight = metrics.proportionalDialogBodyMaxHeight(
+            fraction = 0.56f,
+            reservedChromeDp = 176.dp,
+            minHeight = 160.dp,
+            maxHeight = 440.dp
         )
-    ) {
         Surface(
-            shape = RoundedCornerShape(24.dp),
+            shape = RoundedCornerShape(metrics.dialogCornerRadius),
             color = palette.cardElevatedBg,
             border = BorderStroke(1.dp, palette.hairline),
             modifier = Modifier
-                .fillMaxWidth(0.92f)
-                .widthIn(max = 420.dp)
-                .padding(vertical = 16.dp)
+                .fillMaxWidth()
                 .testTag("story_slide_share_dialog")
         ) {
             Column(
                 modifier = Modifier
                     .fillMaxWidth()
                     .verticalScroll(rememberScrollState())
-                    .padding(18.dp),
-                verticalArrangement = Arrangement.spacedBy(14.dp),
+                    .padding(metrics.dialogContentPadding),
+                verticalArrangement = Arrangement.spacedBy(if (metrics.isShortScreen) 10.dp else 14.dp),
                 horizontalAlignment = Alignment.CenterHorizontally
             ) {
                 Row(
@@ -1807,7 +1809,7 @@ private fun StorySlideShareDialog(
                 // 9:16 Slide Preview (bounded cleanly for compact & landscape viewports)
                 Box(
                     modifier = Modifier
-                        .heightIn(max = 440.dp)
+                        .heightIn(max = previewMaxHeight)
                         .fillMaxWidth(0.76f)
                         .aspectRatio(9f / 16f, matchHeightConstraintsFirst = true)
                         .clip(RoundedCornerShape(16.dp))

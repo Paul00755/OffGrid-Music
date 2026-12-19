@@ -22,6 +22,7 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
+import androidx.compose.material.icons.automirrored.filled.QueueMusic
 import androidx.compose.material.icons.filled.ArrowDownward
 import androidx.compose.material.icons.filled.ArrowUpward
 import androidx.compose.material.icons.filled.AutoAwesome
@@ -38,6 +39,7 @@ import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.RestartAlt
 import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.filled.Shuffle
+import androidx.compose.material.icons.filled.SkipNext
 import androidx.compose.material.icons.filled.Tune
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
@@ -117,8 +119,14 @@ fun SmartPlaylistDetailScreen(
     onEditTags: ((Song) -> Unit)? = null,
     onGoToAlbum: ((Song) -> Unit)? = null,
     onGoToArtist: ((Song) -> Unit)? = null,
+    onPlayPlaylistNext: ((List<Song>) -> Unit)? = null,
+    onAddPlaylistToQueue: ((List<Song>) -> Unit)? = null,
+    onScreenEntered: (() -> Unit)? = null,
     modifier: Modifier = Modifier
 ) {
+    LaunchedEffect(Unit) {
+        onScreenEntered?.invoke()
+    }
     val context = LocalContext.current
     val filteredSongs = remember(smartPlaylist, allSongs) {
         smartPlaylist.filterSongs(allSongs)
@@ -502,6 +510,55 @@ fun SmartPlaylistDetailScreen(
     val adaptiveMetrics = LocalAdaptiveMetrics.current
     val criteriaBadges = remember(smartPlaylist) { smartPlaylist.getCriteriaBadges() }
 
+    val triggerPlaySmartPlaylistNext: () -> Unit = {
+        HapticUtils.performClickHaptic(context)
+        val targetSongs = displayedSongs
+        if (targetSongs.isEmpty()) {
+            Toast.makeText(context, "No matching tracks to play next", Toast.LENGTH_SHORT).show()
+        } else {
+            if (onPlayPlaylistNext != null) {
+                onPlayPlaylistNext(targetSongs)
+            } else {
+                targetSongs.asReversed().forEach { onPlayNext(it) }
+            }
+            Toast.makeText(
+                context,
+                "Playing ${targetSongs.size} ${if (targetSongs.size == 1) "song" else "songs"} next",
+                Toast.LENGTH_SHORT
+            ).show()
+        }
+    }
+
+    val triggerAddSmartPlaylistToQueue: () -> Unit = {
+        HapticUtils.performClickHaptic(context)
+        val targetSongs = displayedSongs
+        if (targetSongs.isEmpty()) {
+            Toast.makeText(context, "No matching tracks to queue", Toast.LENGTH_SHORT).show()
+        } else {
+            if (onAddPlaylistToQueue != null) {
+                onAddPlaylistToQueue(targetSongs)
+            } else {
+                val insertAtTop = try {
+                    com.example.data.local.UserPreferencesRepository.getInstance(context)
+                        .getAddToQueuePositionSync()
+                        .equals("TOP_NEXT", ignoreCase = true)
+                } catch (_: Exception) {
+                    false
+                }
+                if (insertAtTop) {
+                    targetSongs.asReversed().forEach { onAddToQueue(it) }
+                } else {
+                    targetSongs.forEach { onAddToQueue(it) }
+                }
+            }
+            Toast.makeText(
+                context,
+                "Added ${targetSongs.size} ${if (targetSongs.size == 1) "song" else "songs"} to queue",
+                Toast.LENGTH_SHORT
+            ).show()
+        }
+    }
+
     Box(
         modifier = modifier.fillMaxSize(),
         contentAlignment = Alignment.TopCenter
@@ -655,6 +712,57 @@ fun SmartPlaylistDetailScreen(
                                 fontWeight = FontWeight.Bold,
                                 letterSpacing = 0.9.sp,
                                 modifier = Modifier.padding(horizontal = 16.dp, vertical = 8.dp)
+                            )
+
+                            DropdownMenuItem(
+                                enabled = displayedSongs.isNotEmpty(),
+                                text = {
+                                    Text(
+                                        text = "Play Next",
+                                        color = if (displayedSongs.isNotEmpty()) BentoTextPrimary else BentoTextSecondary,
+                                        fontWeight = FontWeight.Medium
+                                    )
+                                },
+                                leadingIcon = {
+                                    Icon(
+                                        Icons.Default.SkipNext,
+                                        contentDescription = null,
+                                        tint = if (displayedSongs.isNotEmpty()) BentoPrimary else BentoTextSecondary
+                                    )
+                                },
+                                modifier = Modifier.testTag("smart_playlist_menu_play_next"),
+                                onClick = {
+                                    showOptionsMenu = false
+                                    triggerPlaySmartPlaylistNext()
+                                }
+                            )
+
+                            DropdownMenuItem(
+                                enabled = displayedSongs.isNotEmpty(),
+                                text = {
+                                    Text(
+                                        text = "Add to Queue",
+                                        color = if (displayedSongs.isNotEmpty()) BentoTextPrimary else BentoTextSecondary,
+                                        fontWeight = FontWeight.Medium
+                                    )
+                                },
+                                leadingIcon = {
+                                    Icon(
+                                        Icons.AutoMirrored.Filled.QueueMusic,
+                                        contentDescription = null,
+                                        tint = if (displayedSongs.isNotEmpty()) BentoPrimary else BentoTextSecondary
+                                    )
+                                },
+                                modifier = Modifier.testTag("smart_playlist_menu_add_to_queue"),
+                                onClick = {
+                                    showOptionsMenu = false
+                                    triggerAddSmartPlaylistToQueue()
+                                }
+                            )
+
+                            HorizontalDivider(
+                                color = BentoBorder.copy(alpha = 0.35f),
+                                modifier = Modifier.padding(vertical = 4.dp)
                             )
 
                             DropdownMenuItem(
@@ -908,58 +1016,130 @@ fun SmartPlaylistDetailScreen(
                             }
                         }
 
-                        Row(
+                        Column(
                             modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.spacedBy(10.dp)
+                            verticalArrangement = Arrangement.spacedBy(8.dp)
                         ) {
-                            Button(
-                                onClick = {
-                                    if (displayedSongs.isNotEmpty()) {
-                                        HapticUtils.performClickHaptic(context)
-                                        if (onPlayAll != null) {
-                                            onPlayAll(displayedSongs)
-                                        } else {
-                                            onSongClick(displayedSongs.first(), displayedSongs)
-                                        }
-                                    }
-                                },
-                                enabled = displayedSongs.isNotEmpty(),
-                                colors = ButtonDefaults.buttonColors(
-                                    containerColor = BentoPrimary,
-                                    contentColor = BentoOnPrimary
-                                ),
-                                shape = RoundedCornerShape(14.dp),
-                                modifier = Modifier
-                                    .weight(1f)
-                                    .height(46.dp)
-                                    .testTag("smart_playlist_play_all_button")
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.spacedBy(10.dp)
                             ) {
-                                Icon(Icons.Default.PlayArrow, contentDescription = null, modifier = Modifier.size(19.dp))
-                                Spacer(modifier = Modifier.width(6.dp))
-                                Text("Play All", fontWeight = FontWeight.Bold, fontSize = 14.sp)
+                                Button(
+                                    onClick = {
+                                        if (displayedSongs.isNotEmpty()) {
+                                            HapticUtils.performClickHaptic(context)
+                                            if (onPlayAll != null) {
+                                                onPlayAll(displayedSongs)
+                                            } else {
+                                                onSongClick(displayedSongs.first(), displayedSongs)
+                                            }
+                                        }
+                                    },
+                                    enabled = displayedSongs.isNotEmpty(),
+                                    colors = ButtonDefaults.buttonColors(
+                                        containerColor = BentoPrimary,
+                                        contentColor = BentoOnPrimary
+                                    ),
+                                    shape = RoundedCornerShape(14.dp),
+                                    modifier = Modifier
+                                        .weight(1f)
+                                        .height(46.dp)
+                                        .testTag("smart_playlist_play_all_button")
+                                ) {
+                                    Icon(Icons.Default.PlayArrow, contentDescription = null, modifier = Modifier.size(19.dp))
+                                    Spacer(modifier = Modifier.width(6.dp))
+                                    Text("Play All", fontWeight = FontWeight.Bold, fontSize = 14.sp)
+                                }
+
+                                FilledTonalButton(
+                                    onClick = {
+                                        if (displayedSongs.isNotEmpty()) {
+                                            HapticUtils.performClickHaptic(context)
+                                            onShufflePlay(displayedSongs)
+                                        }
+                                    },
+                                    enabled = displayedSongs.isNotEmpty(),
+                                    colors = ButtonDefaults.filledTonalButtonColors(
+                                        containerColor = BentoCardSurface,
+                                        contentColor = BentoTextPrimary
+                                    ),
+                                    shape = RoundedCornerShape(14.dp),
+                                    modifier = Modifier
+                                        .weight(1f)
+                                        .height(46.dp)
+                                        .testTag("smart_playlist_shuffle_button")
+                                ) {
+                                    Icon(Icons.Default.Shuffle, contentDescription = null, modifier = Modifier.size(18.dp))
+                                    Spacer(modifier = Modifier.width(6.dp))
+                                    Text("Shuffle", fontWeight = FontWeight.Bold, fontSize = 14.sp)
+                                }
                             }
 
-                            FilledTonalButton(
-                                onClick = {
-                                    if (displayedSongs.isNotEmpty()) {
-                                        HapticUtils.performClickHaptic(context)
-                                        onShufflePlay(displayedSongs)
-                                    }
-                                },
-                                enabled = displayedSongs.isNotEmpty(),
-                                colors = ButtonDefaults.filledTonalButtonColors(
-                                    containerColor = BentoCardSurface,
-                                    contentColor = BentoTextPrimary
-                                ),
-                                shape = RoundedCornerShape(14.dp),
-                                modifier = Modifier
-                                    .weight(1f)
-                                    .height(46.dp)
-                                    .testTag("smart_playlist_shuffle_button")
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.spacedBy(10.dp)
                             ) {
-                                Icon(Icons.Default.Shuffle, contentDescription = null, modifier = Modifier.size(18.dp))
-                                Spacer(modifier = Modifier.width(6.dp))
-                                Text("Shuffle", fontWeight = FontWeight.Bold, fontSize = 14.sp)
+                                FilledTonalButton(
+                                    onClick = triggerPlaySmartPlaylistNext,
+                                    enabled = displayedSongs.isNotEmpty(),
+                                    colors = ButtonDefaults.filledTonalButtonColors(
+                                        containerColor = BentoCardSurface,
+                                        contentColor = BentoTextPrimary
+                                    ),
+                                    shape = RoundedCornerShape(14.dp),
+                                    contentPadding = PaddingValues(horizontal = 10.dp, vertical = 8.dp),
+                                    modifier = Modifier
+                                        .weight(1f)
+                                        .heightIn(min = 42.dp)
+                                        .testTag("smart_playlist_play_next_button")
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Default.SkipNext,
+                                        contentDescription = null,
+                                        tint = BentoPrimary,
+                                        modifier = Modifier.size(18.dp)
+                                    )
+                                    Spacer(modifier = Modifier.width(5.dp))
+                                    Text(
+                                        text = "Play Next",
+                                        fontWeight = FontWeight.SemiBold,
+                                        fontSize = 12.5.sp,
+                                        maxLines = 1,
+                                        softWrap = false,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                }
+
+                                FilledTonalButton(
+                                    onClick = triggerAddSmartPlaylistToQueue,
+                                    enabled = displayedSongs.isNotEmpty(),
+                                    colors = ButtonDefaults.filledTonalButtonColors(
+                                        containerColor = BentoCardSurface,
+                                        contentColor = BentoTextPrimary
+                                    ),
+                                    shape = RoundedCornerShape(14.dp),
+                                    contentPadding = PaddingValues(horizontal = 10.dp, vertical = 8.dp),
+                                    modifier = Modifier
+                                        .weight(1f)
+                                        .heightIn(min = 42.dp)
+                                        .testTag("smart_playlist_add_to_queue_button")
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.AutoMirrored.Filled.QueueMusic,
+                                        contentDescription = null,
+                                        tint = BentoPrimary,
+                                        modifier = Modifier.size(17.dp)
+                                    )
+                                    Spacer(modifier = Modifier.width(5.dp))
+                                    Text(
+                                        text = "Add to Queue",
+                                        fontWeight = FontWeight.SemiBold,
+                                        fontSize = 12.5.sp,
+                                        maxLines = 1,
+                                        softWrap = false,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                }
                             }
                         }
                     }

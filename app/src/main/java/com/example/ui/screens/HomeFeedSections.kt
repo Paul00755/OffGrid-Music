@@ -760,7 +760,8 @@ fun LazyListScope.renderHomeFeedSections(
                                                     modifier = Modifier
                                                         .fillMaxSize()
                                                         .clip(RoundedCornerShape(10.dp)),
-                                                    cornerRadius = 10
+                                                    cornerRadius = 10,
+                                                    preferSharpCardArtwork = true
                                                 )
                                             }
 
@@ -1712,8 +1713,11 @@ fun LazyListScope.renderHomeFeedSections(
                                                 ) {
                                                     AlbumArtView(
                                                         song = song,
-                                                        modifier = Modifier.fillMaxSize(),
-                                                        cornerRadius = 12
+                                                        modifier = Modifier
+                                                            .fillMaxSize()
+                                                            .testTag("recent_played_art_${song.id}"),
+                                                        cornerRadius = 12,
+                                                        preferSharpCardArtwork = true
                                                     )
                                                     if (song.playCount > 0) {
                                                         Surface(
@@ -1769,8 +1773,11 @@ fun LazyListScope.renderHomeFeedSections(
                                                 ) {
                                                     AlbumArtView(
                                                         song = song,
-                                                        modifier = Modifier.fillMaxSize(),
-                                                        cornerRadius = 8
+                                                        modifier = Modifier
+                                                            .fillMaxSize()
+                                                            .testTag("recent_played_art_${song.id}"),
+                                                        cornerRadius = 8,
+                                                        preferSharpCardArtwork = true
                                                     )
                                                     Surface(
                                                         shape = RoundedCornerShape(6.dp),
@@ -1824,8 +1831,11 @@ fun LazyListScope.renderHomeFeedSections(
                                             ) {
                                                 AlbumArtView(
                                                     song = song,
-                                                    modifier = Modifier.fillMaxSize(),
-                                                    cornerRadius = cornerDp
+                                                    modifier = Modifier
+                                                        .fillMaxSize()
+                                                        .testTag("recent_played_art_${song.id}"),
+                                                    cornerRadius = cornerDp,
+                                                    preferSharpCardArtwork = true
                                                 )
                                                 if (song.playCount > 0) {
                                                     Surface(
@@ -1916,7 +1926,8 @@ fun LazyListScope.renderHomeFeedSections(
                                     AlbumArtView(
                                         song = song,
                                         modifier = Modifier.size(110.dp),
-                                        cornerRadius = cornerDp
+                                        cornerRadius = cornerDp,
+                                        preferSharpCardArtwork = true
                                     )
                                     Spacer(modifier = Modifier.height(6.dp))
                                     Text(
@@ -2145,7 +2156,8 @@ fun LazyListScope.renderHomeFeedSections(
                                                 AlbumArtView(
                                                     song = dummySongForArt,
                                                     modifier = Modifier.size(80.dp),
-                                                    cornerRadius = 10
+                                                    cornerRadius = 10,
+                                                    preferSharpCardArtwork = true
                                                 )
                                                 Spacer(modifier = Modifier.height(6.dp))
                                                 Text(
@@ -2182,7 +2194,8 @@ fun LazyListScope.renderHomeFeedSections(
                                                         .fillMaxWidth()
                                                         .height(100.dp)
                                                         .clip(RoundedCornerShape(16.dp)),
-                                                    cornerRadius = 16
+                                                    cornerRadius = 16,
+                                                    preferSharpCardArtwork = true
                                                 )
                                                 Spacer(modifier = Modifier.height(8.dp))
                                                 Text(
@@ -2213,7 +2226,8 @@ fun LazyListScope.renderHomeFeedSections(
                                             AlbumArtView(
                                                 song = dummySongForArt,
                                                 modifier = Modifier.size(112.dp),
-                                                cornerRadius = if (feedStyle == HomeFeedVisualStyle.STUDIO_DECK) 8 else 16
+                                                cornerRadius = if (feedStyle == HomeFeedVisualStyle.STUDIO_DECK) 8 else 16,
+                                                preferSharpCardArtwork = true
                                             )
                                             Spacer(modifier = Modifier.height(6.dp))
                                             Text(
@@ -3291,7 +3305,8 @@ private fun SuggestionsNewMusicMixSection(
                                     AlbumArtView(
                                         song = tileSong,
                                         modifier = Modifier.fillMaxSize(),
-                                        cornerRadius = 14
+                                        cornerRadius = 14,
+                                        preferSharpCardArtwork = true
                                     )
                                 }
                             } else {

@@ -112,6 +112,14 @@ fun ReorderSmartPlaylistsSheet(
         smartPlaylists.associate { it.id to it.filterSongs(allSongs).size }
     }
 
+    val metrics = LocalAdaptiveMetrics.current
+    val reorderListMaxHeight = metrics.proportionalSheetBodyMaxHeight(
+        fraction = 0.62f,
+        reservedChromeDp = 150.dp,
+        minHeight = 140.dp,
+        maxHeight = 460.dp
+    )
+
     ModalBottomSheet(
         onDismissRequest = {
             if (hasMoved && localList.isNotEmpty()) {
@@ -121,6 +129,7 @@ fun ReorderSmartPlaylistsSheet(
             onDismiss()
         },
         sheetState = sheetState,
+        sheetMaxWidth = metrics.sheetContentMaxWidth,
         containerColor = BentoBackground,
         contentColor = BentoTextPrimary,
         dragHandle = {
@@ -130,7 +139,8 @@ fun ReorderSmartPlaylistsSheet(
         Column(
             modifier = Modifier
                 .fillMaxWidth()
-                .widthIn(max = 600.dp)
+                .widthIn(max = metrics.sheetContentMaxWidth)
+                .heightIn(max = metrics.sheetMaxHeight)
                 .navigationBarsPadding()
         ) {
             Row(
@@ -173,7 +183,8 @@ fun ReorderSmartPlaylistsSheet(
                 state = listState,
                 modifier = Modifier
                     .fillMaxWidth()
-                    .heightIn(max = 460.dp)
+                    .weight(1f, fill = false)
+                    .heightIn(max = reorderListMaxHeight)
                     .testTag("reorder_smart_playlists_list"),
                 contentPadding = PaddingValues(horizontal = 16.dp, vertical = 8.dp),
                 verticalArrangement = Arrangement.spacedBy(8.dp)

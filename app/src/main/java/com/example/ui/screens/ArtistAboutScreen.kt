@@ -55,7 +55,11 @@ fun ArtistAboutScreen(
 
     LaunchedEffect(artistName, reloadKey) {
         isLoading = true
-        aboutInfo = OnlineArtistImageFetcher.getArtistAboutInfo(context, artistName)
+        aboutInfo = OnlineArtistImageFetcher.getArtistAboutInfo(
+            context = context,
+            artistName = artistName,
+            forceRefresh = reloadKey > 0
+        )
         isLoading = false
     }
 

@@ -12,6 +12,9 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.*
+import androidx.compose.material.icons.automirrored.filled.KeyboardArrowRight
+import androidx.compose.material.icons.automirrored.filled.QueueMusic
+import androidx.compose.ui.platform.testTag
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
@@ -94,6 +97,8 @@ fun HomeScreenHeroSpotlight(
     onGoToArtist: ((Song) -> Unit)? = null,
     onOpenAlbum: ((String) -> Unit)? = null,
     onOpenArtist: ((String) -> Unit)? = null,
+    onOpenPreviousQueues: () -> Unit = {},
+    previousQueuesCount: Int = 0,
     modifier: Modifier = Modifier
 ) {
     val context = LocalContext.current
@@ -229,6 +234,84 @@ fun HomeScreenHeroSpotlight(
                                 }
                             }
                         }
+                    }
+                }
+            }
+
+            item(key = "hero_previous_queues_action", contentType = "previous_queues_action") {
+                Surface(
+                    onClick = onOpenPreviousQueues,
+                    shape = RoundedCornerShape(18.dp),
+                    color = BentoCardDarkPurple.copy(alpha = 0.78f),
+                    border = BorderStroke(1.dp, BentoPrimary.copy(alpha = 0.30f)),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 20.dp)
+                        .testTag("home_hero_previous_queues_btn")
+                ) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 14.dp, vertical = 12.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(12.dp)
+                    ) {
+                        Box(
+                            modifier = Modifier
+                                .size(38.dp)
+                                .clip(RoundedCornerShape(12.dp))
+                                .background(BentoPrimary.copy(alpha = 0.16f)),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Icon(
+                                imageVector = Icons.AutoMirrored.Filled.QueueMusic,
+                                contentDescription = "Previous Queues",
+                                tint = BentoPrimary,
+                                modifier = Modifier.size(20.dp)
+                            )
+                        }
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                text = "Previous Queues",
+                                style = MaterialTheme.typography.titleSmall,
+                                fontWeight = FontWeight.Bold,
+                                color = BentoTextPrimary,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                            Text(
+                                text = if (previousQueuesCount > 0) {
+                                    "$previousQueuesCount saved queue${if (previousQueuesCount == 1) "" else "s"} (A–D) • Resume or export"
+                                } else {
+                                    "Restore, make playlists or export Queues A–D"
+                                },
+                                style = MaterialTheme.typography.bodySmall,
+                                color = BentoTextSecondary,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                        }
+                        if (previousQueuesCount > 0) {
+                            Surface(
+                                shape = CircleShape,
+                                color = BentoPrimary.copy(alpha = 0.18f),
+                                border = BorderStroke(1.dp, BentoPrimary.copy(alpha = 0.35f))
+                            ) {
+                                Text(
+                                    text = "$previousQueuesCount/4",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    fontWeight = FontWeight.Bold,
+                                    color = BentoPrimary,
+                                    modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp)
+                                )
+                            }
+                        }
+                        Icon(
+                            imageVector = Icons.AutoMirrored.Filled.KeyboardArrowRight,
+                            contentDescription = null,
+                            tint = BentoTextSecondary,
+                            modifier = Modifier.size(20.dp)
+                        )
                     }
                 }
             }

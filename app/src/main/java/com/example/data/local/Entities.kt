@@ -1,6 +1,8 @@
 package com.example.data.local
 
+import androidx.compose.runtime.Immutable
 import androidx.room.Entity
+import androidx.room.ForeignKey
 import androidx.room.Index
 import androidx.room.PrimaryKey
 import androidx.room.ColumnInfo
@@ -268,6 +270,169 @@ data class SmartPlaylistEntity(
             sortCriteria = smartPlaylist.sortCriteria,
             createdAt = smartPlaylist.createdAt
         )
+    }
+}
+
+enum class PreviousQueueSlot(val slotIndex: Int, val letter: String, val displayName: String) {
+    A(0, "A", "Queue A"),
+    B(1, "B", "Queue B"),
+    C(2, "C", "Queue C"),
+    D(3, "D", "Queue D");
+
+    companion object {
+        fun fromSlotIndex(index: Int): PreviousQueueSlot =
+            entries.firstOrNull { it.slotIndex == index } ?: D
+    }
+}
+
+@Immutable
+data class PreviousQueueTrack(
+    val position: Int,
+    val song: Song,
+    val isAvailable: Boolean = true
+)
+
+@Immutable
+data class PreviousQueueSnapshot(
+    val id: Long = 0L,
+    val slotIndex: Int = 0,
+    val capturedAtMs: Long = System.currentTimeMillis(),
+    val sourceContext: String = "UNKNOWN",
+    val lastQueueIndex: Int = 0,
+    val lastPositionMs: Long = 0L,
+    val tracks: List<PreviousQueueTrack> = emptyList()
+) {
+    val slot: PreviousQueueSlot get() = PreviousQueueSlot.fromSlotIndex(slotIndex)
+    val slotLabel: String get() = slot.displayName
+    val availableTracks: List<PreviousQueueTrack> get() = tracks.filter { it.isAvailable }
+    val availableSongs: List<Song> get() = availableTracks.map { it.song }
+    val allSongs: List<Song> get() = tracks.map { it.song }
+    val totalCount: Int get() = tracks.size
+    val availableCount: Int get() = availableTracks.size
+    val unavailableCount: Int get() = tracks.count { !it.isAvailable }
+    val totalDurationMs: Long get() = tracks.sumOf { it.song.durationMs.coerceAtLeast(0L) }
+    val lastListenedTrack: PreviousQueueTrack? get() = tracks.getOrNull(lastQueueIndex)
+}
+
+data class PreviousQueueRestoreResult(
+    val success: Boolean,
+    val restoredQueueSize: Int = 0,
+    val skippedUnavailableCount: Int = 0,
+    val restoredIndex: Int = -1,
+    val restoredPositionMs: Long = 0L,
+    val resumedFromLastPosition: Boolean = false,
+    val message: String = ""
+)
+
+@Entity(
+    tableName = "previous_queues",
+    indices = [
+        Index(value = ["slotIndex"])
+    ]
+)
+data class PreviousQueueEntity(
+    @PrimaryKey(autoGenerate = true) val id: Long = 0L,
+    val slotIndex: Int = 0,
+    val capturedAtMs: Long = System.currentTimeMillis(),
+    val sourceContext: String = "UNKNOWN",
+    val lastQueueIndex: Int = 0,
+    val lastPositionMs: Long = 0L
+)
+
+@Entity(
+    tableName = "previous_queue_items",
+    primaryKeys = ["queueId", "position"],
+    indices = [
+        Index(value = ["queueId"])
+    ],
+    foreignKeys = [
+        ForeignKey(
+            entity = PreviousQueueEntity::class,
+            parentColumns = ["id"],
+            childColumns = ["queueId"],
+            onDelete = ForeignKey.CASCADE
+        )
+    ]
+)
+data class PreviousQueueItemEntity(
+    val queueId: Long = 0L,
+    val position: Int,
+    val songId: Long,
+    val title: String,
+    val artist: String,
+    val album: String,
+    val genre: String = "Unknown",
+    val durationMs: Long,
+    val path: String = "",
+    val contentUriString: String = "",
+    val artworkUri: String? = null,
+    val albumId: Long = 0L,
+    val artistId: Long = 0L,
+    val trackNumber: Int = 0,
+    val year: Int = 0,
+    val dateAdded: Long = 0L,
+    val lastPlayed: Long = 0L,
+    val playCount: Int = 0,
+    val isFavorite: Boolean = false,
+    val bitrate: Int = 0,
+    val format: String = "MP3",
+    val isManuallyEdited: Boolean = false
+) {
+    fun toFallbackSong(): Song = Song(
+        id = songId,
+        title = title,
+        artist = artist,
+        album = album,
+        genre = genre,
+        durationMs = durationMs,
+        path = path,
+        contentUriString = contentUriString,
+        artworkUri = artworkUri,
+        albumId = albumId,
+        artistId = artistId,
+        trackNumber = trackNumber,
+        year = year,
+        dateAdded = dateAdded,
+        lastPlayed = lastPlayed,
+        playCount = playCount,
+        isFavorite = isFavorite,
+        bitrate = bitrate,
+        format = format,
+        isMissing = false,
+        isCorrupted = false,
+        isManuallyEdited = isManuallyEdited
+    ).also {
+        it.displayTitle
+        it.displayArtist
+        it.displayAlbum
+    }
+
+    companion object {
+        fun fromSong(queueId: Long, position: Int, song: Song): PreviousQueueItemEntity =
+            PreviousQueueItemEntity(
+                queueId = queueId,
+                position = position,
+                songId = song.id,
+                title = song.title,
+                artist = song.artist,
+                album = song.album,
+                genre = song.genre,
+                durationMs = song.durationMs,
+                path = song.path,
+                contentUriString = song.contentUriString,
+                artworkUri = song.artworkUri,
+                albumId = song.albumId,
+                artistId = song.artistId,
+                trackNumber = song.trackNumber,
+                year = song.year,
+                dateAdded = song.dateAdded,
+                lastPlayed = song.lastPlayed,
+                playCount = song.playCount,
+                isFavorite = song.isFavorite,
+                bitrate = song.bitrate,
+                format = song.format,
+                isManuallyEdited = song.isManuallyEdited
+            )
     }
 }
 

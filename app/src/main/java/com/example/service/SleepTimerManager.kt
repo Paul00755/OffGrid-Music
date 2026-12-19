@@ -56,9 +56,14 @@ class SleepTimerManager(
         const val MAX_TRACK_COUNT = 50
 
         fun canAddMinutes(state: SleepTimerState, extraMinutes: Int): Boolean {
-            if (!state.isActive || state.mode != "TIME" || extraMinutes <= 0) return false
+            if (!state.isActive || state.mode != "TIME" || extraMinutes == 0) return false
             val currentPendingSec = state.remainingSeconds.coerceAtLeast(0L)
-            return currentPendingSec + (extraMinutes * 60L) <= MAX_TIME_SECONDS
+            val targetSec = currentPendingSec + (extraMinutes.toLong() * 60L)
+            return if (extraMinutes > 0) {
+                targetSec <= MAX_TIME_SECONDS
+            } else {
+                targetSec > 0L
+            }
         }
 
         fun canAddSongs(state: SleepTimerState, extraSongs: Int): Boolean {
@@ -418,11 +423,11 @@ class SleepTimerManager(
     fun addMinutes(minutes: Int): Boolean {
         val curr = _state.value
         if (!canAddMinutes(curr, minutes)) {
-            android.util.Log.d(TAG, "Rejected adding ${minutes}m: pending=${curr.remainingSeconds}s exceeds max=${MAX_TIME_SECONDS}s")
+            android.util.Log.d(TAG, "Rejected adjusting ${minutes}m: pending=${curr.remainingSeconds}s out of bounds (1..${MAX_TIME_SECONDS}s)")
             return false
         }
         val currentSec = curr.remainingSeconds.coerceAtLeast(0L)
-        val totalSec = (currentSec + minutes * 60L).coerceAtMost(MAX_TIME_SECONDS)
+        val totalSec = (currentSec + minutes.toLong() * 60L).coerceIn(1L, MAX_TIME_SECONDS)
         val totalMins = ((totalSec + 59L) / 60L).toInt().coerceIn(1, MAX_TIME_MINUTES)
         startTimerSeconds(totalSec, totalMins, curr.finishLastSong)
         return true

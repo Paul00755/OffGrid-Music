@@ -612,3 +612,83 @@ interface SmartPlaylistDao {
     @Query("DELETE FROM smart_playlists")
     suspend fun clearAllSmartPlaylists()
 }
+
+data class PreviousQueueWithItems(
+    @Embedded val queue: PreviousQueueEntity,
+    @Relation(
+        parentColumn = "id",
+        entityColumn = "queueId"
+    )
+    val items: List<PreviousQueueItemEntity>
+)
+
+@Dao
+interface PreviousQueueDao {
+    @Transaction
+    @Query("SELECT * FROM previous_queues ORDER BY slotIndex ASC, capturedAtMs DESC LIMIT 4")
+    fun getAllPreviousQueuesWithItems(): Flow<List<PreviousQueueWithItems>>
+
+    @Transaction
+    @Query("SELECT * FROM previous_queues ORDER BY slotIndex ASC, capturedAtMs DESC LIMIT 4")
+    suspend fun getAllPreviousQueuesWithItemsOnce(): List<PreviousQueueWithItems>
+
+    @Transaction
+    @Query("SELECT * FROM previous_queues WHERE id = :queueId LIMIT 1")
+    suspend fun getPreviousQueueWithItemsById(queueId: Long): PreviousQueueWithItems?
+
+    @Query("SELECT COUNT(*) FROM previous_queues")
+    suspend fun getPreviousQueueCountOnce(): Int
+
+    @Query("SELECT * FROM previous_queues ORDER BY slotIndex ASC, capturedAtMs DESC")
+    suspend fun getAllQueueHeadersOnce(): List<PreviousQueueEntity>
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun insertPreviousQueue(queue: PreviousQueueEntity): Long
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun insertPreviousQueueItems(items: List<PreviousQueueItemEntity>)
+
+    @Query("UPDATE previous_queues SET slotIndex = slotIndex + 1")
+    suspend fun incrementAllSlotIndices()
+
+    @Query("DELETE FROM previous_queues WHERE slotIndex >= 4")
+    suspend fun deleteOverflowQueues()
+
+    @Query("UPDATE previous_queues SET slotIndex = :slotIndex WHERE id = :queueId")
+    suspend fun updateSlotIndex(queueId: Long, slotIndex: Int)
+
+    @Query("DELETE FROM previous_queues WHERE id = :queueId")
+    suspend fun deletePreviousQueueById(queueId: Long)
+
+    @Query("DELETE FROM previous_queues")
+    suspend fun clearAllPreviousQueues()
+
+    @Transaction
+    suspend fun pushSnapshotAndTrimToFour(
+        queue: PreviousQueueEntity,
+        items: List<PreviousQueueItemEntity>
+    ): Long {
+        incrementAllSlotIndices()
+        deleteOverflowQueues()
+        val newQueueId = insertPreviousQueue(queue.copy(id = 0L, slotIndex = 0))
+        if (items.isNotEmpty()) {
+            insertPreviousQueueItems(
+                items.mapIndexed { index, item ->
+                    item.copy(queueId = newQueueId, position = index)
+                }
+            )
+        }
+        return newQueueId
+    }
+
+    @Transaction
+    suspend fun deletePreviousQueueAndReindex(queueId: Long) {
+        deletePreviousQueueById(queueId)
+        val remaining = getAllQueueHeadersOnce()
+        remaining.forEachIndexed { idx, entity ->
+            if (entity.slotIndex != idx) {
+                updateSlotIndex(entity.id, idx)
+            }
+        }
+    }
+}

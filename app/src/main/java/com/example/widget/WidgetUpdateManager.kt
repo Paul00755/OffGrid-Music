@@ -691,7 +691,15 @@ object WidgetUpdateManager {
         } catch (_: Exception) {}
     }
 
+    @Volatile
+    private var lastSavedProgressSnapshotAtMs: Long = 0L
+
     private fun saveProgressSnapshotOnly(context: Context, positionMs: Long, durationMs: Long) {
+        val now = android.os.SystemClock.elapsedRealtime()
+        if (lastSavedProgressSnapshotAtMs != 0L && (now - lastSavedProgressSnapshotAtMs) < 10_000L) {
+            return
+        }
+        lastSavedProgressSnapshotAtMs = now
         try {
             val prefs = context.applicationContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
             val editor = prefs.edit().putLong(KEY_POSITION, positionMs.coerceAtLeast(0L))

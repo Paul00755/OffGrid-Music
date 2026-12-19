@@ -117,9 +117,9 @@ fun NowPlayingMinimalGlass(
         ) {
             val containerMaxHeight = maxHeight
             val hasSpaceForCurrentLyric = showCurrentLyricLineInNowPlaying &&
-                !adaptiveMetrics.isShortScreen &&
-                !isDenseGlass &&
-                containerMaxHeight >= 600.dp
+                !(showSeekButtons && showVolumeBar) &&
+                adaptiveMetrics.usableHeightDp >= 550.dp &&
+                containerMaxHeight >= 580.dp
             Column(
                 modifier = Modifier
                     .align(Alignment.Center)
@@ -242,6 +242,27 @@ fun NowPlayingMinimalGlass(
                 }
             }
 
+            // Current Lyric Banner directly below Glass Artwork, styled like Casting (accent bar + bold text, no box)
+            com.example.ui.components.NowPlayingCurrentLyricBanner(
+                enabled = showCurrentLyricLineInNowPlaying,
+                hasSufficientSpace = hasSpaceForCurrentLyric,
+                currentLyrics = currentLyrics,
+                positionMs = positionMs,
+                playbackPositionFlow = playbackPositionFlow,
+                lyricsSyncOffsetMs = lyricsSyncOffsetMs,
+                onClick = {
+                    HapticUtils.performClickHaptic(context)
+                    onOpenLyricsSheet()
+                },
+                inkColor = BentoTextPrimary,
+                accentColor = BentoPrimary,
+                containerColor = Color.Transparent,
+                style = com.example.ui.components.NowPlayingLyricBannerStyle.CAST_ACCENT_BAR,
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 4.dp)
+            )
+
             // Title & Artist
             Column(
                 horizontalAlignment = Alignment.CenterHorizontally,
@@ -273,23 +294,6 @@ fun NowPlayingMinimalGlass(
                     )
                 }
             }
-
-            com.example.ui.components.NowPlayingCurrentLyricBanner(
-                enabled = showCurrentLyricLineInNowPlaying,
-                hasSufficientSpace = hasSpaceForCurrentLyric,
-                currentLyrics = currentLyrics,
-                positionMs = positionMs,
-                playbackPositionFlow = playbackPositionFlow,
-                lyricsSyncOffsetMs = lyricsSyncOffsetMs,
-                onClick = {
-                    HapticUtils.performClickHaptic(context)
-                    onOpenLyricsSheet()
-                },
-                inkColor = BentoTextPrimary,
-                accentColor = BentoPrimary,
-                containerColor = BentoCardSurface.copy(alpha = 0.65f),
-                modifier = Modifier.fillMaxWidth()
-            )
 
             // Waveform & Progress Seeker
             Column(modifier = Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(4.dp)) {

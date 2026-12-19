@@ -1,5 +1,6 @@
 package com.example.ui.screens.layouts
 
+import android.widget.Toast
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -24,6 +25,7 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontStyle
 import androidx.compose.ui.text.font.FontWeight
@@ -112,7 +114,8 @@ fun PlaylistsScreenMagazineHero(
             state = listState,
             modifier = Modifier
                 .fillMaxSize()
-                .padding(horizontal = 16.dp),
+                .padding(horizontal = 16.dp)
+                .testTag("magazine_hero_list"),
             contentPadding = PaddingValues(top = 16.dp, bottom = 120.dp),
             verticalArrangement = Arrangement.spacedBy(20.dp)
         ) {
@@ -234,7 +237,7 @@ fun PlaylistsScreenMagazineHero(
                     Box(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .height(330.dp)
+                            .height(356.dp)
                             .clip(RoundedCornerShape(34.dp))
                             .border(
                                 1.dp,
@@ -315,7 +318,9 @@ fun PlaylistsScreenMagazineHero(
                                         onClick = { heroMenuExpanded = true },
                                         shape = CircleShape,
                                         color = Color.White.copy(alpha = 0.14f),
-                                        modifier = Modifier.size(34.dp)
+                                        modifier = Modifier
+                                            .size(34.dp)
+                                            .testTag("magazine_hero_featured_options")
                                     ) {
                                         Box(contentAlignment = Alignment.Center) {
                                             Icon(
@@ -407,55 +412,123 @@ fun PlaylistsScreenMagazineHero(
                                 }
                             }
 
-                            // Bottom Capsule Actions
-                            Row(
+                            // Bottom Capsule Actions: Play Cover Story + Play Next + Add to Queue
+                            Column(
                                 modifier = Modifier.fillMaxWidth(),
-                                horizontalArrangement = Arrangement.spacedBy(12.dp),
-                                verticalAlignment = Alignment.CenterVertically
+                                verticalArrangement = Arrangement.spacedBy(8.dp)
                             ) {
                                 Surface(
                                     onClick = {
                                         HapticUtils.performClickHaptic(context)
+                                        if (featuredPlaylist.songCount <= 0) {
+                                            Toast.makeText(context, "Playlist is empty", Toast.LENGTH_SHORT).show()
+                                        }
                                         onPlayNow(featuredPlaylist)
                                     },
                                     shape = RoundedCornerShape(50),
                                     color = BentoPrimary,
                                     shadowElevation = 8.dp,
                                     modifier = Modifier
-                                        .weight(1.45f)
-                                        .height(48.dp)
+                                        .fillMaxWidth()
+                                        .height(44.dp)
+                                        .testTag("magazine_hero_play_now")
                                 ) {
                                     Row(
                                         modifier = Modifier.fillMaxSize(),
                                         horizontalArrangement = Arrangement.Center,
                                         verticalAlignment = Alignment.CenterVertically
                                     ) {
-                                        Icon(Icons.Default.PlayArrow, contentDescription = null, tint = BentoOnPrimary, modifier = Modifier.size(21.dp))
+                                        Icon(Icons.Default.PlayArrow, contentDescription = null, tint = BentoOnPrimary, modifier = Modifier.size(20.dp))
                                         Spacer(modifier = Modifier.width(6.dp))
-                                        Text("Play Cover Story", fontSize = 13.5.sp, fontWeight = FontWeight.ExtraBold, color = BentoOnPrimary)
+                                        Text(
+                                            text = "Play Cover Story",
+                                            fontSize = 13.5.sp,
+                                            fontWeight = FontWeight.ExtraBold,
+                                            color = BentoOnPrimary,
+                                            maxLines = 1,
+                                            softWrap = false,
+                                            overflow = TextOverflow.Ellipsis
+                                        )
                                     }
                                 }
 
-                                Surface(
-                                    onClick = {
-                                        HapticUtils.performClickHaptic(context)
-                                        onAddToQueue(featuredPlaylist)
-                                    },
-                                    shape = RoundedCornerShape(50),
-                                    color = Color.White.copy(alpha = 0.14f),
-                                    border = BorderStroke(1.dp, Color.White.copy(alpha = 0.28f)),
-                                    modifier = Modifier
-                                        .weight(1f)
-                                        .height(48.dp)
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                                    verticalAlignment = Alignment.CenterVertically
                                 ) {
-                                    Row(
-                                        modifier = Modifier.fillMaxSize(),
-                                        horizontalArrangement = Arrangement.Center,
-                                        verticalAlignment = Alignment.CenterVertically
+                                    Surface(
+                                        onClick = {
+                                            HapticUtils.performClickHaptic(context)
+                                            if (featuredPlaylist.songCount <= 0) {
+                                                Toast.makeText(context, "Playlist is empty", Toast.LENGTH_SHORT).show()
+                                            }
+                                            onPlayNext(featuredPlaylist)
+                                        },
+                                        shape = RoundedCornerShape(50),
+                                        color = Color.White.copy(alpha = 0.14f),
+                                        border = BorderStroke(1.dp, Color.White.copy(alpha = 0.28f)),
+                                        modifier = Modifier
+                                            .weight(1f)
+                                            .height(40.dp)
+                                            .testTag("magazine_hero_play_next")
                                     ) {
-                                        Icon(Icons.AutoMirrored.Filled.QueueMusic, contentDescription = null, tint = Color.White, modifier = Modifier.size(18.dp))
-                                        Spacer(modifier = Modifier.width(6.dp))
-                                        Text("Queue Issue", fontSize = 12.5.sp, fontWeight = FontWeight.Bold, color = Color.White)
+                                        Row(
+                                            modifier = Modifier
+                                                .fillMaxSize()
+                                                .padding(horizontal = 10.dp),
+                                            horizontalArrangement = Arrangement.Center,
+                                            verticalAlignment = Alignment.CenterVertically
+                                        ) {
+                                            Icon(Icons.Default.SkipNext, contentDescription = null, tint = Color.White, modifier = Modifier.size(18.dp))
+                                            Spacer(modifier = Modifier.width(5.dp))
+                                            Text(
+                                                text = "Play Next",
+                                                fontSize = 12.sp,
+                                                fontWeight = FontWeight.Bold,
+                                                color = Color.White,
+                                                maxLines = 1,
+                                                softWrap = false,
+                                                overflow = TextOverflow.Ellipsis
+                                            )
+                                        }
+                                    }
+
+                                    Surface(
+                                        onClick = {
+                                            HapticUtils.performClickHaptic(context)
+                                            if (featuredPlaylist.songCount <= 0) {
+                                                Toast.makeText(context, "Playlist is empty", Toast.LENGTH_SHORT).show()
+                                            }
+                                            onAddToQueue(featuredPlaylist)
+                                        },
+                                        shape = RoundedCornerShape(50),
+                                        color = Color.White.copy(alpha = 0.14f),
+                                        border = BorderStroke(1.dp, Color.White.copy(alpha = 0.28f)),
+                                        modifier = Modifier
+                                            .weight(1f)
+                                            .height(40.dp)
+                                            .testTag("magazine_hero_add_to_queue")
+                                    ) {
+                                        Row(
+                                            modifier = Modifier
+                                                .fillMaxSize()
+                                                .padding(horizontal = 10.dp),
+                                            horizontalArrangement = Arrangement.Center,
+                                            verticalAlignment = Alignment.CenterVertically
+                                        ) {
+                                            Icon(Icons.AutoMirrored.Filled.QueueMusic, contentDescription = null, tint = Color.White, modifier = Modifier.size(17.dp))
+                                            Spacer(modifier = Modifier.width(5.dp))
+                                            Text(
+                                                text = "Add to Queue",
+                                                fontSize = 12.sp,
+                                                fontWeight = FontWeight.Bold,
+                                                color = Color.White,
+                                                maxLines = 1,
+                                                softWrap = false,
+                                                overflow = TextOverflow.Ellipsis
+                                            )
+                                        }
                                     }
                                 }
                             }
@@ -518,7 +591,7 @@ fun PlaylistsScreenMagazineHero(
                 }
                 itemsIndexed(smartPlaylists, key = { idx, sm -> "mag_smart_${sm.id}_$idx" }, contentType = { _, _ -> "magazine_smart_playlist_row" }) { idx, smart ->
                     val matchedSongs = remember(smart, allSongs) { smart.filterSongs(allSongs) }
-                    val coverPlaylist = remember(smart, matchedSongs.size) { smart.toCoverPlaylist(matchedSongs) }
+                    val coverPlaylist = remember(smart, matchedSongs) { smart.toCoverPlaylist(matchedSongs) }
                     var smartMenuExpanded by remember { mutableStateOf(false) }
 
                     Column(
@@ -605,7 +678,12 @@ fun PlaylistsScreenMagazineHero(
                             }
 
                             Box {
-                                IconButton(onClick = { smartMenuExpanded = true }, modifier = Modifier.size(32.dp)) {
+                                IconButton(
+                                    onClick = { smartMenuExpanded = true },
+                                    modifier = Modifier
+                                        .size(32.dp)
+                                        .testTag("magazine_smart_playlist_options_${smart.id}")
+                                ) {
                                     Icon(Icons.Default.MoreVert, contentDescription = "Options", tint = BentoTextSecondary, modifier = Modifier.size(18.dp))
                                 }
                                 if (smartMenuExpanded) {
@@ -740,7 +818,12 @@ fun PlaylistsScreenMagazineHero(
                             }
 
                             Box {
-                                IconButton(onClick = { menuExpanded = true }, modifier = Modifier.size(32.dp)) {
+                                IconButton(
+                                    onClick = { menuExpanded = true },
+                                    modifier = Modifier
+                                        .size(32.dp)
+                                        .testTag("magazine_playlist_options_${playlist.id}")
+                                ) {
                                     Icon(Icons.Default.MoreVert, contentDescription = "Options", tint = BentoTextSecondary, modifier = Modifier.size(18.dp))
                                 }
                                 if (menuExpanded) {

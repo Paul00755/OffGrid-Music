@@ -144,28 +144,28 @@ private fun SignInSyncDialogShell(
     testTag: String,
     content: @Composable ColumnScope.() -> Unit
 ) {
-    Dialog(
+    AdaptiveDialogWindow(
         onDismissRequest = { /* Explicit user decision or completion required */ },
-        properties = DialogProperties(
-            dismissOnBackPress = false,
-            dismissOnClickOutside = false,
-            usePlatformDefaultWidth = false
-        )
-    ) {
+        size = AdaptiveDialogSize.COMPACT,
+        dismissOnBackPress = false,
+        dismissOnClickOutside = false
+    ) { metrics, _, maxDialogHeight ->
         Surface(
-            shape = RoundedCornerShape(26.dp),
+            shape = RoundedCornerShape(metrics.dialogCornerRadius),
             color = BentoCardSurface,
             border = BorderStroke(1.dp, BentoBorder.copy(alpha = 0.65f)),
             tonalElevation = 8.dp,
-            modifier = rememberAdaptiveAlertDialogModifier(AdaptiveDialogSize.COMPACT)
+            modifier = Modifier
+                .fillMaxWidth()
+                .heightIn(max = maxDialogHeight)
                 .testTag(testTag)
         ) {
             Column(
                 modifier = Modifier
                     .fillMaxWidth()
                     .verticalScroll(rememberScrollState())
-                    .padding(22.dp),
-                verticalArrangement = Arrangement.spacedBy(14.dp),
+                    .padding(metrics.dialogContentPadding),
+                verticalArrangement = Arrangement.spacedBy(if (metrics.isShortScreen) 10.dp else 14.dp),
                 content = content
             )
         }

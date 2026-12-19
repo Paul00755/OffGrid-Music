@@ -22,6 +22,7 @@ import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -149,7 +150,7 @@ fun PlaylistsScreenGlowCards(
         // Smart Playlists (Normal Glow Cards with SmartPlaylistCover, SMART badge & full action sheet)
         items(smartPlaylists, key = { "glow_smart_${it.id}_${it.createdAt}" }) { smart ->
             val matchedSongs = remember(smart, allSongs) { smart.filterSongs(allSongs) }
-            val coverPlaylist = remember(smart, matchedSongs.size) { smart.toCoverPlaylist(matchedSongs) }
+            val coverPlaylist = remember(smart, matchedSongs) { smart.toCoverPlaylist(matchedSongs) }
             var menuExpanded by remember { mutableStateOf(false) }
 
             Surface(
@@ -254,7 +255,12 @@ fun PlaylistsScreenGlowCards(
                         }
 
                         Box {
-                            IconButton(onClick = { menuExpanded = true }, modifier = Modifier.size(28.dp)) {
+                            IconButton(
+                                onClick = { menuExpanded = true },
+                                modifier = Modifier
+                                    .size(28.dp)
+                                    .testTag("glow_smart_playlist_options_${smart.id}")
+                            ) {
                                 Icon(Icons.Default.MoreVert, contentDescription = "Options", tint = BentoTextSecondary, modifier = Modifier.size(16.dp))
                             }
                             if (menuExpanded) {
@@ -358,7 +364,12 @@ fun PlaylistsScreenGlowCards(
                         }
 
                         Box {
-                            IconButton(onClick = { menuExpanded = true }, modifier = Modifier.size(28.dp)) {
+                            IconButton(
+                                onClick = { menuExpanded = true },
+                                modifier = Modifier
+                                    .size(28.dp)
+                                    .testTag("glow_playlist_options_${playlist.id}")
+                            ) {
                                 Icon(Icons.Default.MoreVert, contentDescription = "Options", tint = BentoTextSecondary, modifier = Modifier.size(16.dp))
                             }
                             if (menuExpanded) {

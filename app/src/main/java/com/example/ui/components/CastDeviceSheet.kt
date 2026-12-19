@@ -98,6 +98,7 @@ fun CastDeviceSheet(
             showConnectionGuide = false
         }
 
+        val metrics = LocalAdaptiveMetrics.current
         Box(
             modifier = Modifier
                 .fillMaxWidth()
@@ -106,11 +107,11 @@ fun CastDeviceSheet(
         ) {
             Box(
                 modifier = Modifier
-                    .widthIn(max = 540.dp)
+                    .widthIn(max = metrics.sheetContentMaxWidth)
                     .fillMaxWidth()
-                    .heightIn(max = 660.dp)
-                    .padding(horizontal = 20.dp)
-                    .padding(top = 4.dp, bottom = 20.dp)
+                    .heightIn(max = metrics.sheetMaxHeight)
+                    .padding(horizontal = metrics.horizontalPadding)
+                    .padding(top = 4.dp, bottom = if (metrics.isShortScreen) 14.dp else 20.dp)
             ) {
                 AnimatedContent(
                     targetState = showConnectionGuide,

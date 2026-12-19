@@ -69,6 +69,12 @@ import kotlin.math.hypot
 import kotlin.math.roundToInt
 import kotlin.math.sin
 
+internal fun roundRemainingSecondsUpToFiveMinutes(remainingSeconds: Long): Int {
+    if (remainingSeconds <= 0L) return 5
+    val ceilMinutes = ((remainingSeconds + 59L) / 60L).toInt()
+    return (((ceilMinutes + 4) / 5) * 5).coerceIn(5, SleepTimerManager.MAX_TIME_MINUTES)
+}
+
 @Composable
 fun SleepTimerDialog(
     timerState: SleepTimerState,
@@ -92,8 +98,8 @@ fun SleepTimerDialog(
     var userEditedTimeDial by remember { mutableStateOf(false) }
     var selectedDialMinutes by remember {
         mutableIntStateOf(
-            if (timerState.isActive && timerState.mode == "TIME" && timerState.remainingSeconds > 0L) {
-                ((timerState.remainingSeconds + 59L) / 60L).toInt().coerceIn(1, SleepTimerManager.MAX_TIME_MINUTES)
+            if (timerState.isActive && timerState.mode == "TIME") {
+                roundRemainingSecondsUpToFiveMinutes(timerState.remainingSeconds)
             } else {
                 30
             }
@@ -110,13 +116,18 @@ fun SleepTimerDialog(
         )
     }
 
-    LaunchedEffect(timerState.isActive, timerState.mode, timerState.remainingSeconds) {
-        if (!userEditedTimeDial && timerState.isActive && timerState.mode == "TIME" && timerState.remainingSeconds > 0L) {
-            selectedDialMinutes = ((timerState.remainingSeconds + 59L) / 60L).toInt()
-                .coerceIn(1, SleepTimerManager.MAX_TIME_MINUTES)
+    LaunchedEffect(timerState.isActive) {
+        if (!timerState.isActive) {
+            userEditedTimeDial = false
+            userEditedTracks = false
         }
     }
-    LaunchedEffect(timerState.isActive, timerState.mode, timerState.remainingSongs) {
+    LaunchedEffect(timerState.isActive, timerState.mode, timerState.remainingSeconds, userEditedTimeDial) {
+        if (!userEditedTimeDial && timerState.isActive && timerState.mode == "TIME") {
+            selectedDialMinutes = roundRemainingSecondsUpToFiveMinutes(timerState.remainingSeconds)
+        }
+    }
+    LaunchedEffect(timerState.isActive, timerState.mode, timerState.remainingSongs, userEditedTracks) {
         if (!userEditedTracks && timerState.isActive && timerState.mode == "SONGS" && timerState.remainingSongs > 0) {
             selectedTrackCount = timerState.remainingSongs.coerceIn(1, SleepTimerManager.MAX_TRACK_COUNT)
         }
@@ -141,13 +152,13 @@ fun SleepTimerDialog(
         size = AdaptiveDialogSize.COMPACT
     ) { dialogMetrics, _, _ ->
         val dialSize = when {
-            dialogMetrics.isShortScreen || dialogMetrics.isCompactNarrow -> if (timerState.isActive) 136.dp else 148.dp
+            dialogMetrics.isShortScreen || dialogMetrics.isCompactNarrow -> if (timerState.isActive) 134.dp else 148.dp
             dialogMetrics.isMediumOrWider -> if (timerState.isActive) 174.dp else 192.dp
-            else -> if (timerState.isActive) 152.dp else 172.dp
+            else -> if (timerState.isActive) 150.dp else 172.dp
         }
-        val contentPadH = if (dialogMetrics.isCompactNarrow) 11.dp else 14.dp
-        val contentPadV = if (dialogMetrics.isShortScreen) 8.dp else 11.dp
-        val sectionGap = if (dialogMetrics.isShortScreen) 5.dp else 6.dp
+        val contentPadH = if (dialogMetrics.isCompactNarrow) 12.dp else 15.dp
+        val contentPadV = if (dialogMetrics.isShortScreen) 9.dp else 12.dp
+        val sectionGap = if (dialogMetrics.isShortScreen) 6.dp else 7.dp
         Surface(
             shape = RoundedCornerShape(dialogMetrics.dialogCornerRadius),
             color = BentoCardSurface,
@@ -211,13 +222,13 @@ fun SleepTimerDialog(
                             HapticUtils.performClickHaptic(context)
                             onDismiss()
                         },
-                        modifier = Modifier.size(32.dp)
+                        modifier = Modifier.size(36.dp)
                     ) {
                         Icon(
                             imageVector = Icons.Default.Close,
                             contentDescription = "Close sleep timer dialog",
                             tint = BentoTextSecondary,
-                            modifier = Modifier.size(17.dp)
+                            modifier = Modifier.size(18.dp)
                         )
                     }
                 }
@@ -250,11 +261,11 @@ fun SleepTimerDialog(
                                 color = if (selected) BentoPrimary else Color.Transparent,
                                 modifier = Modifier
                                     .weight(1f)
-                                    .defaultMinSize(minHeight = 30.dp)
+                                    .defaultMinSize(minHeight = 36.dp)
                                     .testTag(if (idx == 0) "sleep_timer_tab_time" else "sleep_timer_tab_tracks")
                             ) {
                                 Row(
-                                    modifier = Modifier.padding(vertical = 4.dp, horizontal = 8.dp),
+                                    modifier = Modifier.padding(vertical = 6.dp, horizontal = 8.dp),
                                     verticalAlignment = Alignment.CenterVertically,
                                     horizontalArrangement = Arrangement.Center
                                 ) {
@@ -262,14 +273,16 @@ fun SleepTimerDialog(
                                         imageVector = icon,
                                         contentDescription = null,
                                         tint = if (selected) BentoOnPrimary else BentoTextSecondary,
-                                        modifier = Modifier.size(13.dp)
+                                        modifier = Modifier.size(14.dp)
                                     )
-                                    Spacer(modifier = Modifier.width(4.dp))
+                                    Spacer(modifier = Modifier.width(5.dp))
                                     Text(
                                         text = label,
-                                        fontSize = 11.5.sp,
+                                        fontSize = 12.sp,
                                         fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
-                                        color = if (selected) BentoOnPrimary else BentoTextSecondary
+                                        color = if (selected) BentoOnPrimary else BentoTextSecondary,
+                                        maxLines = 1,
+                                        softWrap = false
                                     )
                                 }
                             }
@@ -282,16 +295,20 @@ fun SleepTimerDialog(
                     ActiveSleepTimerExtensionCard(
                         timerState = timerState,
                         onAddMinutes = { extraMins ->
-                            HapticUtils.performClickHaptic(context)
-                            errorMessage = null
-                            userEditedTimeDial = false
-                            onAddMinutes(extraMins)
+                            if (SleepTimerManager.canAddMinutes(timerState, extraMins)) {
+                                HapticUtils.performClickHaptic(context)
+                                errorMessage = null
+                                userEditedTimeDial = false
+                                onAddMinutes(extraMins)
+                            }
                         },
                         onAddSongs = { extraSongs ->
-                            HapticUtils.performClickHaptic(context)
-                            errorMessage = null
-                            userEditedTracks = false
-                            onAddSongs(extraSongs)
+                            if (SleepTimerManager.canAddSongs(timerState, extraSongs)) {
+                                HapticUtils.performClickHaptic(context)
+                                errorMessage = null
+                                userEditedTracks = false
+                                onAddSongs(extraSongs)
+                            }
                         }
                     )
                 }
@@ -393,7 +410,7 @@ fun SleepTimerDialog(
                             modifier = Modifier.testTag("sleep_timer_stops_at_text")
                         )
 
-                        // Compact Primary CTA to commit dial value
+                        // Primary CTA to commit dial value
                         Button(
                             onClick = {
                                 HapticUtils.performClickHaptic(context)
@@ -406,10 +423,10 @@ fun SleepTimerDialog(
                                 containerColor = BentoPrimary,
                                 contentColor = BentoOnPrimary
                             ),
-                            contentPadding = PaddingValues(horizontal = 18.dp, vertical = 5.dp),
+                            contentPadding = PaddingValues(horizontal = 22.dp, vertical = 7.dp),
                             modifier = Modifier
-                                .defaultMinSize(minHeight = 32.dp)
-                                .height(32.dp)
+                                .defaultMinSize(minHeight = 38.dp)
+                                .height(38.dp)
                                 .testTag("sleep_timer_dial_start_button")
                         ) {
                             val labelDur = formatShortMinuteChip(selectedDialMinutes)
@@ -419,24 +436,26 @@ fun SleepTimerDialog(
                                 } else {
                                     "Start $labelDur Timer"
                                 },
-                                fontSize = 11.5.sp,
-                                fontWeight = FontWeight.Bold
+                                fontSize = 13.sp,
+                                fontWeight = FontWeight.Bold,
+                                maxLines = 1,
+                                softWrap = false
                             )
                         }
                     }
 
-                    // Slim Quick Duration Pill Presets
-                    Column(verticalArrangement = Arrangement.spacedBy(3.dp)) {
+                    // Quick Duration Pill Presets
+                    Column(verticalArrangement = Arrangement.spacedBy(5.dp)) {
                         Text(
                             text = "Quick Presets",
-                            fontSize = 10.sp,
+                            fontSize = 10.5.sp,
                             fontWeight = FontWeight.SemiBold,
                             color = BentoTextSecondary
                         )
                         // Row 1: 5m, 10m, 15m, 30m, 45m
                         Row(
                             modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.spacedBy(4.dp)
+                            horizontalArrangement = Arrangement.spacedBy(6.dp)
                         ) {
                             predefinedMinutes.take(5).forEach { mins ->
                                 val isSelected = selectedDialMinutes == mins
@@ -459,7 +478,7 @@ fun SleepTimerDialog(
                         // Row 2: 1h, 1h 30m, 2h, 3h
                         Row(
                             modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.spacedBy(4.dp)
+                            horizontalArrangement = Arrangement.spacedBy(6.dp)
                         ) {
                             predefinedMinutes.drop(5).forEach { mins ->
                                 val isSelected = selectedDialMinutes == mins
@@ -481,17 +500,17 @@ fun SleepTimerDialog(
                         }
                     }
 
-                    // Slim Custom Time Input Row (up to 3h / 180 min)
-                    Column(verticalArrangement = Arrangement.spacedBy(3.dp)) {
+                    // Custom Time Input Row (up to 3h / 180 min)
+                    Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
                         Text(
                             text = "Custom Duration (up to 3h)",
-                            fontSize = 10.sp,
+                            fontSize = 10.5.sp,
                             fontWeight = FontWeight.SemiBold,
                             color = BentoTextSecondary
                         )
                         Row(
                             modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.spacedBy(5.dp),
+                            horizontalArrangement = Arrangement.spacedBy(6.dp),
                             verticalAlignment = Alignment.CenterVertically
                         ) {
                             CompactNumericInput(
@@ -544,13 +563,13 @@ fun SleepTimerDialog(
                                     containerColor = BentoPrimary,
                                     contentColor = BentoOnPrimary
                                 ),
-                                contentPadding = PaddingValues(horizontal = 14.dp, vertical = 0.dp),
+                                contentPadding = PaddingValues(horizontal = 16.dp, vertical = 0.dp),
                                 modifier = Modifier
-                                    .height(34.dp)
-                                    .defaultMinSize(minHeight = 34.dp)
+                                    .height(38.dp)
+                                    .defaultMinSize(minHeight = 38.dp)
                                     .testTag("sleep_timer_custom_time_set_button")
                             ) {
-                                Text("Set", fontSize = 11.5.sp, fontWeight = FontWeight.Bold)
+                                Text("Set", fontSize = 13.sp, fontWeight = FontWeight.Bold)
                             }
                         }
                     }
@@ -649,8 +668,8 @@ fun SleepTimerDialog(
                         }
                     )
 
-                    // Compact Track Count Presets (2 slim rows of 3 small chips)
-                    Column(verticalArrangement = Arrangement.spacedBy(5.dp)) {
+                    // Track Count Presets (2 balanced rows of 3 chips)
+                    Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
                         Text(
                             text = "Quick Presets",
                             fontSize = 11.sp,
@@ -660,7 +679,7 @@ fun SleepTimerDialog(
                         predefinedSongCounts.chunked(3).forEach { rowSongs ->
                             Row(
                                 modifier = Modifier.fillMaxWidth(),
-                                horizontalArrangement = Arrangement.spacedBy(5.dp)
+                                horizontalArrangement = Arrangement.spacedBy(6.dp)
                             ) {
                                 rowSongs.forEach { count ->
                                     SleepPresetChip(
@@ -682,17 +701,17 @@ fun SleepTimerDialog(
                         }
                     }
 
-                    // Compact Custom Track Count Input Row (1–50)
-                    Column(verticalArrangement = Arrangement.spacedBy(3.dp)) {
+                    // Custom Track Count Input Row (1–50)
+                    Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
                         Text(
                             text = "Custom Track Count (1–50)",
-                            fontSize = 10.sp,
+                            fontSize = 10.5.sp,
                             fontWeight = FontWeight.SemiBold,
                             color = BentoTextSecondary
                         )
                         Row(
                             modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.spacedBy(5.dp),
+                            horizontalArrangement = Arrangement.spacedBy(6.dp),
                             verticalAlignment = Alignment.CenterVertically
                         ) {
                             CompactNumericInput(
@@ -731,13 +750,13 @@ fun SleepTimerDialog(
                                     containerColor = BentoPrimary,
                                     contentColor = BentoOnPrimary
                                 ),
-                                contentPadding = PaddingValues(horizontal = 14.dp, vertical = 0.dp),
+                                contentPadding = PaddingValues(horizontal = 16.dp, vertical = 0.dp),
                                 modifier = Modifier
-                                    .height(34.dp)
-                                    .defaultMinSize(minHeight = 34.dp)
+                                    .height(38.dp)
+                                    .defaultMinSize(minHeight = 38.dp)
                                     .testTag("sleep_timer_custom_track_set_button")
                             ) {
-                                Text("Set", fontSize = 11.5.sp, fontWeight = FontWeight.Bold)
+                                Text("Set", fontSize = 13.sp, fontWeight = FontWeight.Bold)
                             }
                         }
                     }
@@ -753,7 +772,7 @@ fun SleepTimerDialog(
                     )
                 }
 
-                // Compact Footer Actions
+                // Footer Actions
                 Row(
                     modifier = Modifier.fillMaxWidth(),
                     horizontalArrangement = Arrangement.spacedBy(8.dp)
@@ -767,13 +786,20 @@ fun SleepTimerDialog(
                             },
                             shape = CircleShape,
                             border = BorderStroke(1.dp, BentoAccentPinkText.copy(alpha = 0.55f)),
-                            contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
+                            contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
                             modifier = Modifier
                                 .weight(1f)
-                                .height(34.dp)
-                                .defaultMinSize(minHeight = 34.dp)
+                                .height(40.dp)
+                                .defaultMinSize(minHeight = 40.dp)
                         ) {
-                            Text("Stop Timer", fontSize = 12.sp, color = BentoAccentPinkText, fontWeight = FontWeight.Bold)
+                            Text(
+                                text = "Stop Timer",
+                                fontSize = 13.sp,
+                                color = BentoAccentPinkText,
+                                fontWeight = FontWeight.Bold,
+                                maxLines = 1,
+                                softWrap = false
+                            )
                         }
                     }
                     OutlinedButton(
@@ -783,13 +809,20 @@ fun SleepTimerDialog(
                         },
                         shape = CircleShape,
                         border = BorderStroke(1.dp, BentoBorder.copy(alpha = 0.65f)),
-                        contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
+                        contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
                         modifier = Modifier
                             .weight(1f)
-                            .height(34.dp)
-                            .defaultMinSize(minHeight = 34.dp)
+                            .height(40.dp)
+                            .defaultMinSize(minHeight = 40.dp)
                     ) {
-                        Text("Close", fontSize = 12.sp, color = BentoTextPrimary, fontWeight = FontWeight.SemiBold)
+                        Text(
+                            text = "Close",
+                            fontSize = 13.sp,
+                            color = BentoTextPrimary,
+                            fontWeight = FontWeight.SemiBold,
+                            maxLines = 1,
+                            softWrap = false
+                        )
                     }
                 }
             }
@@ -905,7 +938,7 @@ private fun TrackCountQueueSelector(
                         if (canDec) BentoPrimary.copy(alpha = 0.45f) else BentoBorder.copy(alpha = 0.25f)
                     ),
                     modifier = Modifier
-                        .size(40.dp)
+                        .size(44.dp)
                         .testTag("sleep_timer_track_decrement")
                 ) {
                     Box(contentAlignment = Alignment.Center) {
@@ -913,7 +946,7 @@ private fun TrackCountQueueSelector(
                             imageVector = Icons.Default.Remove,
                             contentDescription = "Decrease tracks",
                             tint = if (canDec) BentoPrimary else BentoTextSecondary.copy(alpha = 0.4f),
-                            modifier = Modifier.size(18.dp)
+                            modifier = Modifier.size(20.dp)
                         )
                     }
                 }
@@ -954,7 +987,7 @@ private fun TrackCountQueueSelector(
                         if (canInc) BentoPrimary.copy(alpha = 0.45f) else BentoBorder.copy(alpha = 0.25f)
                     ),
                     modifier = Modifier
-                        .size(40.dp)
+                        .size(44.dp)
                         .testTag("sleep_timer_track_increment")
                 ) {
                     Box(contentAlignment = Alignment.Center) {
@@ -962,7 +995,7 @@ private fun TrackCountQueueSelector(
                             imageVector = Icons.Default.Add,
                             contentDescription = "Increase tracks",
                             tint = if (canInc) BentoPrimary else BentoTextSecondary.copy(alpha = 0.4f),
-                            modifier = Modifier.size(18.dp)
+                            modifier = Modifier.size(20.dp)
                         )
                     }
                 }
@@ -1050,7 +1083,7 @@ private fun TrackCountQueueSelector(
                 }
             }
 
-            // Compact Primary CTA to commit track count
+            // Primary CTA to commit track count
             Button(
                 onClick = onCommitTracks,
                 shape = CircleShape,
@@ -1058,9 +1091,9 @@ private fun TrackCountQueueSelector(
                     containerColor = BentoPrimary,
                     contentColor = BentoOnPrimary
                 ),
-                contentPadding = PaddingValues(horizontal = 20.dp, vertical = 8.dp),
+                contentPadding = PaddingValues(horizontal = 22.dp, vertical = 9.dp),
                 modifier = Modifier
-                    .defaultMinSize(minHeight = 36.dp)
+                    .defaultMinSize(minHeight = 40.dp)
                     .testTag("sleep_timer_track_dial_start_button")
             ) {
                 val noun = if (selectedTracks == 1) "Track" else "Tracks"
@@ -1070,8 +1103,10 @@ private fun TrackCountQueueSelector(
                     } else {
                         "Stop After $selectedTracks $noun"
                     },
-                    fontSize = 12.sp,
-                    fontWeight = FontWeight.Bold
+                    fontSize = 13.sp,
+                    fontWeight = FontWeight.Bold,
+                    maxLines = 1,
+                    softWrap = false
                 )
             }
         }
@@ -1090,7 +1125,7 @@ private fun CompactNumericInput(
         shape = RoundedCornerShape(10.dp),
         color = BentoCardPurple.copy(alpha = 0.42f),
         border = BorderStroke(1.dp, BentoBorder.copy(alpha = 0.45f)),
-        modifier = modifier.height(34.dp)
+        modifier = modifier.height(38.dp)
     ) {
         Row(
             modifier = Modifier
@@ -1101,7 +1136,7 @@ private fun CompactNumericInput(
         ) {
             Text(
                 text = label,
-                fontSize = 10.5.sp,
+                fontSize = 11.sp,
                 fontWeight = FontWeight.SemiBold,
                 color = BentoTextSecondary,
                 maxLines = 1
@@ -1113,7 +1148,7 @@ private fun CompactNumericInput(
                 if (value.isEmpty()) {
                     Text(
                         text = placeholder,
-                        fontSize = 12.sp,
+                        fontSize = 12.5.sp,
                         color = BentoTextSecondary.copy(alpha = 0.5f),
                         maxLines = 1
                     )
@@ -1124,7 +1159,7 @@ private fun CompactNumericInput(
                     singleLine = true,
                     textStyle = TextStyle(
                         color = BentoTextPrimary,
-                        fontSize = 12.5.sp,
+                        fontSize = 13.sp,
                         fontWeight = FontWeight.SemiBold
                     ),
                     cursorBrush = SolidColor(BentoPrimary),
@@ -1160,14 +1195,14 @@ private fun ActiveSleepTimerExtensionCard(
     }
 
     Surface(
-        shape = RoundedCornerShape(12.dp),
+        shape = RoundedCornerShape(14.dp),
         color = BentoPrimary.copy(alpha = 0.11f),
         border = BorderStroke(1.dp, BentoPrimary.copy(alpha = 0.28f)),
         modifier = Modifier.fillMaxWidth()
     ) {
         Column(
-            modifier = Modifier.padding(horizontal = 9.dp, vertical = 6.dp),
-            verticalArrangement = Arrangement.spacedBy(4.dp)
+            modifier = Modifier.padding(horizontal = 10.dp, vertical = 8.dp),
+            verticalArrangement = Arrangement.spacedBy(6.dp)
         ) {
             if (timerState.mode == "TIME") {
                 val atMaxPendingTime = timerState.remainingSeconds >= SleepTimerManager.MAX_TIME_SECONDS
@@ -1178,7 +1213,7 @@ private fun ActiveSleepTimerExtensionCard(
                 ) {
                     Text(
                         text = statusText,
-                        fontSize = 11.sp,
+                        fontSize = 11.5.sp,
                         fontWeight = FontWeight.SemiBold,
                         color = BentoPrimary,
                         maxLines = 1,
@@ -1187,8 +1222,8 @@ private fun ActiveSleepTimerExtensionCard(
                     )
                     Spacer(modifier = Modifier.width(6.dp))
                     Text(
-                        text = if (atMaxPendingTime) "Max 3h" else "Extend • 3h max",
-                        fontSize = 9.5.sp,
+                        text = if (atMaxPendingTime) "Max 3h" else "Adjust • 3h max",
+                        fontSize = 10.sp,
                         fontWeight = FontWeight.Medium,
                         color = if (atMaxPendingTime) BentoAccentPinkText else BentoTextSecondary,
                         maxLines = 1
@@ -1196,34 +1231,41 @@ private fun ActiveSleepTimerExtensionCard(
                 }
                 Row(
                     modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(5.dp)
+                    horizontalArrangement = Arrangement.spacedBy(6.dp)
                 ) {
-                    listOf(5, 10, 15, 30).forEach { extraMins ->
-                        val wouldExceed = (timerState.remainingSeconds + extraMins * 60L) > SleepTimerManager.MAX_TIME_SECONDS
-                        val enabled = !wouldExceed
-                        Surface(
-                            onClick = { onAddMinutes(extraMins) },
+                    listOf(-10, -5, 5, 10).forEach { deltaMins ->
+                        val enabled = SleepTimerManager.canAddMinutes(timerState, deltaMins)
+                        val chipTag = if (deltaMins < 0) {
+                            "sleep_timer_sub_min_${abs(deltaMins)}"
+                        } else {
+                            "sleep_timer_add_min_$deltaMins"
+                        }
+                        DynamicAdjustChip(
+                            label = if (deltaMins > 0) "+${deltaMins}m" else "${deltaMins}m",
                             enabled = enabled,
-                            shape = CircleShape,
-                            color = if (enabled) BentoCardSurface else BentoCardSurface.copy(alpha = 0.45f),
-                            border = BorderStroke(
-                                1.dp,
-                                if (enabled) BentoPrimary.copy(alpha = 0.4f) else BentoBorder.copy(alpha = 0.3f)
-                            ),
+                            isNegative = deltaMins < 0,
+                            onClick = { onAddMinutes(deltaMins) },
                             modifier = Modifier
                                 .weight(1f)
-                                .height(24.dp)
+                                .testTag(chipTag)
+                        )
+                    }
+                }
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    listOf(15, 30).forEach { extraMins ->
+                        val enabled = SleepTimerManager.canAddMinutes(timerState, extraMins)
+                        DynamicAdjustChip(
+                            label = "+${extraMins}m",
+                            enabled = enabled,
+                            isNegative = false,
+                            onClick = { onAddMinutes(extraMins) },
+                            modifier = Modifier
+                                .weight(1f)
                                 .testTag("sleep_timer_add_min_$extraMins")
-                        ) {
-                            Box(contentAlignment = Alignment.Center) {
-                                Text(
-                                    text = "+${extraMins}m",
-                                    fontSize = 10.5.sp,
-                                    fontWeight = FontWeight.Bold,
-                                    color = if (enabled) BentoPrimary else BentoTextSecondary.copy(alpha = 0.45f)
-                                )
-                            }
-                        }
+                        )
                     }
                 }
             } else {
@@ -1235,7 +1277,7 @@ private fun ActiveSleepTimerExtensionCard(
                 ) {
                     Text(
                         text = statusText,
-                        fontSize = 11.sp,
+                        fontSize = 11.5.sp,
                         fontWeight = FontWeight.SemiBold,
                         color = BentoPrimary,
                         maxLines = 1,
@@ -1245,7 +1287,7 @@ private fun ActiveSleepTimerExtensionCard(
                     Spacer(modifier = Modifier.width(6.dp))
                     Text(
                         text = if (atMaxPendingSongs) "Max 50" else "Add • 50 max",
-                        fontSize = 9.5.sp,
+                        fontSize = 10.sp,
                         fontWeight = FontWeight.Medium,
                         color = if (atMaxPendingSongs) BentoAccentPinkText else BentoTextSecondary,
                         maxLines = 1
@@ -1253,37 +1295,59 @@ private fun ActiveSleepTimerExtensionCard(
                 }
                 Row(
                     modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(5.dp)
+                    horizontalArrangement = Arrangement.spacedBy(6.dp)
                 ) {
                     listOf(1, 2, 5, 10).forEach { extraSongs ->
-                        val wouldExceed = (timerState.remainingSongs + extraSongs) > SleepTimerManager.MAX_TRACK_COUNT
-                        val enabled = !wouldExceed
-                        Surface(
-                            onClick = { onAddSongs(extraSongs) },
+                        val enabled = SleepTimerManager.canAddSongs(timerState, extraSongs)
+                        DynamicAdjustChip(
+                            label = "+$extraSongs",
                             enabled = enabled,
-                            shape = CircleShape,
-                            color = if (enabled) BentoCardSurface else BentoCardSurface.copy(alpha = 0.45f),
-                            border = BorderStroke(
-                                1.dp,
-                                if (enabled) BentoPrimary.copy(alpha = 0.4f) else BentoBorder.copy(alpha = 0.3f)
-                            ),
+                            isNegative = false,
+                            onClick = { onAddSongs(extraSongs) },
                             modifier = Modifier
                                 .weight(1f)
-                                .height(24.dp)
                                 .testTag("sleep_timer_add_song_$extraSongs")
-                        ) {
-                            Box(contentAlignment = Alignment.Center) {
-                                Text(
-                                    text = "+$extraSongs",
-                                    fontSize = 10.5.sp,
-                                    fontWeight = FontWeight.Bold,
-                                    color = if (enabled) BentoPrimary else BentoTextSecondary.copy(alpha = 0.45f)
-                                )
-                            }
-                        }
+                        )
                     }
                 }
             }
+        }
+    }
+}
+
+@Composable
+private fun DynamicAdjustChip(
+    label: String,
+    enabled: Boolean,
+    isNegative: Boolean,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier
+) {
+    val activeTextColor = if (isNegative) BentoTextPrimary else BentoPrimary
+    val activeBorderColor = if (isNegative) BentoBorder.copy(alpha = 0.65f) else BentoPrimary.copy(alpha = 0.45f)
+    Surface(
+        onClick = onClick,
+        enabled = enabled,
+        shape = CircleShape,
+        color = if (enabled) BentoCardSurface else BentoCardSurface.copy(alpha = 0.45f),
+        border = BorderStroke(
+            1.dp,
+            if (enabled) activeBorderColor else BentoBorder.copy(alpha = 0.28f)
+        ),
+        modifier = modifier.height(32.dp)
+    ) {
+        Box(
+            contentAlignment = Alignment.Center,
+            modifier = Modifier.padding(horizontal = 4.dp)
+        ) {
+            Text(
+                text = label,
+                fontSize = 12.sp,
+                fontWeight = FontWeight.Bold,
+                color = if (enabled) activeTextColor else BentoTextSecondary.copy(alpha = 0.4f),
+                maxLines = 1,
+                softWrap = false
+            )
         }
     }
 }
@@ -1303,18 +1367,19 @@ private fun SleepPresetChip(
             1.dp,
             if (selected) BentoPrimary else BentoBorder.copy(alpha = 0.4f)
         ),
-        modifier = modifier.height(24.dp)
+        modifier = modifier.height(32.dp)
     ) {
         Box(
             contentAlignment = Alignment.Center,
-            modifier = Modifier.padding(horizontal = 3.dp)
+            modifier = Modifier.padding(horizontal = 4.dp)
         ) {
             Text(
                 text = label,
-                fontSize = 10.5.sp,
+                fontSize = 11.5.sp,
                 fontWeight = if (selected) FontWeight.Bold else FontWeight.SemiBold,
                 color = if (selected) BentoPrimary else BentoTextPrimary,
                 maxLines = 1,
+                softWrap = false,
                 overflow = TextOverflow.Ellipsis
             )
         }

@@ -261,10 +261,16 @@ fun RemoveFromPlaylistDialog(
                     )
                 }
 
+                val removeListMaxHeight = metrics.proportionalDialogBodyMaxHeight(
+                    fraction = 0.48f,
+                    reservedChromeDp = 210.dp,
+                    minHeight = 70.dp,
+                    maxHeight = 300.dp
+                )
                 Box(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .heightIn(min = 70.dp, max = 300.dp),
+                        .heightIn(min = minOf(70.dp, removeListMaxHeight), max = removeListMaxHeight),
                     contentAlignment = Alignment.Center
                 ) {
                     if (isLoading) {

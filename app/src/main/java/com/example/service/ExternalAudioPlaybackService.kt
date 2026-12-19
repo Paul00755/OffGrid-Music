@@ -10,10 +10,14 @@ import android.content.Intent
 import android.content.pm.ServiceInfo
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
+import android.media.AudioFocusRequest
+import android.media.AudioManager
 import android.media.MediaMetadataRetriever
 import android.net.Uri
 import android.os.Build
+import android.os.Handler
 import android.os.IBinder
+import android.os.Looper
 import android.provider.OpenableColumns
 import androidx.core.app.NotificationCompat
 import androidx.core.app.ServiceCompat
@@ -64,6 +68,102 @@ class ExternalAudioPlaybackService : Service() {
     private var positionJob: Job? = null
     private var metadataJob: Job? = null
 
+    private val audioManager by lazy {
+        getSystemService(Context.AUDIO_SERVICE) as? AudioManager
+    }
+    private val mainHandler by lazy { Handler(Looper.getMainLooper()) }
+    private var externalAudioFocusRequest: AudioFocusRequest? = null
+    @Volatile
+    private var hasTransientAudioFocus: Boolean = false
+    @Volatile
+    private var resumeExternalAfterTransientLoss: Boolean = false
+
+    private val externalFocusListener = AudioManager.OnAudioFocusChangeListener { focusChange ->
+        mainHandler.post {
+            val exo = player ?: return@post
+            when (focusChange) {
+                AudioManager.AUDIOFOCUS_LOSS_TRANSIENT,
+                AudioManager.AUDIOFOCUS_LOSS_TRANSIENT_CAN_DUCK -> {
+                    val wasPlaying = exo.isPlaying || exo.playWhenReady
+                    resumeExternalAfterTransientLoss = wasPlaying
+                    if (wasPlaying) {
+                        exo.pause()
+                        updateStateFromPlayer()
+                        updateForegroundNotification()
+                    }
+                }
+                AudioManager.AUDIOFOCUS_GAIN -> {
+                    hasTransientAudioFocus = true
+                    if (resumeExternalAfterTransientLoss && exo.playbackState != Player.STATE_ENDED) {
+                        resumeExternalAfterTransientLoss = false
+                        exo.play()
+                        updateStateFromPlayer()
+                        updateForegroundNotification()
+                    }
+                }
+                AudioManager.AUDIOFOCUS_LOSS -> {
+                    resumeExternalAfterTransientLoss = false
+                    hasTransientAudioFocus = false
+                    exo.pause()
+                    updateStateFromPlayer()
+                    updateForegroundNotification()
+                }
+            }
+        }
+    }
+
+    private fun requestTransientAudioFocus(): Boolean {
+        val mgr = audioManager ?: return true
+        if (hasTransientAudioFocus) return true
+        return try {
+            val result = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                if (externalAudioFocusRequest == null) {
+                    val attrs = android.media.AudioAttributes.Builder()
+                        .setContentType(android.media.AudioAttributes.CONTENT_TYPE_MUSIC)
+                        .setUsage(android.media.AudioAttributes.USAGE_MEDIA)
+                        .build()
+                    externalAudioFocusRequest = AudioFocusRequest.Builder(AudioManager.AUDIOFOCUS_GAIN_TRANSIENT)
+                        .setAudioAttributes(attrs)
+                        .setAcceptsDelayedFocusGain(false)
+                        .setOnAudioFocusChangeListener(externalFocusListener, mainHandler)
+                        .build()
+                }
+                mgr.requestAudioFocus(externalAudioFocusRequest!!)
+            } else {
+                @Suppress("DEPRECATION")
+                mgr.requestAudioFocus(
+                    externalFocusListener,
+                    AudioManager.STREAM_MUSIC,
+                    AudioManager.AUDIOFOCUS_GAIN_TRANSIENT
+                )
+            }
+            hasTransientAudioFocus = (result == AudioManager.AUDIOFOCUS_REQUEST_GRANTED)
+            hasTransientAudioFocus
+        } catch (_: Throwable) {
+            hasTransientAudioFocus = false
+            false
+        }
+    }
+
+    private fun abandonTransientAudioFocus() {
+        resumeExternalAfterTransientLoss = false
+        if (!hasTransientAudioFocus) return
+        val mgr = audioManager
+        try {
+            if (mgr != null) {
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                    externalAudioFocusRequest?.let { mgr.abandonAudioFocusRequest(it) }
+                } else {
+                    @Suppress("DEPRECATION")
+                    mgr.abandonAudioFocus(externalFocusListener)
+                }
+            }
+        } catch (_: Throwable) {
+        } finally {
+            hasTransientAudioFocus = false
+        }
+    }
+
     override fun onCreate() {
         super.onCreate()
         createNotificationChannel()
@@ -73,14 +173,24 @@ class ExternalAudioPlaybackService : Service() {
             .setUsage(C.USAGE_MEDIA)
             .build()
 
+        // Manage transient audio focus explicitly instead of ExoPlayer's permanent AUDIOFOCUS_GAIN,
+        // so OffGrid Music (or other background music) pauses during external playback and resumes
+        // automatically the moment this audio file finishes, pauses, errors, or closes.
         val exoPlayer = ExoPlayer.Builder(this)
-            .setAudioAttributes(audioAttributes, true)
+            .setAudioAttributes(audioAttributes, false)
             .setHandleAudioBecomingNoisy(true)
             .build()
 
         exoPlayer.addListener(object : Player.Listener {
             override fun onIsPlayingChanged(isPlaying: Boolean) {
                 updateStateFromPlayer()
+                if (!isPlaying &&
+                    !exoPlayer.playWhenReady &&
+                    exoPlayer.playbackState == Player.STATE_READY &&
+                    !resumeExternalAfterTransientLoss
+                ) {
+                    abandonTransientAudioFocus()
+                }
                 updateForegroundNotification()
             }
 
@@ -89,12 +199,14 @@ class ExternalAudioPlaybackService : Service() {
                 if (playbackState == Player.STATE_ENDED) {
                     exoPlayer.pause()
                     exoPlayer.seekTo(0L)
+                    abandonTransientAudioFocus()
                     updateStateFromPlayer()
                 }
                 updateForegroundNotification()
             }
 
             override fun onPlayerError(error: androidx.media3.common.PlaybackException) {
+                abandonTransientAudioFocus()
                 _uiState.value = _uiState.value.copy(
                     isPlaying = false,
                     errorMessage = error.localizedMessage ?: "Unable to play this audio file"
@@ -125,10 +237,12 @@ class ExternalAudioPlaybackService : Service() {
                 if (exo != null) {
                     if (exo.isPlaying) {
                         exo.pause()
+                        abandonTransientAudioFocus()
                     } else {
                         if (exo.playbackState == Player.STATE_ENDED) {
                             exo.seekTo(0L)
                         }
+                        requestTransientAudioFocus()
                         exo.play()
                     }
                     updateStateFromPlayer()
@@ -187,6 +301,7 @@ class ExternalAudioPlaybackService : Service() {
             )
             .build()
 
+        requestTransientAudioFocus()
         exo.setMediaItem(mediaItem)
         exo.prepare()
         exo.play()
@@ -317,6 +432,7 @@ class ExternalAudioPlaybackService : Service() {
     private fun stopAndShutdown() {
         player?.stop()
         player?.clearMediaItems()
+        abandonTransientAudioFocus()
         _uiState.value = ExternalAudioUiState()
         ServiceCompat.stopForeground(this, ServiceCompat.STOP_FOREGROUND_REMOVE)
         stopSelf()
@@ -338,6 +454,7 @@ class ExternalAudioPlaybackService : Service() {
     override fun onDestroy() {
         positionJob?.cancel()
         metadataJob?.cancel()
+        abandonTransientAudioFocus()
         mediaSession?.release()
         mediaSession = null
         player?.release()

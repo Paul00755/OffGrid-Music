@@ -220,9 +220,9 @@ fun NowPlayingNeonWaveform(
         ) {
             val containerMaxHeight = maxHeight
             val hasSpaceForCurrentLyric = showCurrentLyricLineInNowPlaying &&
-                !adaptiveMetrics.isShortScreen &&
-                !isDenseNeon &&
-                containerMaxHeight >= 600.dp
+                !(showSeekButtons && showVolumeBar) &&
+                adaptiveMetrics.usableHeightDp >= 550.dp &&
+                containerMaxHeight >= 580.dp
             Column(
                 modifier = Modifier
                     .fillMaxSize()
@@ -332,6 +332,27 @@ fun NowPlayingNeonWaveform(
                     }
             }
 
+            // Current Lyric Banner directly below Album Art, styled like Casting (accent bar + bold text, no box)
+            com.example.ui.components.NowPlayingCurrentLyricBanner(
+                enabled = showCurrentLyricLineInNowPlaying,
+                hasSufficientSpace = hasSpaceForCurrentLyric,
+                currentLyrics = currentLyrics,
+                positionMs = livePositionMs,
+                playbackPositionFlow = playbackPositionFlow,
+                lyricsSyncOffsetMs = lyricsSyncOffsetMs,
+                onClick = {
+                    HapticUtils.performClickHaptic(context)
+                    onOpenLyricsSheet()
+                },
+                inkColor = primaryInk,
+                accentColor = harmonizedTopAccent,
+                containerColor = Color.Transparent,
+                style = com.example.ui.components.NowPlayingLyricBannerStyle.CAST_ACCENT_BAR,
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 4.dp)
+            )
+
             // Seek / Waveform Visualizer & Elapsed / Remaining Timestamps directly below Album Art
             Column(
                 modifier = Modifier
@@ -416,25 +437,6 @@ fun NowPlayingNeonWaveform(
                     )
                 }
             }
-
-            com.example.ui.components.NowPlayingCurrentLyricBanner(
-                enabled = showCurrentLyricLineInNowPlaying,
-                hasSufficientSpace = hasSpaceForCurrentLyric,
-                currentLyrics = currentLyrics,
-                positionMs = livePositionMs,
-                playbackPositionFlow = playbackPositionFlow,
-                lyricsSyncOffsetMs = lyricsSyncOffsetMs,
-                onClick = {
-                    HapticUtils.performClickHaptic(context)
-                    onOpenLyricsSheet()
-                },
-                inkColor = primaryInk,
-                accentColor = harmonizedTopAccent,
-                containerColor = Color.White.copy(alpha = 0.14f),
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(horizontal = 8.dp)
-            )
 
             // Borderless Spacious 5-Icon Transport Row (Shuffle | FastRewind | Play/Pause | FastForward | Favorite)
             Row(

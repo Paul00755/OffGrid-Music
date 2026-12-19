@@ -120,8 +120,17 @@ fun DuplicateFinderSheet(
         bytes
     }
 
+    val metrics = LocalAdaptiveMetrics.current
+    val duplicateListMaxHeight = metrics.proportionalSheetBodyMaxHeight(
+        fraction = 0.58f,
+        reservedChromeDp = 210.dp,
+        minHeight = 140.dp,
+        maxHeight = 480.dp
+    )
+
     ModalBottomSheet(
         onDismissRequest = onDismiss,
+        sheetMaxWidth = metrics.sheetContentMaxWidth,
         containerColor = BentoCardSurface,
         dragHandle = {
             BottomSheetDefaults.DragHandle(
@@ -132,8 +141,11 @@ fun DuplicateFinderSheet(
         Column(
             modifier = modifier
                 .fillMaxWidth()
-                .padding(horizontal = 16.dp)
-                .padding(bottom = 32.dp)
+                .widthIn(max = metrics.sheetContentMaxWidth)
+                .heightIn(max = metrics.sheetMaxHeight)
+                .navigationBarsPadding()
+                .padding(horizontal = metrics.horizontalPadding)
+                .padding(bottom = if (metrics.isShortScreen) 18.dp else 28.dp)
         ) {
             // Header
             Row(
@@ -294,7 +306,7 @@ fun DuplicateFinderSheet(
                 LazyColumn(
                     modifier = Modifier
                         .weight(1f, fill = false)
-                        .heightIn(max = 480.dp),
+                        .heightIn(max = duplicateListMaxHeight),
                     verticalArrangement = Arrangement.spacedBy(14.dp)
                 ) {
                     items(duplicateGroups, key = { it.key }) { group ->

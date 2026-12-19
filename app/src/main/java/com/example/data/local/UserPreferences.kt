@@ -126,6 +126,11 @@ class UserPreferencesRepository(private val context: Context) {
         val CACHED_RECENT_RELEASES_JSON = stringPreferencesKey("cached_recent_releases_json")
         val ONBOARDING_COMPLETED = booleanPreferencesKey("onboarding_completed")
         val THEME_MODE = stringPreferencesKey("theme_mode") // "DARK", "LIGHT", "SYSTEM"
+        val THEME_SCHEDULE_ENABLED = booleanPreferencesKey("theme_schedule_enabled")
+        val THEME_SCHEDULE_MODE = stringPreferencesKey("theme_schedule_mode") // "DARK", "AMOLED"
+        val THEME_SCHEDULE_START_MINUTES = intPreferencesKey("theme_schedule_start_minutes")
+        val THEME_SCHEDULE_END_MINUTES = intPreferencesKey("theme_schedule_end_minutes")
+        val THEME_SCHEDULE_SUPPRESSED_WINDOW_KEY = stringPreferencesKey("theme_schedule_suppressed_window_key")
         val UI_THEME = stringPreferencesKey("ui_theme") // "MIDNIGHT_OBSIDIAN", "PURE_AMOLED", "CYBERPUNK_NEON", etc.
         val HOME_SCREEN_LAYOUT = stringPreferencesKey("home_screen_layout") // "BENTO_DYNAMIC", "HERO_SPOTLIGHT", "MINIMAL_FEED", "STUDIO_DASHBOARD"
         val NOW_PLAYING_LAYOUT = stringPreferencesKey("now_playing_layout") // "MODERN_BENTO", "VINYL_TURNTABLE", "MINIMAL_GLASS", "NEON_WAVEFORM"
@@ -453,6 +458,20 @@ class UserPreferencesRepository(private val context: Context) {
         val resolvedSystemAudioPause = resolveAutoPauseSystemAudio(prefs)
         return com.example.data.sync.CloudUserSettings(
             themeMode = effectiveThemeMode,
+            themeScheduleEnabled = prefs[PreferenceKeys.THEME_SCHEDULE_ENABLED]
+                ?: readBoolCached("theme_schedule_enabled", false),
+            themeScheduleMode = com.example.ui.theme.ThemeScheduleHelper.sanitizeScheduledMode(
+                prefs[PreferenceKeys.THEME_SCHEDULE_MODE]
+                    ?: readStringCached("theme_schedule_mode", com.example.ui.theme.ThemeScheduleHelper.MODE_DARK)
+            ),
+            themeScheduleStartMinutes = com.example.ui.theme.ThemeScheduleHelper.sanitizeMinutesOfDay(
+                prefs[PreferenceKeys.THEME_SCHEDULE_START_MINUTES]
+                    ?: readIntCached("theme_schedule_start_minutes", com.example.ui.theme.ThemeScheduleHelper.DEFAULT_START_MINUTES)
+            ),
+            themeScheduleEndMinutes = com.example.ui.theme.ThemeScheduleHelper.sanitizeMinutesOfDay(
+                prefs[PreferenceKeys.THEME_SCHEDULE_END_MINUTES]
+                    ?: readIntCached("theme_schedule_end_minutes", com.example.ui.theme.ThemeScheduleHelper.DEFAULT_END_MINUTES)
+            ),
             uiTheme = prefs[PreferenceKeys.UI_THEME] ?: readStringCached("ui_theme", "MIDNIGHT_OBSIDIAN"),
             homeScreenLayout = prefs[PreferenceKeys.HOME_SCREEN_LAYOUT] ?: readStringCached("home_screen_layout", "HERO_SPOTLIGHT"),
             nowPlayingLayout = prefs[PreferenceKeys.NOW_PLAYING_LAYOUT] ?: readStringCached("now_playing_layout", "NEON_WAVEFORM"),
@@ -555,7 +574,15 @@ class UserPreferencesRepository(private val context: Context) {
             if (!checkTimestamp || localUpdated == 0L || cloud.updatedAt > localUpdated) {
                 val migratedThemeMode = if (!cloud.themeMode.equals("LIGHT", ignoreCase = true) && cloud.amoledMode) "AMOLED" else cloud.themeMode
                 val resolvedUpdated = if (cloud.updatedAt > 0L) cloud.updatedAt else System.currentTimeMillis()
+                val sanitizedScheduleMode = com.example.ui.theme.ThemeScheduleHelper.sanitizeScheduledMode(cloud.themeScheduleMode)
+                val sanitizedScheduleStart = com.example.ui.theme.ThemeScheduleHelper.sanitizeMinutesOfDay(cloud.themeScheduleStartMinutes)
+                val sanitizedScheduleEnd = com.example.ui.theme.ThemeScheduleHelper.sanitizeMinutesOfDay(cloud.themeScheduleEndMinutes)
                 prefs[PreferenceKeys.THEME_MODE] = migratedThemeMode
+                prefs[PreferenceKeys.THEME_SCHEDULE_ENABLED] = cloud.themeScheduleEnabled
+                prefs[PreferenceKeys.THEME_SCHEDULE_MODE] = sanitizedScheduleMode
+                prefs[PreferenceKeys.THEME_SCHEDULE_START_MINUTES] = sanitizedScheduleStart
+                prefs[PreferenceKeys.THEME_SCHEDULE_END_MINUTES] = sanitizedScheduleEnd
+                prefs.remove(PreferenceKeys.THEME_SCHEDULE_SUPPRESSED_WINDOW_KEY)
                 prefs[PreferenceKeys.UI_THEME] = cloud.uiTheme
                 prefs[PreferenceKeys.HOME_SCREEN_LAYOUT] = cloud.homeScreenLayout
                 prefs[PreferenceKeys.NOW_PLAYING_LAYOUT] = cloud.nowPlayingLayout
@@ -667,8 +694,16 @@ class UserPreferencesRepository(private val context: Context) {
                 prefs[PreferenceKeys.SETTINGS_LAST_UPDATED_AT] = resolvedUpdated
 
                 try {
+                    val sanitizedScheduleMode = com.example.ui.theme.ThemeScheduleHelper.sanitizeScheduledMode(cloud.themeScheduleMode)
+                    val sanitizedScheduleStart = com.example.ui.theme.ThemeScheduleHelper.sanitizeMinutesOfDay(cloud.themeScheduleStartMinutes)
+                    val sanitizedScheduleEnd = com.example.ui.theme.ThemeScheduleHelper.sanitizeMinutesOfDay(cloud.themeScheduleEndMinutes)
                     bootCachePrefs.edit()
                         .putString("pref_theme_mode", migratedThemeMode)
+                        .putBoolean("pref_theme_schedule_enabled", cloud.themeScheduleEnabled)
+                        .putString("pref_theme_schedule_mode", sanitizedScheduleMode)
+                        .putInt("pref_theme_schedule_start_minutes", sanitizedScheduleStart)
+                        .putInt("pref_theme_schedule_end_minutes", sanitizedScheduleEnd)
+                        .remove("pref_theme_schedule_suppressed_window_key")
                         .putString("pref_ui_theme", cloud.uiTheme)
                         .putString("pref_home_screen_layout", cloud.homeScreenLayout)
                         .putString("pref_now_playing_layout", cloud.nowPlayingLayout)
@@ -1166,6 +1201,61 @@ class UserPreferencesRepository(private val context: Context) {
         if (!savedMode.equals("LIGHT", ignoreCase = true) && prefs[PreferenceKeys.AMOLED_MODE] == true) "AMOLED" else savedMode
     }
     fun getThemeModeSync(): String = readStringCached("theme_mode", "DARK")
+
+    val themeScheduleConfig: Flow<com.example.ui.theme.ThemeScheduleConfig> = safeData.map { prefs ->
+        com.example.ui.theme.ThemeScheduleConfig(
+            enabled = prefs[PreferenceKeys.THEME_SCHEDULE_ENABLED]
+                ?: readBoolCached("theme_schedule_enabled", false),
+            scheduledMode = com.example.ui.theme.ThemeScheduleHelper.sanitizeScheduledMode(
+                prefs[PreferenceKeys.THEME_SCHEDULE_MODE]
+                    ?: readStringCached("theme_schedule_mode", com.example.ui.theme.ThemeScheduleHelper.MODE_DARK)
+            ),
+            startMinutes = com.example.ui.theme.ThemeScheduleHelper.sanitizeMinutesOfDay(
+                prefs[PreferenceKeys.THEME_SCHEDULE_START_MINUTES]
+                    ?: readIntCached("theme_schedule_start_minutes", com.example.ui.theme.ThemeScheduleHelper.DEFAULT_START_MINUTES)
+            ),
+            endMinutes = com.example.ui.theme.ThemeScheduleHelper.sanitizeMinutesOfDay(
+                prefs[PreferenceKeys.THEME_SCHEDULE_END_MINUTES]
+                    ?: readIntCached("theme_schedule_end_minutes", com.example.ui.theme.ThemeScheduleHelper.DEFAULT_END_MINUTES)
+            )
+        )
+    }
+
+    fun getThemeScheduleConfigSync(): com.example.ui.theme.ThemeScheduleConfig {
+        return com.example.ui.theme.ThemeScheduleConfig(
+            enabled = readBoolCached("theme_schedule_enabled", false),
+            scheduledMode = com.example.ui.theme.ThemeScheduleHelper.sanitizeScheduledMode(
+                readStringCached("theme_schedule_mode", com.example.ui.theme.ThemeScheduleHelper.MODE_DARK)
+            ),
+            startMinutes = com.example.ui.theme.ThemeScheduleHelper.sanitizeMinutesOfDay(
+                readIntCached("theme_schedule_start_minutes", com.example.ui.theme.ThemeScheduleHelper.DEFAULT_START_MINUTES)
+            ),
+            endMinutes = com.example.ui.theme.ThemeScheduleHelper.sanitizeMinutesOfDay(
+                readIntCached("theme_schedule_end_minutes", com.example.ui.theme.ThemeScheduleHelper.DEFAULT_END_MINUTES)
+            )
+        )
+    }
+
+    val themeScheduleSuppressedWindowKey: Flow<String?> = safeData.map { prefs ->
+        val raw = prefs[PreferenceKeys.THEME_SCHEDULE_SUPPRESSED_WINDOW_KEY]
+            ?: readStringCached("theme_schedule_suppressed_window_key", "")
+        raw.takeIf { it.isNotBlank() }
+    }
+
+    fun getThemeScheduleSuppressedWindowKeySync(): String? {
+        return readStringCached("theme_schedule_suppressed_window_key", "").takeIf { it.isNotBlank() }
+    }
+
+    fun getEffectiveThemeModeSync(
+        clock: com.example.ui.theme.ThemeScheduleClock = com.example.ui.theme.ThemeScheduleHelper.clockFromCalendar()
+    ): String {
+        return com.example.ui.theme.ThemeScheduleHelper.resolveEffectiveThemeMode(
+            manualThemeMode = getThemeModeSync(),
+            config = getThemeScheduleConfigSync(),
+            clock = clock,
+            suppressedWindowKey = getThemeScheduleSuppressedWindowKeySync()
+        )
+    }
 
     val uiTheme: Flow<String> = safeData.map { prefs ->
         prefs[PreferenceKeys.UI_THEME] ?: readStringCached("ui_theme", "MIDNIGHT_OBSIDIAN")
@@ -2429,6 +2519,104 @@ class UserPreferencesRepository(private val context: Context) {
         }
     }
 
+    suspend fun setThemeScheduleEnabled(enabled: Boolean) {
+        val now = System.currentTimeMillis()
+        try {
+            bootCachePrefs.edit()
+                .putBoolean("pref_theme_schedule_enabled", enabled)
+                .remove("pref_theme_schedule_suppressed_window_key")
+                .putLong("pref_settings_last_updated_at", now)
+                .apply()
+        } catch (_: Exception) {}
+        context.dataStore.edit { prefs ->
+            prefs[PreferenceKeys.THEME_SCHEDULE_ENABLED] = enabled
+            prefs.remove(PreferenceKeys.THEME_SCHEDULE_SUPPRESSED_WINDOW_KEY)
+            prefs[PreferenceKeys.SETTINGS_LAST_UPDATED_AT] = now
+        }
+    }
+
+    suspend fun setThemeScheduleMode(mode: String) {
+        val now = System.currentTimeMillis()
+        val normalized = com.example.ui.theme.ThemeScheduleHelper.sanitizeScheduledMode(mode)
+        try {
+            bootCachePrefs.edit()
+                .putString("pref_theme_schedule_mode", normalized)
+                .remove("pref_theme_schedule_suppressed_window_key")
+                .putLong("pref_settings_last_updated_at", now)
+                .apply()
+        } catch (_: Exception) {}
+        context.dataStore.edit { prefs ->
+            prefs[PreferenceKeys.THEME_SCHEDULE_MODE] = normalized
+            prefs.remove(PreferenceKeys.THEME_SCHEDULE_SUPPRESSED_WINDOW_KEY)
+            prefs[PreferenceKeys.SETTINGS_LAST_UPDATED_AT] = now
+        }
+    }
+
+    suspend fun setThemeScheduleTimes(startMinutes: Int, endMinutes: Int) {
+        val now = System.currentTimeMillis()
+        val safeStart = com.example.ui.theme.ThemeScheduleHelper.sanitizeMinutesOfDay(startMinutes)
+        val safeEnd = com.example.ui.theme.ThemeScheduleHelper.sanitizeMinutesOfDay(endMinutes)
+        try {
+            bootCachePrefs.edit()
+                .putInt("pref_theme_schedule_start_minutes", safeStart)
+                .putInt("pref_theme_schedule_end_minutes", safeEnd)
+                .remove("pref_theme_schedule_suppressed_window_key")
+                .putLong("pref_settings_last_updated_at", now)
+                .apply()
+        } catch (_: Exception) {}
+        context.dataStore.edit { prefs ->
+            prefs[PreferenceKeys.THEME_SCHEDULE_START_MINUTES] = safeStart
+            prefs[PreferenceKeys.THEME_SCHEDULE_END_MINUTES] = safeEnd
+            prefs.remove(PreferenceKeys.THEME_SCHEDULE_SUPPRESSED_WINDOW_KEY)
+            prefs[PreferenceKeys.SETTINGS_LAST_UPDATED_AT] = now
+        }
+    }
+
+    suspend fun setThemeScheduleConfig(config: com.example.ui.theme.ThemeScheduleConfig) {
+        val now = System.currentTimeMillis()
+        val safeMode = com.example.ui.theme.ThemeScheduleHelper.sanitizeScheduledMode(config.scheduledMode)
+        val safeStart = com.example.ui.theme.ThemeScheduleHelper.sanitizeMinutesOfDay(config.startMinutes)
+        val safeEnd = com.example.ui.theme.ThemeScheduleHelper.sanitizeMinutesOfDay(config.endMinutes)
+        try {
+            bootCachePrefs.edit()
+                .putBoolean("pref_theme_schedule_enabled", config.enabled)
+                .putString("pref_theme_schedule_mode", safeMode)
+                .putInt("pref_theme_schedule_start_minutes", safeStart)
+                .putInt("pref_theme_schedule_end_minutes", safeEnd)
+                .remove("pref_theme_schedule_suppressed_window_key")
+                .putLong("pref_settings_last_updated_at", now)
+                .apply()
+        } catch (_: Exception) {}
+        context.dataStore.edit { prefs ->
+            prefs[PreferenceKeys.THEME_SCHEDULE_ENABLED] = config.enabled
+            prefs[PreferenceKeys.THEME_SCHEDULE_MODE] = safeMode
+            prefs[PreferenceKeys.THEME_SCHEDULE_START_MINUTES] = safeStart
+            prefs[PreferenceKeys.THEME_SCHEDULE_END_MINUTES] = safeEnd
+            prefs.remove(PreferenceKeys.THEME_SCHEDULE_SUPPRESSED_WINDOW_KEY)
+            prefs[PreferenceKeys.SETTINGS_LAST_UPDATED_AT] = now
+        }
+    }
+
+    suspend fun setThemeScheduleSuppressedWindowKey(windowKey: String?) {
+        val sanitized = windowKey?.trim()?.takeIf { it.isNotBlank() }
+        try {
+            val editor = bootCachePrefs.edit()
+            if (sanitized != null) {
+                editor.putString("pref_theme_schedule_suppressed_window_key", sanitized)
+            } else {
+                editor.remove("pref_theme_schedule_suppressed_window_key")
+            }
+            editor.apply()
+        } catch (_: Exception) {}
+        context.dataStore.edit { prefs ->
+            if (sanitized != null) {
+                prefs[PreferenceKeys.THEME_SCHEDULE_SUPPRESSED_WINDOW_KEY] = sanitized
+            } else {
+                prefs.remove(PreferenceKeys.THEME_SCHEDULE_SUPPRESSED_WINDOW_KEY)
+            }
+        }
+    }
+
     suspend fun setUiTheme(themeId: String) {
         val now = System.currentTimeMillis()
         writeStringCached("ui_theme", themeId, now)
@@ -3063,6 +3251,11 @@ class UserPreferencesRepository(private val context: Context) {
         try {
             bootCachePrefs.edit()
                 .putString("pref_theme_mode", "DARK")
+                .putBoolean("pref_theme_schedule_enabled", false)
+                .putString("pref_theme_schedule_mode", com.example.ui.theme.ThemeScheduleHelper.MODE_DARK)
+                .putInt("pref_theme_schedule_start_minutes", com.example.ui.theme.ThemeScheduleHelper.DEFAULT_START_MINUTES)
+                .putInt("pref_theme_schedule_end_minutes", com.example.ui.theme.ThemeScheduleHelper.DEFAULT_END_MINUTES)
+                .remove("pref_theme_schedule_suppressed_window_key")
                 .putString("pref_ui_theme", "MIDNIGHT_OBSIDIAN")
                 .putString("pref_display_scale", "DEFAULT")
                 .putString("pref_home_screen_layout", "HERO_SPOTLIGHT")
@@ -3162,6 +3355,11 @@ class UserPreferencesRepository(private val context: Context) {
         context.dataStore.edit { prefs ->
             prefs[PreferenceKeys.THEME_MODE] = "DARK"
             prefs[PreferenceKeys.AMOLED_MODE] = false
+            prefs[PreferenceKeys.THEME_SCHEDULE_ENABLED] = false
+            prefs[PreferenceKeys.THEME_SCHEDULE_MODE] = com.example.ui.theme.ThemeScheduleHelper.MODE_DARK
+            prefs[PreferenceKeys.THEME_SCHEDULE_START_MINUTES] = com.example.ui.theme.ThemeScheduleHelper.DEFAULT_START_MINUTES
+            prefs[PreferenceKeys.THEME_SCHEDULE_END_MINUTES] = com.example.ui.theme.ThemeScheduleHelper.DEFAULT_END_MINUTES
+            prefs.remove(PreferenceKeys.THEME_SCHEDULE_SUPPRESSED_WINDOW_KEY)
             prefs[PreferenceKeys.UI_THEME] = "MIDNIGHT_OBSIDIAN"
             prefs[PreferenceKeys.DISPLAY_SCALE] = "DEFAULT"
             prefs[PreferenceKeys.HOME_SCREEN_LAYOUT] = "HERO_SPOTLIGHT"

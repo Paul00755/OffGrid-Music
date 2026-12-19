@@ -321,6 +321,9 @@ fun SettingsTabRoute(
     val waveformStyle by viewModel.waveformStyle.collectAsState()
     val isWaveformUserOverridden by viewModel.isWaveformUserOverridden.collectAsState()
     val themeMode by viewModel.themeMode.collectAsState()
+    val manualThemeMode by viewModel.manualThemeMode.collectAsState()
+    val themeScheduleConfig by viewModel.themeScheduleConfig.collectAsState()
+    val themeScheduleEvaluation by viewModel.themeScheduleEvaluation.collectAsState()
     val displayScale by viewModel.displayScale.collectAsState()
     val showNowPlayingVolumeBar by viewModel.showNowPlayingVolumeBar.collectAsState()
     val showAdvancedSongInfo by viewModel.showAdvancedSongInfo.collectAsState()
@@ -363,6 +366,16 @@ fun SettingsTabRoute(
         onSetWaveformStyle = viewModel::setWaveformStyle,
         themeMode = themeMode,
         onSetThemeMode = viewModel::setThemeMode,
+        themeSchedule = ThemeScheduleSettingsState(
+            manualThemeMode = manualThemeMode,
+            config = themeScheduleConfig,
+            isActive = themeScheduleEvaluation.isScheduleWindowActive,
+            isOverridden = themeScheduleEvaluation.isManuallyOverriddenForWindow,
+            onSetEnabled = viewModel::setThemeScheduleEnabled,
+            onSetMode = viewModel::setThemeScheduleMode,
+            onSetTimes = viewModel::setThemeScheduleTimes,
+            onResume = viewModel::resumeThemeScheduleForCurrentWindow
+        ),
         uiTheme = uiTheme,
         onSetUiTheme = viewModel::setUiTheme,
         displayScale = displayScale,
@@ -550,30 +563,34 @@ fun SettingsTabRoute(
         playlistAddSongPosition = viewModel.playlistAddSongPosition.collectAsState().value,
         onSetPlaylistAddSongPosition = viewModel::setPlaylistAddSongPosition,
         scanProgress = scanProgress,
-        userAccount = userAccount,
-        effectiveDisplayName = effectiveDisplayName,
-        customAvatarUri = customAvatarUri,
-        syncStatus = syncStatus,
-        backupStatus = viewModel.backupStatus.collectAsState().value,
-        lastSyncedTimestamp = viewModel.lastSyncedTimestamp.collectAsState().value,
-        lastBackupTimestamp = viewModel.lastBackupTimestamp.collectAsState().value,
-        automaticBackupEnabled = viewModel.automaticBackupEnabled.collectAsState().value,
-        backupFrequency = viewModel.backupFrequency.collectAsState().value,
-        onToggleAutomaticBackup = viewModel::setAutomaticBackupEnabled,
-        onSelectFrequency = viewModel::setBackupFrequency,
-        onTriggerSync = viewModel::triggerCloudSync,
-        onTriggerBackup = viewModel::triggerBackupNow,
-        onSignOut = viewModel::signOut,
-        onOpenAccount = viewModel::openAccountScreen,
-        onOpenAuth = viewModel::openAuthScreen,
-        onSignInGoogle = { activity?.let { viewModel.signInWithGoogle(it) } ?: viewModel.openAuthScreen() },
+        accountAndSync = SettingsAccountSyncState(
+            userAccount = userAccount,
+            effectiveDisplayName = effectiveDisplayName,
+            customAvatarUri = customAvatarUri,
+            syncStatus = syncStatus,
+            backupStatus = viewModel.backupStatus.collectAsState().value,
+            lastSyncedTimestamp = viewModel.lastSyncedTimestamp.collectAsState().value,
+            lastBackupTimestamp = viewModel.lastBackupTimestamp.collectAsState().value,
+            automaticBackupEnabled = viewModel.automaticBackupEnabled.collectAsState().value,
+            backupFrequency = viewModel.backupFrequency.collectAsState().value,
+            onToggleAutomaticBackup = viewModel::setAutomaticBackupEnabled,
+            onSelectFrequency = viewModel::setBackupFrequency,
+            onTriggerSync = viewModel::triggerCloudSync,
+            onTriggerBackup = viewModel::triggerBackupNow,
+            onSignOut = viewModel::signOut,
+            onOpenAccount = viewModel::openAccountScreen,
+            onOpenAuth = viewModel::openAuthScreen,
+            onSignInGoogle = { activity?.let { viewModel.signInWithGoogle(it) } ?: viewModel.openAuthScreen() }
+        ),
         initialTargetSection = viewModel.settingsTargetSection.collectAsState().value,
         onTargetSectionConsumed = { viewModel.settingsTargetSection.value = null },
-        updateCheckResult = viewModel.updateCheckResult.collectAsState().value,
-        updateNotificationsEnabled = viewModel.updateNotificationsEnabled.collectAsState().value,
-        onSetUpdateNotificationsEnabled = viewModel::setUpdateNotificationsEnabled,
-        onCheckForUpdates = { viewModel.checkForUpdates(isManual = true) },
-        onOpenUpdateDialog = viewModel::reopenOrCheckForUpdates,
+        updates = SettingsUpdateState(
+            updateCheckResult = viewModel.updateCheckResult.collectAsState().value,
+            updateNotificationsEnabled = viewModel.updateNotificationsEnabled.collectAsState().value,
+            onSetUpdateNotificationsEnabled = viewModel::setUpdateNotificationsEnabled,
+            onCheckForUpdates = { viewModel.checkForUpdates(isManual = true) },
+            onOpenUpdateDialog = viewModel::reopenOrCheckForUpdates
+        ),
         onResetToDefaultSettings = viewModel::resetToDefaultSettings
     )
     }

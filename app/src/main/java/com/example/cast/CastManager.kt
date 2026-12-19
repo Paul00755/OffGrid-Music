@@ -6,9 +6,12 @@ import android.content.Intent
 import android.content.IntentFilter
 import android.graphics.Color
 import android.media.AudioManager
+import android.media.AudioPlaybackConfiguration
 import android.net.Uri
 import android.net.wifi.WifiManager
 import android.os.Build
+import android.os.Handler
+import android.os.Looper
 import android.os.PowerManager
 import android.os.SystemClock
 import android.provider.Settings
@@ -92,6 +95,9 @@ class CastManager(context: Context) {
     private val _sessionState = MutableStateFlow(CastSessionState())
     val sessionState: StateFlow<CastSessionState> = _sessionState.asStateFlow()
 
+    private val _dualVolumeState = MutableStateFlow(CastDualVolumeState())
+    val dualVolumeState: StateFlow<CastDualVolumeState> = _dualVolumeState.asStateFlow()
+
     val isCastingRemote: Boolean
         get() = _sessionState.value.isConnected
 
@@ -109,6 +115,23 @@ class CastManager(context: Context) {
     var nextSongProvider: (() -> Song?)? = null
     var upcomingTrackProvider: (() -> CastUpcomingTrack?)? = null
     var currentLyricsProvider: ((songId: Long) -> Pair<Lyrics?, Long>?)? = null
+
+    internal var isOwnLocalPlaybackPlayingProvider: () -> Boolean = {
+        try {
+            com.example.service.PlaybackManager.activeInstance?.player?.isPlaying == true
+        } catch (_: Throwable) {
+            false
+        }
+    }
+    internal var isExternalAudioServicePlayingProvider: () -> Boolean = {
+        try {
+            com.example.service.ExternalAudioPlaybackService.uiState.value.isPlaying
+        } catch (_: Throwable) {
+            false
+        }
+    }
+    internal var externalPhoneAudioActiveOverride: (() -> Boolean)? = null
+    internal var systemVolumePanelLauncher: ((Context) -> Unit)? = null
 
     private var castContext: CastContext? = null
     private var castContextDeferred: CompletableDeferred<CastContext?> = CompletableDeferred()
@@ -181,6 +204,29 @@ class CastManager(context: Context) {
 
     private var castWakeLock: PowerManager.WakeLock? = null
     private var castWifiLock: WifiManager.WifiLock? = null
+    private var dlnaVolumeJob: Job? = null
+    private val mainHandler = Handler(Looper.getMainLooper())
+
+    @Volatile
+    private var isHostActivityForeground: Boolean = false
+    private var lastLocalPhoneVolumeCommandAtMs: Long = -1L
+    private var lastLocalSilencedAtMs: Long = -1L
+    private var lastPreMuteTvVolume: Float = 0.7f
+    private var lastPreMutePhoneStep: Int = 7
+    private var isAudioPlaybackCallbackRegistered: Boolean = false
+
+    private val audioPlaybackCallback: AudioManager.AudioPlaybackCallback? =
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+            object : AudioManager.AudioPlaybackCallback() {
+                override fun onPlaybackConfigChanged(configs: MutableList<AudioPlaybackConfiguration>?) {
+                    if (_sessionState.value.isConnected) {
+                        refreshDualVolumeState()
+                    }
+                }
+            }
+        } else {
+            null
+        }
 
     init {
         mediaServer.onClientHttpActivity = {
@@ -188,7 +234,7 @@ class CastManager(context: Context) {
         }
     }
 
-    // Captures notification Media Player slider drags on OEM ROMs (ColorOS/OxygenOS/MIUI/OneUI) that route to STREAM_MUSIC
+    // Syncs live phone STREAM_MUSIC changes into dual-volume state without hijacking TV Cast volume
     private var isSystemVolumeReceiverRegistered = false
     private var lastRemoteVolumeSyncedAtMs = 0L
     private val systemVolumeReceiver = object : BroadcastReceiver() {
@@ -200,17 +246,7 @@ class CastManager(context: Context) {
             val newVol = intent.getIntExtra("android.media.EXTRA_VOLUME_STREAM_VALUE", -1)
             val prevVol = intent.getIntExtra("android.media.EXTRA_PREV_VOLUME_STREAM_VALUE", -1)
             if (newVol < 0 || newVol == prevVol) return
-            val am = appContext.getSystemService(Context.AUDIO_SERVICE) as? AudioManager ?: return
-            val maxVol = am.getStreamMaxVolume(AudioManager.STREAM_MUSIC).coerceAtLeast(1)
-            val ratio = (newVol.toFloat() / maxVol.toFloat()).coerceIn(0f, 1f)
-            // Avoid feedback if we just updated volume via MediaSession remote callback in the last 120ms
-            val now = SystemClock.elapsedRealtime()
-            if (now - lastRemoteVolumeSyncedAtMs < 120L &&
-                kotlin.math.abs(ratio - _sessionState.value.remoteVolume) < 0.04f
-            ) {
-                return
-            }
-            setRemoteVolume(ratio)
+            refreshDualVolumeState(overridePhoneStep = newVol)
         }
     }
 
@@ -406,6 +442,7 @@ class CastManager(context: Context) {
                     kotlin.math.abs(tvVol - stateBefore.remoteVolume) >= 0.02f
                 ) {
                     _sessionState.update { it.copy(remoteVolume = tvVol) }
+                    refreshDualVolumeState(overrideTvVolume = tvVol)
                     onRemoteVolumeChanged?.invoke(tvVol)
                 }
             } catch (_: Throwable) {}
@@ -528,7 +565,7 @@ class CastManager(context: Context) {
 
     private val castSessionListener = object : SessionManagerListener<CastSession> {
         override fun onSessionStarting(session: CastSession) {
-            onEnsureLocalPlaybackSilenced?.invoke()
+            silenceLocalPlaybackIfNeeded()
             val device = pendingGoogleCastDevice ?: buildDeviceFromCastSession(session)
             _sessionState.update {
                 it.copy(
@@ -549,11 +586,12 @@ class CastManager(context: Context) {
             googleCastRetryCount = 0
             consecutiveUnreachableChecks = 0
             lastTvActivityAtMs = SystemClock.elapsedRealtime()
-            onEnsureLocalPlaybackSilenced?.invoke()
+            silenceLocalPlaybackIfNeeded()
             // Immediately stop active MediaRouter scanning once connected to eliminate phone lag
             unregisterMediaRouterDiscovery()
             acquireCastLocks()
             registerSystemVolumeReceiver()
+            registerAudioPlaybackCallback()
 
             val device = buildDeviceFromCastSession(session)
             pendingGoogleCastDevice = null
@@ -574,6 +612,7 @@ class CastManager(context: Context) {
                     errorMessage = null
                 )
             }
+            refreshDualVolumeState(overrideTvVolume = currentVol)
             onCastConnectionChanged?.invoke(true, device.name)
             onRemoteVolumeChanged?.invoke(currentVol)
 
@@ -629,6 +668,7 @@ class CastManager(context: Context) {
             prewarmConnectJob?.cancel()
             prewarmedMediaCache = null
             unregisterSystemVolumeReceiver()
+            unregisterAudioPlaybackCallback()
             releaseCastLocks()
             mediaServer.stop()
             _sessionState.update {
@@ -658,7 +698,7 @@ class CastManager(context: Context) {
             suspendTimeoutJob = null
             prewarmConnectJob?.cancel()
             prewarmedMediaCache = null
-            onEnsureLocalPlaybackSilenced?.invoke()
+            silenceLocalPlaybackIfNeeded()
             val lastPos = _sessionState.value.remotePositionMs
             stopProgressPolling()
             castLoadJob?.cancel()
@@ -671,6 +711,7 @@ class CastManager(context: Context) {
             prematureFinishRetrySongId = null
             consecutiveUnreachableChecks = 0
             unregisterSystemVolumeReceiver()
+            unregisterAudioPlaybackCallback()
             releaseCastLocks()
             mediaServer.stop()
             lastPreQueuedNextSongId = null
@@ -696,6 +737,7 @@ class CastManager(context: Context) {
                     errorMessage = null
                 )
             }
+            resetDualVolumeStateOnDisconnect()
             onCastConnectionChanged?.invoke(false, null)
             onCastDisconnected?.invoke(lastPos)
         }
@@ -703,7 +745,7 @@ class CastManager(context: Context) {
         override fun onSessionResuming(session: CastSession, sessionId: String) {
             suspendTimeoutJob?.cancel()
             suspendTimeoutJob = null
-            onEnsureLocalPlaybackSilenced?.invoke()
+            silenceLocalPlaybackIfNeeded()
             val device = buildDeviceFromCastSession(session)
             _sessionState.update {
                 it.copy(
@@ -723,10 +765,11 @@ class CastManager(context: Context) {
             suspendTimeoutJob = null
             consecutiveUnreachableChecks = 0
             lastTvActivityAtMs = SystemClock.elapsedRealtime()
-            onEnsureLocalPlaybackSilenced?.invoke()
+            silenceLocalPlaybackIfNeeded()
             unregisterMediaRouterDiscovery()
             acquireCastLocks()
             registerSystemVolumeReceiver()
+            registerAudioPlaybackCallback()
             val device = buildDeviceFromCastSession(session)
             ensureRemoteMediaCallbackRegistered(session)
             _sessionState.update {
@@ -737,6 +780,7 @@ class CastManager(context: Context) {
                     errorMessage = null
                 )
             }
+            refreshDualVolumeState()
             onCastConnectionChanged?.invoke(true, device.name)
             startProgressPolling()
         }
@@ -744,9 +788,10 @@ class CastManager(context: Context) {
         override fun onSessionResumeFailed(session: CastSession, error: Int) {
             suspendTimeoutJob?.cancel()
             suspendTimeoutJob = null
-            onEnsureLocalPlaybackSilenced?.invoke()
+            silenceLocalPlaybackIfNeeded()
             val lastPos = _sessionState.value.remotePositionMs
             unregisterSystemVolumeReceiver()
+            unregisterAudioPlaybackCallback()
             releaseCastLocks()
             mediaServer.stop()
             _sessionState.update {
@@ -758,6 +803,7 @@ class CastManager(context: Context) {
                     hasSyncedLyricsOnTv = false
                 )
             }
+            resetDualVolumeStateOnDisconnect()
             onCastConnectionChanged?.invoke(false, null)
             onCastDisconnected?.invoke(lastPos)
         }
@@ -867,7 +913,7 @@ class CastManager(context: Context) {
         startPositionMs: Long = 0L
     ) {
         // Immediately silence local playback BEFORE async network checks so phone & TV never split-play!
-        onEnsureLocalPlaybackSilenced?.invoke()
+        silenceLocalPlaybackIfNeeded()
 
         val activeGen = ++connectAttemptGeneration
         connectAttemptJob?.cancel()
@@ -1011,6 +1057,7 @@ class CastManager(context: Context) {
             unregisterMediaRouterDiscovery()
             acquireCastLocks()
             registerSystemVolumeReceiver()
+            registerAudioPlaybackCallback()
             ensureRemoteMediaCallbackRegistered(existingSession)
             _sessionState.update {
                 it.copy(
@@ -1020,6 +1067,7 @@ class CastManager(context: Context) {
                     errorMessage = null
                 )
             }
+            refreshDualVolumeState()
             onCastConnectionChanged?.invoke(true, device.name)
             if (song != null) {
                 castSong(song, startPositionMs)
@@ -1137,6 +1185,7 @@ class CastManager(context: Context) {
                     }
                     if (result.isSuccess) {
                         registerSystemVolumeReceiver()
+                        registerAudioPlaybackCallback()
                         _sessionState.update {
                             it.copy(
                                 connectionState = CastConnectionState.CONNECTED,
@@ -1150,11 +1199,13 @@ class CastManager(context: Context) {
                                 errorMessage = null
                             )
                         }
+                        refreshDualVolumeState()
                         onCastConnectionChanged?.invoke(true, device.name)
                         onRemotePlaybackTick?.invoke(startPositionMs.coerceAtLeast(0L), true)
                         startProgressPolling()
                     } else {
                         unregisterSystemVolumeReceiver()
+                        unregisterAudioPlaybackCallback()
                         releaseCastLocks()
                         mediaServer.stop()
                         _sessionState.update {
@@ -1169,6 +1220,8 @@ class CastManager(context: Context) {
                         onCastConnectionChanged?.invoke(false, null)
                     }
                 } else {
+                    registerSystemVolumeReceiver()
+                    registerAudioPlaybackCallback()
                     _sessionState.update {
                         it.copy(
                             connectionState = CastConnectionState.CONNECTED,
@@ -1180,6 +1233,7 @@ class CastManager(context: Context) {
                             errorMessage = null
                         )
                     }
+                    refreshDualVolumeState()
                     onCastConnectionChanged?.invoke(true, device.name)
                 }
             } catch (e: Throwable) {
@@ -1207,7 +1261,7 @@ class CastManager(context: Context) {
             }
             return
         }
-        onEnsureLocalPlaybackSilenced?.invoke()
+        silenceLocalPlaybackIfNeeded()
 
         if (stateSnapshot.isConnecting && device.protocol == CastProtocol.GOOGLE_CAST) {
             pendingGoogleCastSong = song
@@ -2122,7 +2176,7 @@ class CastManager(context: Context) {
     fun setRemotePlayState(play: Boolean) {
         val state = _sessionState.value
         val device = state.connectedDevice ?: return
-        onEnsureLocalPlaybackSilenced?.invoke()
+        silenceLocalPlaybackIfNeeded()
         lastDispatchedPlayState = play
         lastPlayPauseDispatchedAtMs = SystemClock.elapsedRealtime()
 
@@ -2189,17 +2243,406 @@ class CastManager(context: Context) {
         }
     }
 
-    fun adjustRemoteVolume(delta01: Float) {
-        val current = _sessionState.value.remoteVolume
-        val stepped = ((current + delta01) * 20f).roundToInt().coerceIn(0, 20) / 20f
+    private fun silenceLocalPlaybackIfNeeded() {
+        val wasPlayingLocally = try {
+            isOwnLocalPlaybackPlayingProvider()
+        } catch (_: Throwable) {
+            false
+        }
+        if (wasPlayingLocally) {
+            lastLocalSilencedAtMs = SystemClock.elapsedRealtime()
+        }
+        onEnsureLocalPlaybackSilenced?.invoke()
+    }
+
+    fun setHostActivityForeground(isForeground: Boolean) {
+        isHostActivityForeground = isForeground
+        if (isForeground && _sessionState.value.isConnected) {
+            refreshDualVolumeState()
+        }
+    }
+
+    fun setVolumeTargetMode(mode: CastVolumeTargetMode, showHud: Boolean = true) {
+        refreshDualVolumeState(
+            overrideTargetMode = mode,
+            showHud = showHud,
+            bumpHudEvent = showHud
+        )
+    }
+
+    fun cycleVolumeTargetMode(showHud: Boolean = true): CastVolumeTargetMode {
+        val next = when (_dualVolumeState.value.targetMode) {
+            CastVolumeTargetMode.AUTO -> CastVolumeTargetMode.TV
+            CastVolumeTargetMode.TV -> CastVolumeTargetMode.PHONE
+            CastVolumeTargetMode.PHONE -> CastVolumeTargetMode.BOTH
+            CastVolumeTargetMode.BOTH -> CastVolumeTargetMode.AUTO
+        }
+        setVolumeTargetMode(next, showHud = showHud)
+        return next
+    }
+
+    fun showDualVolumeHud() {
+        refreshDualVolumeState(showHud = true, bumpHudEvent = true)
+    }
+
+    fun dismissDualVolumeHud() {
+        _dualVolumeState.update { it.copy(hudVisible = false) }
+    }
+
+    fun isExternalPhoneAudioActiveNow(): Boolean {
+        externalPhoneAudioActiveOverride?.let { override ->
+            return try {
+                override()
+            } catch (_: Throwable) {
+                false
+            }
+        }
+        val isExternalServicePlaying = try {
+            isExternalAudioServicePlayingProvider()
+        } catch (_: Throwable) {
+            false
+        }
+        val isOwnPlaying = try {
+            isOwnLocalPlaybackPlayingProvider()
+        } catch (_: Throwable) {
+            false
+        }
+        val am = appContext.getSystemService(Context.AUDIO_SERVICE) as? AudioManager
+        val startedExternalConfig = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O && am != null) {
+            val configs = try {
+                am.activePlaybackConfigurations.orEmpty()
+            } catch (_: Throwable) {
+                emptyList()
+            }
+            CastDualVolumeMath.hasStartedExternalPlaybackConfiguration(
+                configs = configs,
+                isOwnLocalPlaybackPlaying = isOwnPlaying
+            )
+        } else {
+            false
+        }
+        val musicActive = try {
+            am?.isMusicActive == true
+        } catch (_: Throwable) {
+            false
+        }
+        val now = SystemClock.elapsedRealtime()
+        val withinSilenceGrace = lastLocalSilencedAtMs > 0L &&
+            (now - lastLocalSilencedAtMs) in 0L until CastDualVolumeMath.LOCAL_SILENCE_GRACE_MS
+        return CastDualVolumeMath.evaluateExternalPhoneAudioActive(
+            isExternalAudioServicePlaying = isExternalServicePlaying,
+            hasStartedExternalConfig = startedExternalConfig,
+            isAudioManagerMusicActive = musicActive,
+            isOwnLocalPlaybackPlaying = isOwnPlaying,
+            withinLocalSilenceGraceWindow = withinSilenceGrace
+        )
+    }
+
+    fun resolveCurrentVolumeTarget(): ResolvedCastVolumeTarget {
+        val externalActive = isExternalPhoneAudioActiveNow()
+        return CastDualVolumeMath.resolveTarget(_dualVolumeState.value.targetMode, externalActive)
+    }
+
+    fun refreshDualVolumeState(
+        overrideTargetMode: CastVolumeTargetMode? = null,
+        overrideTvVolume: Float? = null,
+        overridePhoneStep: Int? = null,
+        showHud: Boolean? = null,
+        bumpHudEvent: Boolean = false
+    ) {
+        val am = appContext.getSystemService(Context.AUDIO_SERVICE) as? AudioManager
+        val maxStep = try {
+            (am?.getStreamMaxVolume(AudioManager.STREAM_MUSIC) ?: 15).coerceAtLeast(1)
+        } catch (_: Throwable) {
+            15
+        }
+        val curStep = (overridePhoneStep ?: try {
+            am?.getStreamVolume(AudioManager.STREAM_MUSIC) ?: _dualVolumeState.value.phoneVolumeStep
+        } catch (_: Throwable) {
+            _dualVolumeState.value.phoneVolumeStep
+        }).coerceIn(0, maxStep)
+        val systemMuted = isPhoneStreamMuted(am)
+        val phoneMuted = systemMuted || curStep == 0
+        val phoneFraction = CastDualVolumeMath.phoneFractionFromStep(curStep, maxStep)
+        val tvVol = (overrideTvVolume ?: _sessionState.value.remoteVolume).coerceIn(0f, 1f)
+        val externalActive = isExternalPhoneAudioActiveNow()
+
+        _dualVolumeState.update { prev ->
+            val mode = overrideTargetMode ?: prev.targetMode
+            val resolved = CastDualVolumeMath.resolveTarget(mode, externalActive)
+            prev.copy(
+                targetMode = mode,
+                resolvedTarget = resolved,
+                tvVolume = tvVol,
+                isTvMuted = tvVol <= 0.001f,
+                phoneVolume = phoneFraction,
+                phoneVolumeStep = curStep,
+                phoneMaxVolumeStep = maxStep,
+                isPhoneMuted = phoneMuted,
+                isExternalPhoneAudioActive = externalActive,
+                hudVisible = showHud ?: prev.hudVisible,
+                hudEventId = if (bumpHudEvent) prev.hudEventId + 1L else prev.hudEventId,
+                activeDeviceName = _sessionState.value.connectedDevice?.name
+            )
+        }
+    }
+
+    fun adjustTvVolume(delta01: Float) {
+        val stepped = CastDualVolumeMath.stepRemoteVolume(_sessionState.value.remoteVolume, delta01)
         setRemoteVolume(stepped)
+    }
+
+    fun setPhoneVolume(volume01: Float) {
+        val am = appContext.getSystemService(Context.AUDIO_SERVICE) as? AudioManager ?: return
+        val maxStep = try {
+            am.getStreamMaxVolume(AudioManager.STREAM_MUSIC).coerceAtLeast(1)
+        } catch (_: Throwable) {
+            15
+        }
+        val targetStep = CastDualVolumeMath.phoneStepFromFraction(volume01, maxStep)
+        val currentStep = try {
+            am.getStreamVolume(AudioManager.STREAM_MUSIC)
+        } catch (_: Throwable) {
+            targetStep
+        }
+        lastLocalPhoneVolumeCommandAtMs = SystemClock.elapsedRealtime()
+        if (targetStep > 0) {
+            lastPreMutePhoneStep = targetStep
+            if (isPhoneStreamMuted(am)) {
+                try {
+                    am.adjustStreamVolume(AudioManager.STREAM_MUSIC, AudioManager.ADJUST_UNMUTE, 0)
+                } catch (_: Throwable) {}
+            }
+        }
+        if (targetStep != currentStep) {
+            try {
+                am.setStreamVolume(AudioManager.STREAM_MUSIC, targetStep, 0)
+            } catch (_: Throwable) {}
+        }
+        refreshDualVolumeState(overridePhoneStep = targetStep)
+    }
+
+    fun adjustPhoneStreamVolume(direction: Int, showSystemUi: Boolean = false) {
+        val am = appContext.getSystemService(Context.AUDIO_SERVICE) as? AudioManager ?: return
+        val maxStep = try {
+            am.getStreamMaxVolume(AudioManager.STREAM_MUSIC).coerceAtLeast(1)
+        } catch (_: Throwable) {
+            15
+        }
+        val beforeStep = try {
+            am.getStreamVolume(AudioManager.STREAM_MUSIC).coerceIn(0, maxStep)
+        } catch (_: Throwable) {
+            _dualVolumeState.value.phoneVolumeStep.coerceIn(0, maxStep)
+        }
+        if (beforeStep > 0) {
+            lastPreMutePhoneStep = beforeStep
+        }
+        lastLocalPhoneVolumeCommandAtMs = SystemClock.elapsedRealtime()
+        val adjustDir = if (direction >= 0) AudioManager.ADJUST_RAISE else AudioManager.ADJUST_LOWER
+        val flags = if (showSystemUi) AudioManager.FLAG_SHOW_UI else 0
+        try {
+            if (direction >= 0 && isPhoneStreamMuted(am)) {
+                am.adjustStreamVolume(AudioManager.STREAM_MUSIC, AudioManager.ADJUST_UNMUTE, 0)
+            }
+            am.adjustStreamVolume(AudioManager.STREAM_MUSIC, adjustDir, flags)
+        } catch (_: Throwable) {}
+        var afterStep = try {
+            am.getStreamVolume(AudioManager.STREAM_MUSIC).coerceIn(0, maxStep)
+        } catch (_: Throwable) {
+            (beforeStep + if (direction >= 0) 1 else -1).coerceIn(0, maxStep)
+        }
+        val expectedStep = (beforeStep + if (direction >= 0) 1 else -1).coerceIn(0, maxStep)
+        if (direction != 0 && afterStep == beforeStep && expectedStep != beforeStep) {
+            try {
+                am.setStreamVolume(AudioManager.STREAM_MUSIC, expectedStep, flags)
+                afterStep = am.getStreamVolume(AudioManager.STREAM_MUSIC).coerceIn(0, maxStep)
+            } catch (_: Throwable) {
+                afterStep = expectedStep
+            }
+        }
+        if (afterStep > 0) {
+            lastPreMutePhoneStep = afterStep
+        }
+        refreshDualVolumeState(overridePhoneStep = afterStep)
+    }
+
+    fun toggleTvMute(showHud: Boolean = true) {
+        if (_sessionState.value.connectedDevice == null) return
+        val cur = _sessionState.value.remoteVolume
+        if (cur > 0.01f) {
+            lastPreMuteTvVolume = cur
+            setRemoteVolume(0f)
+        } else {
+            setRemoteVolume(lastPreMuteTvVolume.coerceIn(0.15f, 1f))
+        }
+        if (showHud) {
+            refreshDualVolumeState(showHud = true, bumpHudEvent = true)
+        }
+    }
+
+    fun togglePhoneMute(showHud: Boolean = true) {
+        val am = appContext.getSystemService(Context.AUDIO_SERVICE) as? AudioManager ?: return
+        val maxStep = try {
+            am.getStreamMaxVolume(AudioManager.STREAM_MUSIC).coerceAtLeast(1)
+        } catch (_: Throwable) {
+            15
+        }
+        val curStep = try {
+            am.getStreamVolume(AudioManager.STREAM_MUSIC).coerceIn(0, maxStep)
+        } catch (_: Throwable) {
+            _dualVolumeState.value.phoneVolumeStep.coerceIn(0, maxStep)
+        }
+        val muted = isPhoneStreamMuted(am) || curStep == 0
+        lastLocalPhoneVolumeCommandAtMs = SystemClock.elapsedRealtime()
+        val nextStep: Int
+        if (!muted) {
+            lastPreMutePhoneStep = curStep.coerceAtLeast(1)
+            nextStep = 0
+            try {
+                am.setStreamVolume(AudioManager.STREAM_MUSIC, 0, 0)
+            } catch (_: Throwable) {}
+        } else {
+            nextStep = lastPreMutePhoneStep.coerceIn(1, maxStep)
+            try {
+                if (isPhoneStreamMuted(am)) {
+                    am.adjustStreamVolume(AudioManager.STREAM_MUSIC, AudioManager.ADJUST_UNMUTE, 0)
+                }
+                am.setStreamVolume(AudioManager.STREAM_MUSIC, nextStep, 0)
+            } catch (_: Throwable) {}
+        }
+        refreshDualVolumeState(
+            overridePhoneStep = nextStep,
+            showHud = if (showHud) true else null,
+            bumpHudEvent = showHud
+        )
+    }
+
+    fun toggleHardwareMute() {
+        val target = resolveCurrentVolumeTarget()
+        when (target) {
+            ResolvedCastVolumeTarget.TV -> toggleTvMute(showHud = true)
+            ResolvedCastVolumeTarget.PHONE -> togglePhoneMute(showHud = true)
+            ResolvedCastVolumeTarget.BOTH -> {
+                val tvAudible = _sessionState.value.remoteVolume > 0.01f
+                val am = appContext.getSystemService(Context.AUDIO_SERVICE) as? AudioManager
+                val curStep = try {
+                    am?.getStreamVolume(AudioManager.STREAM_MUSIC) ?: _dualVolumeState.value.phoneVolumeStep
+                } catch (_: Throwable) {
+                    _dualVolumeState.value.phoneVolumeStep
+                }
+                val phoneAudible = !isPhoneStreamMuted(am) && curStep > 0
+                val shouldMuteBoth = tvAudible || phoneAudible
+                if (shouldMuteBoth) {
+                    if (tvAudible) {
+                        lastPreMuteTvVolume = _sessionState.value.remoteVolume
+                        setRemoteVolume(0f)
+                    }
+                    if (phoneAudible) {
+                        togglePhoneMute(showHud = false)
+                    }
+                } else {
+                    setRemoteVolume(lastPreMuteTvVolume.coerceIn(0.15f, 1f))
+                    togglePhoneMute(showHud = false)
+                }
+                refreshDualVolumeState(showHud = true, bumpHudEvent = true)
+            }
+        }
+    }
+
+    /**
+     * Handles hardware VOLUME_UP / VOLUME_DOWN presses while casting.
+     * Routes cleanly to TV Cast, Phone STREAM_MUSIC, or Both simultaneously based on
+     * [CastDualVolumeState.targetMode] and live non-cast phone playback state,
+     * preserving press-and-hold repeat steps and surfacing the Dual-Volume HUD.
+     */
+    fun handleHardwareVolumeKey(
+        direction: Int,
+        isRepeat: Boolean = false,
+        showSystemUiForPhone: Boolean = false
+    ): ResolvedCastVolumeTarget {
+        val delta = if (direction >= 0) 0.05f else -0.05f
+        val target = resolveCurrentVolumeTarget()
+        if (_sessionState.value.connectedDevice != null || _sessionState.value.isConnected) {
+            when (target) {
+                ResolvedCastVolumeTarget.TV -> adjustTvVolume(delta)
+                ResolvedCastVolumeTarget.PHONE -> adjustPhoneStreamVolume(direction, showSystemUi = showSystemUiForPhone)
+                ResolvedCastVolumeTarget.BOTH -> {
+                    adjustTvVolume(delta)
+                    adjustPhoneStreamVolume(direction, showSystemUi = showSystemUiForPhone)
+                }
+            }
+        } else {
+            adjustPhoneStreamVolume(direction, showSystemUi = showSystemUiForPhone)
+        }
+        refreshDualVolumeState(showHud = true, bumpHudEvent = true)
+        return target
+    }
+
+    fun openSystemVolumePanel(activityContext: Context) {
+        systemVolumePanelLauncher?.let { custom ->
+            custom(activityContext)
+            return
+        }
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+            try {
+                val intent = Intent(Settings.Panel.ACTION_VOLUME).apply {
+                    addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                }
+                activityContext.startActivity(intent)
+                return
+            } catch (_: Throwable) {}
+        }
+        try {
+            val am = appContext.getSystemService(Context.AUDIO_SERVICE) as? AudioManager
+            am?.adjustStreamVolume(AudioManager.STREAM_MUSIC, AudioManager.ADJUST_SAME, AudioManager.FLAG_SHOW_UI)
+        } catch (_: Throwable) {}
+    }
+
+    private fun isPhoneStreamMuted(am: AudioManager?): Boolean {
+        if (am == null || Build.VERSION.SDK_INT < Build.VERSION_CODES.M) return false
+        return try {
+            am.isStreamMute(AudioManager.STREAM_MUSIC)
+        } catch (_: Throwable) {
+            false
+        }
+    }
+
+    private fun resetDualVolumeStateOnDisconnect() {
+        _dualVolumeState.update { prev ->
+            prev.copy(
+                targetMode = CastVolumeTargetMode.AUTO,
+                resolvedTarget = ResolvedCastVolumeTarget.TV,
+                hudVisible = false,
+                activeDeviceName = null
+            )
+        }
+    }
+
+    fun adjustRemoteVolume(delta01: Float) {
+        if (_sessionState.value.connectedDevice == null) return
+        val dir = if (delta01 >= 0f) 1 else -1
+        when (resolveCurrentVolumeTarget()) {
+            ResolvedCastVolumeTarget.TV -> adjustTvVolume(delta01)
+            ResolvedCastVolumeTarget.PHONE -> adjustPhoneStreamVolume(dir, showSystemUi = !isHostActivityForeground)
+            ResolvedCastVolumeTarget.BOTH -> {
+                adjustTvVolume(delta01)
+                adjustPhoneStreamVolume(dir, showSystemUi = !isHostActivityForeground)
+            }
+        }
+        if (isHostActivityForeground) {
+            refreshDualVolumeState(showHud = true, bumpHudEvent = true)
+        }
     }
 
     fun setRemoteVolume(volume01: Float) {
         val clamped = volume01.coerceIn(0f, 1f)
         val device = _sessionState.value.connectedDevice ?: return
         lastRemoteVolumeSyncedAtMs = SystemClock.elapsedRealtime()
+        if (clamped > 0.01f) {
+            lastPreMuteTvVolume = clamped
+        }
         _sessionState.update { it.copy(remoteVolume = clamped) }
+        refreshDualVolumeState(overrideTvVolume = clamped)
         onRemoteVolumeChanged?.invoke(clamped)
 
         when (device.protocol) {
@@ -2209,10 +2652,36 @@ class CastManager(context: Context) {
                 } catch (_: Throwable) {}
             }
             CastProtocol.DLNA_UPNP -> {
-                scope.launch {
+                dlnaVolumeJob?.cancel()
+                dlnaVolumeJob = scope.launch {
                     dlnaEngine.setVolume(device, clamped)
                 }
             }
+        }
+    }
+
+    internal fun setConnectedSessionForTesting(
+        device: CastDevice?,
+        remoteVolume: Float = 0.7f
+    ) {
+        if (device == null) {
+            _sessionState.update {
+                it.copy(
+                    connectionState = CastConnectionState.IDLE,
+                    connectedDevice = null
+                )
+            }
+            resetDualVolumeStateOnDisconnect()
+        } else {
+            val safeVol = remoteVolume.coerceIn(0f, 1f)
+            _sessionState.update {
+                it.copy(
+                    connectionState = CastConnectionState.CONNECTED,
+                    connectedDevice = device,
+                    remoteVolume = safeVol
+                )
+            }
+            refreshDualVolumeState(overrideTvVolume = safeVol)
         }
     }
 
@@ -2222,7 +2691,7 @@ class CastManager(context: Context) {
 
     private fun handleUnexpectedTvDisconnect(reasonMessage: String) {
         if (!_sessionState.value.isActiveSession) return
-        onEnsureLocalPlaybackSilenced?.invoke()
+        silenceLocalPlaybackIfNeeded()
         disconnectInternal(notifyCallback = true, statusHint = reasonMessage)
     }
 
@@ -2247,6 +2716,7 @@ class CastManager(context: Context) {
         prematureFinishRetryCount = 0
         prematureFinishRetrySongId = null
         unregisterSystemVolumeReceiver()
+        unregisterAudioPlaybackCallback()
         unregisterMediaRouterDiscovery()
         releaseCastLocks()
 
@@ -2294,6 +2764,7 @@ class CastManager(context: Context) {
                 errorMessage = null
             )
         }
+        resetDualVolumeStateOnDisconnect()
         onCastConnectionChanged?.invoke(false, null)
         if (notifyCallback) {
             onCastDisconnected?.invoke(lastPos)
@@ -2552,6 +3023,30 @@ class CastManager(context: Context) {
         isSystemVolumeReceiverRegistered = false
     }
 
+    private fun registerAudioPlaybackCallback() {
+        if (isAudioPlaybackCallbackRegistered) return
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.O) return
+        val cb = audioPlaybackCallback ?: return
+        try {
+            val am = appContext.getSystemService(Context.AUDIO_SERVICE) as? AudioManager ?: return
+            am.registerAudioPlaybackCallback(cb, mainHandler)
+            isAudioPlaybackCallbackRegistered = true
+        } catch (_: Throwable) {}
+    }
+
+    private fun unregisterAudioPlaybackCallback() {
+        if (!isAudioPlaybackCallbackRegistered) return
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.O) return
+        val cb = audioPlaybackCallback ?: return
+        try {
+            val am = appContext.getSystemService(Context.AUDIO_SERVICE) as? AudioManager
+            am?.unregisterAudioPlaybackCallback(cb)
+        } catch (_: Throwable) {
+        } finally {
+            isAudioPlaybackCallbackRegistered = false
+        }
+    }
+
     private fun ensureCastSdkInitialized() {
         if (isCastContextInitialized) return
         isCastContextInitialized = true
@@ -2574,9 +3069,10 @@ class CastManager(context: Context) {
                         ctx.sessionManager.addSessionManagerListener(castSessionListener, CastSession::class.java)
                         val active = ctx.sessionManager.currentCastSession
                         if (active != null && active.isConnected) {
-                            onEnsureLocalPlaybackSilenced?.invoke()
+                            silenceLocalPlaybackIfNeeded()
                             acquireCastLocks()
                             registerSystemVolumeReceiver()
+                            registerAudioPlaybackCallback()
                             ensureRemoteMediaCallbackRegistered(active)
                             val dev = buildDeviceFromCastSession(active)
                             _sessionState.update {
@@ -2586,6 +3082,7 @@ class CastManager(context: Context) {
                                     statusMessage = "Connected to ${dev.name}"
                                 )
                             }
+                            refreshDualVolumeState()
                             onCastConnectionChanged?.invoke(true, dev.name)
                             startProgressPolling()
                         }
@@ -2708,7 +3205,9 @@ class CastManager(context: Context) {
         preQueueJob?.cancel()
         loadStallWatchdogJob?.cancel()
         loadStallWatchdogJob = null
+        dlnaVolumeJob?.cancel()
         unregisterSystemVolumeReceiver()
+        unregisterAudioPlaybackCallback()
         unregisterMediaRouterDiscovery()
         releaseCastLocks()
         try {
@@ -2843,10 +3342,32 @@ class CastManager(context: Context) {
             private set
 
         fun getInstance(context: Context): CastManager {
-            return activeInstance ?: synchronized(this) {
-                activeInstance ?: CastManager(context.applicationContext).also {
-                    activeInstance = it
+            val appCtx = context.applicationContext
+            val current = activeInstance
+            if (current != null && current.appContext === appCtx) {
+                return current
+            }
+            return synchronized(this) {
+                val locked = activeInstance
+                if (locked != null && locked.appContext === appCtx) {
+                    locked
+                } else {
+                    try {
+                        locked?.release()
+                    } catch (_: Throwable) {}
+                    CastManager(appCtx).also {
+                        activeInstance = it
+                    }
                 }
+            }
+        }
+
+        internal fun resetInstanceForTesting() {
+            synchronized(this) {
+                try {
+                    activeInstance?.release()
+                } catch (_: Throwable) {}
+                activeInstance = null
             }
         }
     }

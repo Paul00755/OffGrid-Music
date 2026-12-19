@@ -21,6 +21,7 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
@@ -293,7 +294,7 @@ fun PlaylistsScreenCompactList(
                 }
                 itemsIndexed(filteredSmartPlaylists, key = { idx, sm -> "smart_${sm.id}_$idx" }, contentType = { _, _ -> "smart_compact_row" }) { index, smart ->
                     val matchedSongs = remember(smart, allSongs) { smart.filterSongs(allSongs) }
-                    val coverPlaylist = remember(smart, matchedSongs.size) { smart.toCoverPlaylist(matchedSongs) }
+                    val coverPlaylist = remember(smart, matchedSongs) { smart.toCoverPlaylist(matchedSongs) }
                     var smartMenuExpanded by remember { mutableStateOf(false) }
 
                     Column(
@@ -400,7 +401,12 @@ fun PlaylistsScreenCompactList(
                             }
 
                             Box {
-                                IconButton(onClick = { smartMenuExpanded = true }, modifier = Modifier.size(28.dp)) {
+                                IconButton(
+                                    onClick = { smartMenuExpanded = true },
+                                    modifier = Modifier
+                                        .size(28.dp)
+                                        .testTag("compact_smart_playlist_options_${smart.id}")
+                                ) {
                                     Icon(Icons.Default.MoreVert, contentDescription = "Options", tint = BentoTextSecondary, modifier = Modifier.size(16.dp))
                                 }
                                 if (smartMenuExpanded) {
@@ -542,7 +548,12 @@ fun PlaylistsScreenCompactList(
                         }
 
                         Box {
-                            IconButton(onClick = { menuExpanded = true }, modifier = Modifier.size(28.dp)) {
+                            IconButton(
+                                onClick = { menuExpanded = true },
+                                modifier = Modifier
+                                    .size(28.dp)
+                                    .testTag("compact_playlist_options_${playlist.id}")
+                            ) {
                                 Icon(Icons.Default.MoreVert, contentDescription = "Options", tint = BentoTextSecondary, modifier = Modifier.size(16.dp))
                             }
                             if (menuExpanded) {

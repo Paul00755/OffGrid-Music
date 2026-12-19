@@ -10,6 +10,8 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.grid.GridCells
 import androidx.compose.foundation.lazy.grid.GridItemSpan
@@ -113,8 +115,12 @@ fun PlaylistsScreen(
     onReorderPlaylists: (List<Playlist>) -> Unit = {},
     onReorderSmartPlaylists: (List<SmartPlaylist>) -> Unit = {},
     playlistsLayout: String = "BENTO_GRID",
+    onScreenEntered: (() -> Unit)? = null,
     modifier: Modifier = Modifier
 ) {
+    LaunchedEffect(Unit) {
+        onScreenEntered?.invoke()
+    }
     var showCreateDialog by remember { mutableStateOf(false) }
     var showSmartCriteriaDialog by remember { mutableStateOf(false) }
     var smartPlaylistToEdit by remember { mutableStateOf<SmartPlaylist?>(null) }
@@ -967,11 +973,12 @@ fun PlaylistsScreen(
                                     contentType = { "smart_playlist_grid_card" }
                                 ) { smart ->
                                     val matchedSongs = remember(smart, allSongs) { smart.filterSongs(allSongs) }
-                                    val coverPlaylist = remember(smart, matchedSongs.size) { smart.toCoverPlaylist(matchedSongs) }
+                                    val coverPlaylist = remember(smart, matchedSongs) { smart.toCoverPlaylist(matchedSongs) }
                                     PlaylistGridCard(
                                         playlist = coverPlaylist,
                                         coverSongs = matchedSongs,
                                         isSmartPlaylist = true,
+                                        optionsTestTag = "playlist_grid_smart_options_${smart.id}",
                                         onClick = { onSmartPlaylistClick(smart) },
                                         onPlayNow = { onPlaySmartPlaylist(smart) },
                                         onPlayNext = { onPlaySmartPlaylistNext(smart) },
@@ -1010,6 +1017,7 @@ fun PlaylistsScreen(
                             ) { playlist ->
                                 PlaylistGridCard(
                                     playlist = playlist,
+                                    optionsTestTag = "playlist_grid_options_${playlist.id}",
                                     onClick = { onPlaylistClick(playlist) },
                                     onPlayNow = { onPlayNow(playlist) },
                                     onPlayNext = { onPlayNext(playlist) },
@@ -1061,11 +1069,12 @@ fun PlaylistsScreen(
                                     contentType = { "smart_playlist_list_card" }
                                 ) { smart ->
                                     val matchedSongs = remember(smart, allSongs) { smart.filterSongs(allSongs) }
-                                    val coverPlaylist = remember(smart, matchedSongs.size) { smart.toCoverPlaylist(matchedSongs) }
+                                    val coverPlaylist = remember(smart, matchedSongs) { smart.toCoverPlaylist(matchedSongs) }
                                     PlaylistListCard(
                                         playlist = coverPlaylist,
                                         coverSongs = matchedSongs,
                                         isSmartPlaylist = true,
+                                        optionsTestTag = "playlist_list_smart_options_${smart.id}",
                                         onClick = { onSmartPlaylistClick(smart) },
                                         onPlayNow = { onPlaySmartPlaylist(smart) },
                                         onPlayNext = { onPlaySmartPlaylistNext(smart) },
@@ -1100,6 +1109,7 @@ fun PlaylistsScreen(
                             ) { playlist ->
                                 PlaylistListCard(
                                     playlist = playlist,
+                                    optionsTestTag = "playlist_list_options_${playlist.id}",
                                     onClick = { onPlaylistClick(playlist) },
                                     onPlayNow = { onPlayNow(playlist) },
                                     onPlayNext = { onPlayNext(playlist) },
@@ -1511,6 +1521,7 @@ private fun PlaylistGridCard(
     playlist: Playlist,
     coverSongs: List<Song> = emptyList(),
     isSmartPlaylist: Boolean = false,
+    optionsTestTag: String = "",
     onClick: () -> Unit,
     onPlayNow: () -> Unit = {},
     onPlayNext: () -> Unit = {},
@@ -1523,6 +1534,7 @@ private fun PlaylistGridCard(
     onDelete: () -> Unit,
     modifier: Modifier = Modifier
 ) {
+    val context = LocalContext.current
     var showMenu by remember { mutableStateOf(false) }
     val durationMins = playlist.totalDurationMs / (1000 * 60)
     val timeSubtitle = if (durationMins >= 60) "${String.format(Locale.US, "%.1f", durationMins / 60.0)} hrs" else "$durationMins mins"
@@ -1615,6 +1627,7 @@ private fun PlaylistGridCard(
                     .size(30.dp)
                     .clip(CircleShape)
                     .background(Color.Black.copy(alpha = 0.48f))
+                    .then(if (optionsTestTag.isNotEmpty()) Modifier.testTag(optionsTestTag) else Modifier)
             ) {
                 Icon(
                     imageVector = Icons.Default.MoreVert,
@@ -1677,7 +1690,10 @@ private fun PlaylistGridCard(
             }
 
             Surface(
-                onClick = onPlayNow,
+                onClick = {
+                    HapticUtils.performClickHaptic(context)
+                    onPlayNow()
+                },
                 shape = CircleShape,
                 color = BentoPrimary,
                 shadowElevation = 6.dp,
@@ -1701,6 +1717,7 @@ private fun PlaylistListCard(
     playlist: Playlist,
     coverSongs: List<Song> = emptyList(),
     isSmartPlaylist: Boolean = false,
+    optionsTestTag: String = "",
     onClick: () -> Unit,
     onPlayNow: () -> Unit = {},
     onPlayNext: () -> Unit = {},
@@ -1792,7 +1809,10 @@ private fun PlaylistListCard(
             }
 
             Box {
-                IconButton(onClick = { showMenu = true }) {
+                IconButton(
+                    onClick = { showMenu = true },
+                    modifier = if (optionsTestTag.isNotEmpty()) Modifier.testTag(optionsTestTag) else Modifier
+                ) {
                     Icon(
                         imageVector = Icons.Default.MoreVert,
                         contentDescription = "Options",
@@ -1855,6 +1875,7 @@ fun PlaylistActionSheet(
         Column(
             modifier = Modifier
                 .fillMaxWidth()
+                .verticalScroll(rememberScrollState())
                 .padding(horizontal = 20.dp)
                 .padding(bottom = 32.dp)
         ) {
@@ -1958,30 +1979,40 @@ fun PlaylistActionSheet(
                         onClick = {
                             HapticUtils.performClickHaptic(context)
                             onDismiss()
+                            if (playlist.songCount <= 0 && coverSongs.isEmpty()) {
+                                Toast.makeText(context, "Playlist is empty", Toast.LENGTH_SHORT).show()
+                            }
                             onPlayNow()
                         },
                         shape = RoundedCornerShape(14.dp),
                         color = BentoPrimary,
-                        modifier = Modifier.weight(1.1f).height(42.dp)
+                        modifier = Modifier
+                            .weight(1f)
+                            .height(58.dp)
+                            .testTag("playlist_action_play_now")
                     ) {
-                        Row(
-                            modifier = Modifier.fillMaxSize().padding(horizontal = 10.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.Center
+                        Column(
+                            modifier = Modifier
+                                .fillMaxSize()
+                                .padding(horizontal = 6.dp, vertical = 6.dp),
+                            verticalArrangement = Arrangement.Center,
+                            horizontalAlignment = Alignment.CenterHorizontally
                         ) {
                             Icon(
                                 imageVector = Icons.Default.PlayArrow,
                                 contentDescription = null,
                                 tint = BentoOnPrimary,
-                                modifier = Modifier.size(18.dp)
+                                modifier = Modifier.size(19.dp)
                             )
-                            Spacer(modifier = Modifier.width(5.dp))
+                            Spacer(modifier = Modifier.height(3.dp))
                             Text(
                                 text = "Play Now",
-                                fontSize = 12.5.sp,
+                                fontSize = 11.5.sp,
                                 fontWeight = FontWeight.Bold,
                                 color = BentoOnPrimary,
-                                maxLines = 1
+                                maxLines = 1,
+                                softWrap = false,
+                                overflow = TextOverflow.Ellipsis
                             )
                         }
                     }
@@ -1991,31 +2022,41 @@ fun PlaylistActionSheet(
                     onClick = {
                         HapticUtils.performClickHaptic(context)
                         onDismiss()
+                        if (playlist.songCount <= 0 && coverSongs.isEmpty()) {
+                            Toast.makeText(context, "Playlist is empty", Toast.LENGTH_SHORT).show()
+                        }
                         onPlayNext()
                     },
                     shape = RoundedCornerShape(14.dp),
                     color = BentoCardDarkPurple,
                     border = BorderStroke(1.dp, BentoBorder.copy(alpha = 0.45f)),
-                    modifier = Modifier.weight(1f).height(42.dp)
+                    modifier = Modifier
+                        .weight(1f)
+                        .height(58.dp)
+                        .testTag("playlist_action_play_next")
                 ) {
-                    Row(
-                        modifier = Modifier.fillMaxSize().padding(horizontal = 10.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.Center
+                    Column(
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .padding(horizontal = 6.dp, vertical = 6.dp),
+                        verticalArrangement = Arrangement.Center,
+                        horizontalAlignment = Alignment.CenterHorizontally
                     ) {
                         Icon(
                             imageVector = Icons.Default.SkipNext,
                             contentDescription = null,
                             tint = BentoPrimary,
-                            modifier = Modifier.size(18.dp)
+                            modifier = Modifier.size(19.dp)
                         )
-                        Spacer(modifier = Modifier.width(5.dp))
+                        Spacer(modifier = Modifier.height(3.dp))
                         Text(
                             text = "Play Next",
-                            fontSize = 12.5.sp,
+                            fontSize = 11.5.sp,
                             fontWeight = FontWeight.SemiBold,
                             color = BentoTextPrimary,
-                            maxLines = 1
+                            maxLines = 1,
+                            softWrap = false,
+                            overflow = TextOverflow.Ellipsis
                         )
                     }
                 }
@@ -2024,31 +2065,41 @@ fun PlaylistActionSheet(
                     onClick = {
                         HapticUtils.performClickHaptic(context)
                         onDismiss()
+                        if (playlist.songCount <= 0 && coverSongs.isEmpty()) {
+                            Toast.makeText(context, "Playlist is empty", Toast.LENGTH_SHORT).show()
+                        }
                         onAddToQueue()
                     },
                     shape = RoundedCornerShape(14.dp),
                     color = BentoCardDarkPurple,
                     border = BorderStroke(1.dp, BentoBorder.copy(alpha = 0.45f)),
-                    modifier = Modifier.weight(1f).height(42.dp)
+                    modifier = Modifier
+                        .weight(1.08f)
+                        .height(58.dp)
+                        .testTag("playlist_action_add_to_queue")
                 ) {
-                    Row(
-                        modifier = Modifier.fillMaxSize().padding(horizontal = 10.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.Center
+                    Column(
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .padding(horizontal = 6.dp, vertical = 6.dp),
+                        verticalArrangement = Arrangement.Center,
+                        horizontalAlignment = Alignment.CenterHorizontally
                     ) {
                         Icon(
                             imageVector = Icons.AutoMirrored.Filled.QueueMusic,
                             contentDescription = null,
                             tint = BentoPrimary,
-                            modifier = Modifier.size(17.dp)
+                            modifier = Modifier.size(18.dp)
                         )
-                        Spacer(modifier = Modifier.width(5.dp))
+                        Spacer(modifier = Modifier.height(3.dp))
                         Text(
-                            text = "Queue",
-                            fontSize = 12.5.sp,
+                            text = "Add to Queue",
+                            fontSize = 11.5.sp,
                             fontWeight = FontWeight.SemiBold,
                             color = BentoTextPrimary,
-                            maxLines = 1
+                            maxLines = 1,
+                            softWrap = false,
+                            overflow = TextOverflow.Ellipsis
                         )
                     }
                 }

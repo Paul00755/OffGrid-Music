@@ -237,9 +237,9 @@ fun NowPlayingVinylTurntable(
         ) {
             val containerMaxHeight = maxHeight
             val hasSpaceForCurrentLyric = showCurrentLyricLineInNowPlaying &&
-                !adaptiveMetrics.isShortScreen &&
-                !effectiveDenseVinyl &&
-                containerMaxHeight >= 620.dp
+                !isDenseLayout &&
+                adaptiveMetrics.usableHeightDp >= 560.dp &&
+                containerMaxHeight >= 590.dp
             Column(
                 modifier = Modifier
                     .align(Alignment.Center)
@@ -862,6 +862,7 @@ fun NowPlayingVinylTurntable(
                     inkColor = inkPrimary,
                     accentColor = luminousAccent,
                     containerColor = frostedSurface,
+                    style = com.example.ui.components.NowPlayingLyricBannerStyle.CARD_BOX,
                     modifier = Modifier.fillMaxWidth()
                 )
 

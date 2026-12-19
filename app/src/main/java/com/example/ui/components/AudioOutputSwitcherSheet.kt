@@ -72,12 +72,20 @@ fun AudioOutputSwitcherSheet(
                 .navigationBarsPadding(),
             contentAlignment = Alignment.Center
         ) {
+            val metrics = LocalAdaptiveMetrics.current
+            val devicesMaxHeight = metrics.proportionalSheetBodyMaxHeight(
+                fraction = 0.48f,
+                reservedChromeDp = if (effectiveCastingLocked) 230.dp else 150.dp,
+                minHeight = 120.dp,
+                maxHeight = 320.dp
+            )
             Column(
                 modifier = Modifier
-                    .widthIn(max = 520.dp)
+                    .widthIn(max = metrics.sheetContentMaxWidth)
+                    .heightIn(max = metrics.sheetMaxHeight)
                     .fillMaxWidth()
-                    .padding(horizontal = 20.dp)
-                    .padding(top = 6.dp, bottom = 24.dp),
+                    .padding(horizontal = metrics.horizontalPadding)
+                    .padding(top = 6.dp, bottom = if (metrics.isShortScreen) 16.dp else 24.dp),
                 verticalArrangement = Arrangement.spacedBy(14.dp)
             ) {
                 // Clean Editorial Sheet Header
@@ -225,7 +233,7 @@ fun AudioOutputSwitcherSheet(
                         LazyColumn(
                             modifier = Modifier
                                 .fillMaxWidth()
-                                .heightIn(max = 320.dp)
+                                .heightIn(max = devicesMaxHeight)
                         ) {
                             itemsIndexed(availableDevices, key = { _, d -> d.id }) { idx, device ->
                                 val isCurrent = !effectiveCastingLocked && (

@@ -2,6 +2,10 @@ package com.example.data.sync
 
 data class CloudUserSettings(
     val themeMode: String = "DARK",
+    val themeScheduleEnabled: Boolean = false,
+    val themeScheduleMode: String = "DARK",
+    val themeScheduleStartMinutes: Int = 21 * 60,
+    val themeScheduleEndMinutes: Int = 7 * 60,
     val uiTheme: String = "MIDNIGHT_OBSIDIAN",
     val homeScreenLayout: String = "HERO_SPOTLIGHT",
     val nowPlayingLayout: String = "NEON_WAVEFORM",
@@ -100,6 +104,10 @@ data class CloudUserSettings(
 ) {
     fun toMap(): Map<String, Any?> = mapOf(
         "themeMode" to themeMode,
+        "themeScheduleEnabled" to themeScheduleEnabled,
+        "themeScheduleMode" to themeScheduleMode,
+        "themeScheduleStartMinutes" to themeScheduleStartMinutes,
+        "themeScheduleEndMinutes" to themeScheduleEndMinutes,
         "uiTheme" to uiTheme,
         "homeScreenLayout" to homeScreenLayout,
         "nowPlayingLayout" to nowPlayingLayout,
@@ -206,6 +214,18 @@ data class CloudUserSettings(
                 themeMode = (map["themeMode"] as? String ?: "DARK").let { savedMode ->
                     if (!savedMode.equals("LIGHT", ignoreCase = true) && map["amoledMode"] as? Boolean == true) "AMOLED" else savedMode
                 },
+                themeScheduleEnabled = map["themeScheduleEnabled"] as? Boolean ?: false,
+                themeScheduleMode = com.example.ui.theme.ThemeScheduleHelper.sanitizeScheduledMode(
+                    map["themeScheduleMode"] as? String
+                ),
+                themeScheduleStartMinutes = com.example.ui.theme.ThemeScheduleHelper.sanitizeMinutesOfDay(
+                    (map["themeScheduleStartMinutes"] as? Number)?.toInt()
+                        ?: com.example.ui.theme.ThemeScheduleHelper.DEFAULT_START_MINUTES
+                ),
+                themeScheduleEndMinutes = com.example.ui.theme.ThemeScheduleHelper.sanitizeMinutesOfDay(
+                    (map["themeScheduleEndMinutes"] as? Number)?.toInt()
+                        ?: com.example.ui.theme.ThemeScheduleHelper.DEFAULT_END_MINUTES
+                ),
                 uiTheme = map["uiTheme"] as? String ?: "MIDNIGHT_OBSIDIAN",
                 homeScreenLayout = map["homeScreenLayout"] as? String ?: "HERO_SPOTLIGHT",
                 nowPlayingLayout = map["nowPlayingLayout"] as? String ?: "NEON_WAVEFORM",
