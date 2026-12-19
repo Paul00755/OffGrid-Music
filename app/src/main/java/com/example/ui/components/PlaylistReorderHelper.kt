@@ -89,12 +89,14 @@ class LazyListPlaylistReorderState(
         val draggedCenterY = currentItem.offset + (currentItem.size / 2f) + draggedOffsetY
         autoScrollSpeedPx = when {
             draggedCenterY < viewportStart + edgeThreshold -> {
-                val intensity = ((viewportStart + edgeThreshold - draggedCenterY) / edgeThreshold).coerceIn(0.15f, 1.0f)
-                -22f * intensity
+                val penetration = (viewportStart + edgeThreshold - draggedCenterY).coerceAtLeast(0f)
+                val over = (viewportStart - draggedCenterY).coerceAtLeast(0f)
+                -computeEdgeAutoScrollSpeedPx(penetration, edgeThreshold, over, 0L).coerceAtMost(84f)
             }
             draggedCenterY > viewportEnd - edgeThreshold -> {
-                val intensity = ((draggedCenterY - (viewportEnd - edgeThreshold)) / edgeThreshold).coerceIn(0.15f, 1.0f)
-                22f * intensity
+                val penetration = (draggedCenterY - (viewportEnd - edgeThreshold)).coerceAtLeast(0f)
+                val over = (draggedCenterY - viewportEnd).coerceAtLeast(0f)
+                computeEdgeAutoScrollSpeedPx(penetration, edgeThreshold, over, 0L).coerceAtMost(84f)
             }
             else -> 0f
         }
@@ -273,12 +275,14 @@ class LazyGridPlaylistReorderState(
         val draggedCenterY = currentItem.offset.y + (currentItem.size.height / 2f) + draggedOffset.y
         autoScrollSpeedPx = when {
             draggedCenterY < viewportStart + edgeThreshold -> {
-                val intensity = ((viewportStart + edgeThreshold - draggedCenterY) / edgeThreshold).coerceIn(0.15f, 1.0f)
-                -22f * intensity
+                val penetration = (viewportStart + edgeThreshold - draggedCenterY).coerceAtLeast(0f)
+                val over = (viewportStart - draggedCenterY).coerceAtLeast(0f)
+                -computeEdgeAutoScrollSpeedPx(penetration, edgeThreshold, over, 0L).coerceAtMost(84f)
             }
             draggedCenterY > viewportEnd - edgeThreshold -> {
-                val intensity = ((draggedCenterY - (viewportEnd - edgeThreshold)) / edgeThreshold).coerceIn(0.15f, 1.0f)
-                22f * intensity
+                val penetration = (draggedCenterY - (viewportEnd - edgeThreshold)).coerceAtLeast(0f)
+                val over = (draggedCenterY - viewportEnd).coerceAtLeast(0f)
+                computeEdgeAutoScrollSpeedPx(penetration, edgeThreshold, over, 0L).coerceAtMost(84f)
             }
             else -> 0f
         }

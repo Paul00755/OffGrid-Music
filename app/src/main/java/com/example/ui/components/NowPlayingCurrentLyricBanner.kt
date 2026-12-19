@@ -28,8 +28,11 @@ import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.rememberTextMeasurer
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Constraints
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
@@ -178,7 +181,8 @@ fun NowPlayingCurrentLyricBanner(
     accentColor: Color,
     containerColor: Color,
     modifier: Modifier = Modifier,
-    style: NowPlayingLyricBannerStyle = NowPlayingLyricBannerStyle.CARD_BOX
+    style: NowPlayingLyricBannerStyle = NowPlayingLyricBannerStyle.CARD_BOX,
+    emphasizedSingleLine: Boolean = false
 ) {
     if (!enabled || !hasSufficientSpace) return
 
@@ -204,11 +208,15 @@ fun NowPlayingCurrentLyricBanner(
 
     when (style) {
         NowPlayingLyricBannerStyle.CAST_ACCENT_BAR -> {
+            val textMeasurer = if (emphasizedSingleLine) rememberTextMeasurer() else null
             Row(
                 modifier = modifier
                     .clip(RoundedCornerShape(8.dp))
                     .clickable(onClick = onClick)
-                    .padding(horizontal = 4.dp, vertical = 2.dp)
+                    .padding(
+                        horizontal = 4.dp,
+                        vertical = if (emphasizedSingleLine) 0.dp else 2.dp
+                    )
                     .testTag("now_playing_current_lyric_banner"),
                 verticalAlignment = Alignment.CenterVertically
             ) {
@@ -222,6 +230,7 @@ fun NowPlayingCurrentLyricBanner(
                     label = "np_live_lyric_line"
                 ) { state ->
                     val barColor = accentColor.copy(alpha = if (state.isMutedCue) 0.55f else 0.92f)
+                    val primaryColor = if (state.isMutedCue) inkColor.copy(alpha = 0.72f) else inkColor
                     Column(
                         modifier = Modifier
                             .fillMaxWidth()
@@ -239,15 +248,46 @@ fun NowPlayingCurrentLyricBanner(
                             .padding(start = 13.5.dp),
                         verticalArrangement = Arrangement.spacedBy(1.dp)
                     ) {
-                        Text(
-                            text = state.primaryText,
-                            fontSize = 13.5.sp,
-                            fontWeight = FontWeight.Bold,
-                            lineHeight = 18.sp,
-                            color = if (state.isMutedCue) inkColor.copy(alpha = 0.72f) else inkColor,
-                            maxLines = if (state.secondaryCaption != null) 1 else 2,
-                            overflow = TextOverflow.Ellipsis
-                        )
+                        if (emphasizedSingleLine && textMeasurer != null) {
+                            BoxWithConstraints(modifier = Modifier.fillMaxWidth()) {
+                                val maxWpx = constraints.maxWidth.coerceAtLeast(1)
+                                val resolvedFontSize = remember(state.primaryText, maxWpx) {
+                                    val candidates = listOf(15.5f, 14.5f, 13.5f, 12.5f, 11.5f)
+                                    candidates.firstOrNull { sp ->
+                                        val measured = textMeasurer.measure(
+                                            text = state.primaryText,
+                                            style = TextStyle(
+                                                fontSize = sp.sp,
+                                                fontWeight = FontWeight.Bold
+                                            ),
+                                            maxLines = 1,
+                                            softWrap = false,
+                                            constraints = Constraints(maxWidth = maxWpx)
+                                        )
+                                        !measured.hasVisualOverflow && measured.lineCount == 1
+                                    }?.sp ?: 11.sp
+                                }
+                                Text(
+                                    text = state.primaryText,
+                                    fontSize = resolvedFontSize,
+                                    fontWeight = FontWeight.Bold,
+                                    lineHeight = (resolvedFontSize.value + 4f).sp,
+                                    color = primaryColor,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                            }
+                        } else {
+                            Text(
+                                text = state.primaryText,
+                                fontSize = 13.5.sp,
+                                fontWeight = FontWeight.Bold,
+                                lineHeight = 18.sp,
+                                color = primaryColor,
+                                maxLines = if (state.secondaryCaption != null) 1 else 2,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                        }
                         if (state.secondaryCaption != null) {
                             Text(
                                 text = state.secondaryCaption,

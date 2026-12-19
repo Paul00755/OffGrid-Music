@@ -4,8 +4,8 @@ import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
-import androidx.compose.foundation.gestures.detectDragGestures
 import androidx.compose.foundation.gestures.detectTapGestures
+import androidx.compose.foundation.gestures.detectVerticalDragGestures
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
@@ -27,10 +27,14 @@ import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Path
+import androidx.compose.ui.graphics.PathEffect
 import androidx.compose.ui.graphics.StrokeCap
+import androidx.compose.ui.graphics.StrokeJoin
 import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -62,6 +66,8 @@ val EQ_PRESETS = listOf(
 
 val FREQUENCY_LABELS = listOf("60 Hz", "230 Hz", "910 Hz", "3.6 kHz", "14 kHz")
 
+private const val EQ_DRAG_DISPATCH_INTERVAL_MS = 48L
+
 @Composable
 fun EqualizerVisualizer(
     currentPreset: String,
@@ -75,23 +81,100 @@ fun EqualizerVisualizer(
     modifier: Modifier = Modifier
 ) {
     val context = LocalContext.current
-    var bands by remember(customBands) {
+    var bands by remember {
         mutableStateOf(if (customBands.size >= 5) customBands.take(5) else listOf(0f, 0f, 0f, 0f, 0f))
     }
-    var selectedPresetId by remember(currentPreset) { mutableStateOf(currentPreset) }
+    var selectedPresetId by remember { mutableStateOf(currentPreset) }
+    var isDraggingGraph by remember { mutableStateOf(false) }
+    var activeBandIndex by remember { mutableIntStateOf(-1) }
+    var lastDispatchedAtMs by remember { mutableLongStateOf(0L) }
+
+    var localBassBoost by remember { mutableIntStateOf(bassBoostStrength.coerceIn(0, 1000)) }
+    var isDraggingBass by remember { mutableStateOf(false) }
+    var localVirtualizer by remember { mutableIntStateOf(virtualizerStrength.coerceIn(0, 1000)) }
+    var isDraggingVirtualizer by remember { mutableStateOf(false) }
 
     LaunchedEffect(currentPreset) {
-        selectedPresetId = currentPreset
+        if (!isDraggingGraph && !isDraggingBass && !isDraggingVirtualizer) {
+            selectedPresetId = currentPreset
+        }
     }
     LaunchedEffect(customBands) {
-        if (customBands.size >= 5) {
+        if (!isDraggingGraph && customBands.size >= 5) {
             bands = customBands.take(5)
         }
     }
+    LaunchedEffect(bassBoostStrength) {
+        if (!isDraggingBass) {
+            localBassBoost = bassBoostStrength.coerceIn(0, 1000)
+        }
+    }
+    LaunchedEffect(virtualizerStrength) {
+        if (!isDraggingVirtualizer) {
+            localVirtualizer = virtualizerStrength.coerceIn(0, 1000)
+        }
+    }
 
+    val latestBands by rememberUpdatedState(bands)
+    val latestPresetId by rememberUpdatedState(selectedPresetId)
+    val latestOnPresetChange by rememberUpdatedState(onPresetChange)
+    val latestOnBandsChange by rememberUpdatedState(onBandsChange)
+
+    val isLightSurface = BentoCardSurface.luminance() > 0.5f
     val primaryCol = BentoPrimary
-    val darkPurpleCol = BentoCardDarkPurple
-    val cyanCol = Color(0xFF00E5FF)
+    val secondaryCol = if (isLightSurface) Color(0xFF00838F) else Color(0xFF00E5FF)
+    val graphBgColor = if (isLightSurface) {
+        BentoCardPurple.copy(alpha = 0.72f)
+    } else {
+        Color.Black.copy(alpha = 0.24f)
+    }
+    val graphBorderColor = if (isLightSurface) {
+        BentoBorder.copy(alpha = 0.90f)
+    } else {
+        Color.White.copy(alpha = 0.14f)
+    }
+    val gridLineColor = if (isLightSurface) {
+        Color(0xFF0F172A).copy(alpha = 0.12f)
+    } else {
+        Color.White.copy(alpha = 0.12f)
+    }
+    val zeroLineColor = if (isLightSurface) {
+        primaryCol.copy(alpha = 0.55f)
+    } else {
+        primaryCol.copy(alpha = 0.45f)
+    }
+    val inactiveRailColor = if (isLightSurface) {
+        Color(0xFF0F172A).copy(alpha = 0.14f)
+    } else {
+        Color.White.copy(alpha = 0.16f)
+    }
+    val dbLabelColor = if (isLightSurface) {
+        Color(0xFF334155)
+    } else {
+        BentoTextSubtle
+    }
+    val handleCoreColor = Color.White
+    val handleOuterRingColor = if (isLightSurface) {
+        Color(0xFF0F172A).copy(alpha = 0.16f)
+    } else {
+        Color.White.copy(alpha = 0.28f)
+    }
+
+    fun applyBandUpdate(bandIdx: Int, level: Float, forceDispatch: Boolean) {
+        val clampedLevel = level.coerceIn(-1.0f, 1.0f)
+        val updated = latestBands.toMutableList()
+        updated[bandIdx] = clampedLevel
+        bands = updated
+        if (!latestPresetId.equals("CUSTOM", ignoreCase = true)) {
+            selectedPresetId = "CUSTOM"
+            latestOnPresetChange("CUSTOM")
+        }
+        val now = android.os.SystemClock.uptimeMillis()
+        if (forceDispatch || (now - lastDispatchedAtMs) >= EQ_DRAG_DISPATCH_INTERVAL_MS) {
+            lastDispatchedAtMs = now
+            latestOnBandsChange(updated)
+        }
+    }
 
     Column(
         modifier = modifier
@@ -99,7 +182,8 @@ fun EqualizerVisualizer(
             .clip(RoundedCornerShape(20.dp))
             .background(BentoCardSurface)
             .border(1.dp, BentoBorder, RoundedCornerShape(20.dp))
-            .padding(16.dp),
+            .padding(16.dp)
+            .testTag("equalizer_visualizer_card"),
         verticalArrangement = Arrangement.spacedBy(16.dp)
     ) {
         // Header Row
@@ -113,7 +197,7 @@ fun EqualizerVisualizer(
                     modifier = Modifier
                         .size(38.dp)
                         .clip(CircleShape)
-                        .background(primaryCol.copy(alpha = 0.15f)),
+                        .background(primaryCol.copy(alpha = 0.16f)),
                     contentAlignment = Alignment.Center
                 ) {
                     Icon(
@@ -152,6 +236,8 @@ fun EqualizerVisualizer(
                     HapticUtils.performClickHaptic(context)
                     val flatBands = listOf(0f, 0f, 0f, 0f, 0f)
                     bands = flatBands
+                    localBassBoost = 0
+                    localVirtualizer = 0
                     selectedPresetId = "NORMAL"
                     onPresetChange("NORMAL")
                 },
@@ -179,8 +265,7 @@ fun EqualizerVisualizer(
                     Surface(
                         shape = RoundedCornerShape(14.dp),
                         color = primaryCol,
-                        border = androidx.compose.foundation.BorderStroke(1.dp, primaryCol),
-                        modifier = Modifier
+                        border = androidx.compose.foundation.BorderStroke(1.dp, primaryCol)
                     ) {
                         Text(
                             text = "Custom",
@@ -205,6 +290,8 @@ fun EqualizerVisualizer(
                         HapticUtils.performClickHaptic(context)
                         selectedPresetId = preset.id
                         bands = preset.bands
+                        localBassBoost = preset.bassBoost
+                        localVirtualizer = preset.virtualizer
                         onPresetChange(preset.id)
                     }
                 ) {
@@ -219,197 +306,257 @@ fun EqualizerVisualizer(
             }
         }
 
-        // Sleek Vertical Lines Equalizer Graph
-        Box(
+        // Adaptive Light/Dark 5-Band Parametric Graph with smooth single-band lock dragging
+        Row(
             modifier = Modifier
                 .fillMaxWidth()
-                .height(200.dp)
+                .height(210.dp)
                 .clip(RoundedCornerShape(16.dp))
-                .background(BentoCardPurple.copy(alpha = 0.6f))
-                .border(1.dp, BentoBorder, RoundedCornerShape(16.dp))
-                .padding(horizontal = 12.dp, vertical = 10.dp)
+                .background(graphBgColor)
+                .border(1.dp, graphBorderColor, RoundedCornerShape(16.dp))
+                .padding(start = 10.dp, end = 12.dp, top = 12.dp, bottom = 12.dp),
+            verticalAlignment = Alignment.CenterVertically
         ) {
+            // Dedicated dB scale gutter so labels never collide with the leftmost band track or handle
+            Column(
+                modifier = Modifier
+                    .width(34.dp)
+                    .fillMaxHeight()
+                    .padding(vertical = 8.dp),
+                verticalArrangement = Arrangement.SpaceBetween,
+                horizontalAlignment = Alignment.End
+            ) {
+                Text("+10", fontSize = 9.5.sp, color = dbLabelColor, fontWeight = FontWeight.Bold)
+                Text("+5", fontSize = 8.5.sp, color = dbLabelColor.copy(alpha = 0.72f), fontWeight = FontWeight.Medium)
+                Text("0dB", fontSize = 9.5.sp, color = primaryCol, fontWeight = FontWeight.ExtraBold)
+                Text("-5", fontSize = 8.5.sp, color = dbLabelColor.copy(alpha = 0.72f), fontWeight = FontWeight.Medium)
+                Text("-10", fontSize = 9.5.sp, color = dbLabelColor, fontWeight = FontWeight.Bold)
+            }
+
+            Spacer(modifier = Modifier.width(6.dp))
+
             Canvas(
                 modifier = Modifier
-                    .fillMaxSize()
-                    .pointerInput(bands) {
-                        detectDragGestures { change, _ ->
-                            change.consume()
-                            val width = size.width
-                            val height = size.height
-                            if (width > 0 && height > 0) {
-                                val touchX = change.position.x
-                                val touchY = change.position.y
-                                val bandWidth = width / 5f
-                                val bandIdx = ((touchX / bandWidth).toInt()).coerceIn(0, 4)
-
-                                // Normalize Y: middle (height/2) is 0dB, top (20) is +1.0, bottom (height - 20) is -1.0
-                                val midY = height / 2f
-                                val usableHalfHeight = (height - 40f) / 2f
-                                val normLevel = ((midY - touchY) / usableHalfHeight).coerceIn(-1.0f, 1.0f)
-
-                                val updated = bands.toMutableList()
-                                updated[bandIdx] = normLevel
-                                bands = updated
-                                selectedPresetId = "CUSTOM"
-                                onPresetChange("CUSTOM")
-                                onBandsChange(updated)
+                    .weight(1f)
+                    .fillMaxHeight()
+                    .testTag("equalizer_graph_canvas")
+                    .pointerInput(Unit) {
+                        detectVerticalDragGestures(
+                            onDragStart = { startOffset ->
+                                val width = size.width.toFloat()
+                                val height = size.height.toFloat()
+                                if (width > 0f && height > 0f) {
+                                    val bandWidth = width / 5f
+                                    val lockedIdx = (startOffset.x / bandWidth).toInt().coerceIn(0, 4)
+                                    activeBandIndex = lockedIdx
+                                    isDraggingGraph = true
+                                    val padY = 16f.coerceAtMost(height * 0.14f)
+                                    val midY = height / 2f
+                                    val usableHalfHeight = (midY - padY).coerceAtLeast(1f)
+                                    val normLevel = ((midY - startOffset.y) / usableHalfHeight).coerceIn(-1f, 1f)
+                                    applyBandUpdate(lockedIdx, normLevel, forceDispatch = false)
+                                }
+                            },
+                            onDragEnd = {
+                                if (activeBandIndex in 0..4) {
+                                    latestOnBandsChange(latestBands)
+                                }
+                                isDraggingGraph = false
+                                activeBandIndex = -1
+                            },
+                            onDragCancel = {
+                                if (activeBandIndex in 0..4) {
+                                    latestOnBandsChange(latestBands)
+                                }
+                                isDraggingGraph = false
+                                activeBandIndex = -1
+                            },
+                            onVerticalDrag = { change, _ ->
+                                val bandIdx = activeBandIndex
+                                if (bandIdx in 0..4) {
+                                    change.consume()
+                                    val height = size.height.toFloat()
+                                    if (height > 0f) {
+                                        val padY = 16f.coerceAtMost(height * 0.14f)
+                                        val midY = height / 2f
+                                        val usableHalfHeight = (midY - padY).coerceAtLeast(1f)
+                                        val normLevel = ((midY - change.position.y) / usableHalfHeight).coerceIn(-1f, 1f)
+                                        applyBandUpdate(bandIdx, normLevel, forceDispatch = false)
+                                    }
+                                }
                             }
-                        }
+                        )
                     }
-                    .pointerInput(bands) {
+                    .pointerInput(Unit) {
                         detectTapGestures { offset ->
-                            val width = size.width
-                            val height = size.height
-                            if (width > 0 && height > 0) {
-                                val touchX = offset.x
-                                val touchY = offset.y
+                            val width = size.width.toFloat()
+                            val height = size.height.toFloat()
+                            if (width > 0f && height > 0f) {
                                 val bandWidth = width / 5f
-                                val bandIdx = ((touchX / bandWidth).toInt()).coerceIn(0, 4)
-
+                                val bandIdx = (offset.x / bandWidth).toInt().coerceIn(0, 4)
+                                val padY = 16f.coerceAtMost(height * 0.14f)
                                 val midY = height / 2f
-                                val usableHalfHeight = (height - 40f) / 2f
-                                val normLevel = ((midY - touchY) / usableHalfHeight).coerceIn(-1.0f, 1.0f)
-
-                                val updated = bands.toMutableList()
-                                updated[bandIdx] = normLevel
-                                bands = updated
-                                selectedPresetId = "CUSTOM"
-                                onPresetChange("CUSTOM")
-                                onBandsChange(updated)
+                                val usableHalfHeight = (midY - padY).coerceAtLeast(1f)
+                                val normLevel = ((midY - offset.y) / usableHalfHeight).coerceIn(-1f, 1f)
+                                applyBandUpdate(bandIdx, normLevel, forceDispatch = true)
                             }
                         }
                     }
             ) {
                 val w = size.width
                 val h = size.height
+                val padY = 16f.coerceAtMost(h * 0.14f)
                 val midY = h / 2f
-                val usableHalfHeight = (h - 40f) / 2f
+                val usableHalfHeight = (midY - padY).coerceAtLeast(1f)
+                val trackTop = midY - usableHalfHeight
+                val trackBottom = midY + usableHalfHeight
+                val dashedEffect = PathEffect.dashPathEffect(floatArrayOf(8f, 8f), 0f)
 
-                // Draw Horizontal Zero Reference and Grid Lines
-                drawLine(
-                    color = primaryCol.copy(alpha = 0.25f),
-                    start = Offset(0f, midY),
-                    end = Offset(w, midY),
-                    strokeWidth = 1.5f
-                )
+                // Horizontal reference grid (+10, +5, 0, -5, -10 dB)
+                val levels = listOf(1f, 0.5f, 0f, -0.5f, -1f)
+                levels.forEach { lvl ->
+                    val gy = midY - (lvl * usableHalfHeight)
+                    drawLine(
+                        color = if (lvl == 0f) zeroLineColor else gridLineColor,
+                        start = Offset(0f, gy),
+                        end = Offset(w, gy),
+                        strokeWidth = if (lvl == 0f) 2.2f else 1.25f,
+                        pathEffect = if (lvl == 0f) null else dashedEffect
+                    )
+                }
 
                 // Calculate Point Offsets for 5 Bands
                 val points = bands.mapIndexed { idx, level ->
                     val x = (idx + 0.5f) * (w / 5f)
-                    val y = midY - (level * usableHalfHeight)
-                    Offset(x, y.coerceIn(12f, h - 12f))
+                    val y = midY - (level.coerceIn(-1f, 1f) * usableHalfHeight)
+                    Offset(x, y.coerceIn(trackTop, trackBottom))
                 }
 
-                // 1. Draw Sleek Vertical Lines/Tracks for each band
-                bands.forEachIndexed { idx, level ->
+                // 1. Vertical Band Rails & Active Gain Fill Bars
+                bands.forEachIndexed { idx, _ ->
                     val centerX = (idx + 0.5f) * (w / 5f)
-                    val trackTop = midY - usableHalfHeight
-                    val trackBottom = midY + usableHalfHeight
                     val nodeY = points[idx].y
+                    val isBandActive = idx == activeBandIndex
 
-                    // Inactive Background Track Line
+                    if (isBandActive) {
+                        drawRoundRect(
+                            color = primaryCol.copy(alpha = if (isLightSurface) 0.11f else 0.14f),
+                            topLeft = Offset(idx * (w / 5f) + 4f, trackTop - 6f),
+                            size = Size((w / 5f) - 8f, (trackBottom - trackTop) + 12f),
+                            cornerRadius = CornerRadius(12f, 12f)
+                        )
+                    }
+
+                    // Inactive Vertical Track Rail
                     drawLine(
-                        color = Color.White.copy(alpha = 0.10f),
+                        color = inactiveRailColor,
                         start = Offset(centerX, trackTop),
                         end = Offset(centerX, trackBottom),
-                        strokeWidth = 6f,
+                        strokeWidth = if (isBandActive) 8f else 6f,
                         cap = StrokeCap.Round
                     )
 
-                    // Active Glowing Fill Bar from 0dB (midY) to current nodeY
+                    // Active Gain Bar from 0dB (midY) to current nodeY
                     val activeBarTop = minOf(midY, nodeY)
                     val activeBarBottom = maxOf(midY, nodeY)
                     val activeHeight = activeBarBottom - activeBarTop
-
                     if (activeHeight > 1f) {
                         drawRoundRect(
                             brush = Brush.verticalGradient(
-                                colors = listOf(primaryCol, cyanCol),
+                                colors = listOf(primaryCol, secondaryCol),
                                 startY = activeBarTop,
                                 endY = activeBarBottom
                             ),
-                            topLeft = Offset(centerX - 4f, activeBarTop),
-                            size = Size(8f, activeHeight),
-                            cornerRadius = CornerRadius(4f, 4f)
+                            topLeft = Offset(centerX - 4.5f, activeBarTop),
+                            size = Size(9f, activeHeight),
+                            cornerRadius = CornerRadius(4.5f, 4.5f)
                         )
                     }
                 }
 
-                // 2. Build Smooth Bezier Path across nodes
+                // 2. Smooth Cubic Bezier Curve across nodes
                 val curvePath = Path().apply {
                     moveTo(points[0].x, points[0].y)
                     for (i in 0 until points.size - 1) {
                         val p0 = points[i]
                         val p1 = points[i + 1]
-                        val controlX1 = (p0.x + p1.x) / 2f
-                        cubicTo(controlX1, p0.y, controlX1, p1.y, p1.x, p1.y)
+                        val controlX = (p0.x + p1.x) / 2f
+                        cubicTo(controlX, p0.y, controlX, p1.y, p1.x, p1.y)
                     }
                 }
 
-                // Closed Area Gradient under curve
+                // Soft Gradient Area anchored to 0dB baseline
                 val fillPath = Path().apply {
                     addPath(curvePath)
-                    lineTo(points.last().x, h)
-                    lineTo(points.first().x, h)
+                    lineTo(points.last().x, midY)
+                    lineTo(points.first().x, midY)
                     close()
                 }
-
                 drawPath(
                     path = fillPath,
                     brush = Brush.verticalGradient(
                         colors = listOf(
-                            primaryCol.copy(alpha = 0.28f),
-                            primaryCol.copy(alpha = 0.05f),
-                            Color.Transparent
+                            primaryCol.copy(alpha = if (isLightSurface) 0.24f else 0.30f),
+                            secondaryCol.copy(alpha = if (isLightSurface) 0.12f else 0.16f),
+                            primaryCol.copy(alpha = 0.04f)
                         ),
-                        startY = 0f,
-                        endY = h
+                        startY = trackTop,
+                        endY = trackBottom
                     )
                 )
 
-                // Smooth Curve Line
+                // Soft outer curve halo + sharp main stroke
                 drawPath(
                     path = curvePath,
                     brush = Brush.horizontalGradient(
-                        colors = listOf(primaryCol, cyanCol, primaryCol)
+                        colors = listOf(primaryCol, secondaryCol, primaryCol)
                     ),
-                    style = Stroke(width = 5f, cap = StrokeCap.Round)
+                    style = Stroke(
+                        width = if (isLightSurface) 8f else 9f,
+                        cap = StrokeCap.Round,
+                        join = StrokeJoin.Round
+                    ),
+                    alpha = if (isLightSurface) 0.16f else 0.24f
+                )
+                drawPath(
+                    path = curvePath,
+                    brush = Brush.horizontalGradient(
+                        colors = listOf(primaryCol, secondaryCol, primaryCol)
+                    ),
+                    style = Stroke(
+                        width = 5f,
+                        cap = StrokeCap.Round,
+                        join = StrokeJoin.Round
+                    )
                 )
 
-                // 3. Draw Tactile Sleek Control Nodes on each vertical line
-                points.forEachIndexed { _, pt ->
-                    // Outer glow ring
+                // 3. Tactile High-Contrast Control Handles
+                points.forEachIndexed { idx, pt ->
+                    val isBandActive = idx == activeBandIndex
+                    val glowRadius = if (isBandActive) 28f else 20f
+                    val nodeRadius = if (isBandActive) 14.5f else 12f
+
                     drawCircle(
-                        color = primaryCol.copy(alpha = 0.25f),
-                        radius = 20f,
+                        color = primaryCol.copy(alpha = if (isBandActive) 0.34f else if (isLightSurface) 0.18f else 0.25f),
+                        radius = glowRadius,
                         center = pt
                     )
-                    // Mid node
+                    drawCircle(
+                        color = handleOuterRingColor,
+                        radius = nodeRadius + 2f,
+                        center = pt
+                    )
                     drawCircle(
                         color = primaryCol,
-                        radius = 12f,
+                        radius = nodeRadius,
                         center = pt
                     )
-                    // Inner bright core
                     drawCircle(
-                        color = Color.White,
-                        radius = 5f,
+                        color = handleCoreColor,
+                        radius = if (isBandActive) 5.8f else 4.8f,
                         center = pt
                     )
                 }
-            }
-
-            // dB scale markers on the left
-            Column(
-                modifier = Modifier
-                    .fillMaxHeight()
-                    .align(Alignment.CenterStart),
-                verticalArrangement = Arrangement.SpaceBetween
-            ) {
-                Text("+10dB", fontSize = 9.sp, color = BentoTextSubtle, fontWeight = FontWeight.Bold)
-                Text("0dB", fontSize = 9.sp, color = primaryCol.copy(alpha = 0.8f), fontWeight = FontWeight.Bold)
-                Text("-10dB", fontSize = 9.sp, color = BentoTextSubtle, fontWeight = FontWeight.Bold)
             }
         }
 
@@ -421,6 +568,7 @@ fun EqualizerVisualizer(
             bands.forEachIndexed { idx, level ->
                 val freqLabel = FREQUENCY_LABELS.getOrElse(idx) { "" }
                 val dbValue = (level * 10f).roundToInt()
+                val isBandActive = idx == activeBandIndex
                 Column(
                     horizontalAlignment = Alignment.CenterHorizontally,
                     modifier = Modifier.weight(1f)
@@ -428,28 +576,27 @@ fun EqualizerVisualizer(
                     Text(
                         text = if (dbValue > 0) "+${dbValue}dB" else "${dbValue}dB",
                         fontSize = 12.sp,
-                        fontWeight = FontWeight.Bold,
-                        color = if (dbValue != 0) primaryCol else BentoTextSecondary
+                        fontWeight = if (isBandActive) FontWeight.ExtraBold else FontWeight.Bold,
+                        color = if (isBandActive || dbValue != 0) primaryCol else BentoTextSecondary
                     )
                     Spacer(modifier = Modifier.height(2.dp))
                     Text(
                         text = freqLabel,
                         fontSize = 11.sp,
                         fontWeight = FontWeight.SemiBold,
-                        color = BentoTextSubtle
+                        color = if (isBandActive) BentoTextPrimary else BentoTextSubtle
                     )
                 }
             }
         }
 
-        Divider(color = BentoBorder)
+        HorizontalDivider(color = BentoBorder)
 
-        // Bass Boost & 3D Surround Sliders
+        // Bass Boost & 3D Surround Sliders (smooth local drag + debounced flush)
         Row(
             modifier = Modifier.fillMaxWidth(),
             horizontalArrangement = Arrangement.spacedBy(12.dp)
         ) {
-            // Bass Boost Card
             Column(
                 modifier = Modifier
                     .weight(1f)
@@ -464,7 +611,10 @@ fun EqualizerVisualizer(
                     horizontalArrangement = Arrangement.SpaceBetween,
                     verticalAlignment = Alignment.CenterVertically
                 ) {
-                    Row(verticalAlignment = Alignment.CenterVertically) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        modifier = Modifier.weight(1f, fill = false)
+                    ) {
                         Icon(
                             imageVector = Icons.Default.VolumeUp,
                             contentDescription = null,
@@ -472,10 +622,16 @@ fun EqualizerVisualizer(
                             modifier = Modifier.size(16.dp)
                         )
                         Spacer(modifier = Modifier.width(6.dp))
-                        Text("Bass Boost", fontSize = 12.sp, fontWeight = FontWeight.Bold, color = BentoTextPrimary)
+                        Text(
+                            "Bass Boost",
+                            fontSize = 12.sp,
+                            fontWeight = FontWeight.Bold,
+                            color = BentoTextPrimary,
+                            maxLines = 1
+                        )
                     }
                     Text(
-                        text = "${(bassBoostStrength / 10)}%",
+                        text = "${(localBassBoost / 10)}%",
                         fontSize = 11.sp,
                         fontWeight = FontWeight.Bold,
                         color = primaryCol
@@ -483,22 +639,28 @@ fun EqualizerVisualizer(
                 }
 
                 Slider(
-                    value = bassBoostStrength.toFloat(),
-                    onValueChange = {
-                        onBassBoostChange(it.toInt())
-                        selectedPresetId = "CUSTOM"
-                        onPresetChange("CUSTOM")
+                    value = localBassBoost.toFloat(),
+                    onValueChange = { raw ->
+                        isDraggingBass = true
+                        localBassBoost = raw.toInt().coerceIn(0, 1000)
+                        if (!selectedPresetId.equals("CUSTOM", ignoreCase = true)) {
+                            selectedPresetId = "CUSTOM"
+                            onPresetChange("CUSTOM")
+                        }
+                    },
+                    onValueChangeFinished = {
+                        isDraggingBass = false
+                        onBassBoostChange(localBassBoost)
                     },
                     valueRange = 0f..1000f,
                     colors = SliderDefaults.colors(
                         thumbColor = primaryCol,
                         activeTrackColor = primaryCol,
-                        inactiveTrackColor = BentoCardDarkPurple
+                        inactiveTrackColor = inactiveRailColor
                     )
                 )
             }
 
-            // 3D Virtualizer Card
             Column(
                 modifier = Modifier
                     .weight(1f)
@@ -513,36 +675,52 @@ fun EqualizerVisualizer(
                     horizontalArrangement = Arrangement.SpaceBetween,
                     verticalAlignment = Alignment.CenterVertically
                 ) {
-                    Row(verticalAlignment = Alignment.CenterVertically) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        modifier = Modifier.weight(1f, fill = false)
+                    ) {
                         Icon(
                             imageVector = Icons.Default.SurroundSound,
                             contentDescription = null,
-                            tint = cyanCol,
+                            tint = secondaryCol,
                             modifier = Modifier.size(16.dp)
                         )
                         Spacer(modifier = Modifier.width(6.dp))
-                        Text("3D Surround", fontSize = 12.sp, fontWeight = FontWeight.Bold, color = BentoTextPrimary)
+                        Text(
+                            "3D Surround",
+                            fontSize = 12.sp,
+                            fontWeight = FontWeight.Bold,
+                            color = BentoTextPrimary,
+                            maxLines = 1
+                        )
                     }
                     Text(
-                        text = "${(virtualizerStrength / 10)}%",
+                        text = "${(localVirtualizer / 10)}%",
                         fontSize = 11.sp,
                         fontWeight = FontWeight.Bold,
-                        color = cyanCol
+                        color = secondaryCol
                     )
                 }
 
                 Slider(
-                    value = virtualizerStrength.toFloat(),
-                    onValueChange = {
-                        onVirtualizerChange(it.toInt())
-                        selectedPresetId = "CUSTOM"
-                        onPresetChange("CUSTOM")
+                    value = localVirtualizer.toFloat(),
+                    onValueChange = { raw ->
+                        isDraggingVirtualizer = true
+                        localVirtualizer = raw.toInt().coerceIn(0, 1000)
+                        if (!selectedPresetId.equals("CUSTOM", ignoreCase = true)) {
+                            selectedPresetId = "CUSTOM"
+                            onPresetChange("CUSTOM")
+                        }
+                    },
+                    onValueChangeFinished = {
+                        isDraggingVirtualizer = false
+                        onVirtualizerChange(localVirtualizer)
                     },
                     valueRange = 0f..1000f,
                     colors = SliderDefaults.colors(
-                        thumbColor = cyanCol,
-                        activeTrackColor = cyanCol,
-                        inactiveTrackColor = BentoCardDarkPurple
+                        thumbColor = secondaryCol,
+                        activeTrackColor = secondaryCol,
+                        inactiveTrackColor = inactiveRailColor
                     )
                 )
             }

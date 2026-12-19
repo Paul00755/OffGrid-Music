@@ -151,7 +151,16 @@ fun PreviousQueuesScreen(
         }.toMap()
     }
 
-    var expandedSlots by remember { mutableStateOf(initialExpandedSlots) }
+    var selectedSlotIndex by remember(slotsMap.keys.toList()) {
+        mutableIntStateOf(
+            when {
+                0 in slotsMap -> 0
+                slotsMap.isNotEmpty() -> slotsMap.keys.min()
+                else -> 0
+            }
+        )
+    }
+    var expandedSlots by remember { mutableStateOf(setOf(0, 1, 2, 3)) }
     var restorePromptSnapshot by remember { mutableStateOf<PreviousQueueSnapshot?>(null) }
     var makePlaylistSnapshot by remember { mutableStateOf<PreviousQueueSnapshot?>(null) }
     var makePlaylistName by remember { mutableStateOf("") }
@@ -204,46 +213,17 @@ fun PreviousQueuesScreen(
         m3uExportLauncher.launch("PreviousQueue_${snapshot.slot.letter}_$timestamp.m3u")
     }
 
-    // Build flat LazyColumn index map so FastScrollbar & quick-jump chips scroll accurately
-    val slotLazyStartIndices = remember(slotsMap, expandedSlots) {
-        val map = mutableMapOf<Int, Int>()
-        var cursor = 0
-        if (previousQueues.isNotEmpty()) {
-            cursor += 1 // quick jump header
-        }
-        PreviousQueueSlot.entries.forEach { slot ->
-            map[slot.slotIndex] = cursor
-            cursor += 1 // slot card header
-            val snap = slotsMap[slot.slotIndex]
-            if (snap != null && slot.slotIndex in expandedSlots) {
-                cursor += snap.tracks.size
-            }
-        }
-        map
+    // Keep scrollbar metrics scoped strictly to the currently selected queue sheet (A, B, C, or D)
+    val activeSlotSnapshot = slotsMap[selectedSlotIndex]
+    val totalListItems = remember(activeSlotSnapshot) {
+        1 /* filter chip row */ + 1 /* header or empty card */ + (activeSlotSnapshot?.tracks?.size ?: 0)
     }
 
-    val totalListItems = remember(slotsMap, expandedSlots, previousQueues.isNotEmpty()) {
-        var count = if (previousQueues.isNotEmpty()) 1 else 0
-        PreviousQueueSlot.entries.forEach { slot ->
-            count += 1
-            val snap = slotsMap[slot.slotIndex]
-            if (snap != null && slot.slotIndex in expandedSlots) {
-                count += snap.tracks.size
-            }
-        }
-        count
-    }
-
-    val scrollbarLabelProvider: ((Int) -> String?)? = remember(slotLazyStartIndices, previousQueues) {
-        if (previousQueues.isEmpty()) null
-        else {
-            { index: Int ->
-                val activeSlot = PreviousQueueSlot.entries.lastOrNull { slot ->
-                    val startIdx = slotLazyStartIndices[slot.slotIndex] ?: Int.MAX_VALUE
-                    index >= startIdx
-                }
-                activeSlot?.let { "Queue ${it.letter}" }
-            }
+    val scrollbarLabelProvider: ((Int) -> String?)? = remember(selectedSlotIndex, activeSlotSnapshot) {
+        if (activeSlotSnapshot == null || activeSlotSnapshot.tracks.isEmpty()) null
+        else { index: Int ->
+            val trackIdx = (index - 2).coerceIn(0, activeSlotSnapshot.tracks.lastIndex)
+            "Queue ${activeSlotSnapshot.slot.letter} • #${trackIdx + 1}"
         }
     }
 
@@ -311,26 +291,15 @@ fun PreviousQueuesScreen(
                     }
                 },
                 actions = {
-                    if (previousQueues.isNotEmpty()) {
-                        val allPopulatedExpanded = slotsMap.keys.all { it in expandedSlots }
-                        TextButton(
-                            onClick = {
-                                HapticUtils.performClickHaptic(context)
-                                expandedSlots = if (allPopulatedExpanded) {
-                                    emptySet()
-                                } else {
-                                    slotsMap.keys
-                                }
-                            },
-                            modifier = Modifier.testTag("previous_queues_expand_all_btn")
-                        ) {
-                            Text(
-                                text = if (allPopulatedExpanded) "Collapse All" else "Expand All",
-                                fontSize = 12.sp,
-                                fontWeight = FontWeight.SemiBold,
-                                color = BentoPrimary
-                            )
-                        }
+                    val activeSnap = slotsMap[selectedSlotIndex]
+                    if (activeSnap != null) {
+                        Text(
+                            text = "${activeSnap.totalCount} track${if (activeSnap.totalCount == 1) "" else "s"}",
+                            fontSize = 12.sp,
+                            fontWeight = FontWeight.SemiBold,
+                            color = BentoPrimary,
+                            modifier = Modifier.padding(end = 12.dp)
+                        )
                     }
                 },
                 colors = TopAppBarDefaults.topAppBarColors(
@@ -417,28 +386,29 @@ fun PreviousQueuesScreen(
                                 items(PreviousQueueSlot.entries, key = { it.name }) { slot ->
                                     val snap = slotsMap[slot.slotIndex]
                                     val isPopulated = snap != null
-                                    val isExpanded = slot.slotIndex in expandedSlots
+                                    val isSelected = slot.slotIndex == selectedSlotIndex
                                     Surface(
                                         onClick = {
                                             HapticUtils.performClickHaptic(context)
-                                            if (isPopulated) {
-                                                expandedSlots = expandedSlots + slot.slotIndex
-                                                val targetIdx = slotLazyStartIndices[slot.slotIndex] ?: 0
-                                                coroutineScope.launch {
-                                                    listState.animateScrollToItem(targetIdx)
-                                                }
+                                            selectedSlotIndex = slot.slotIndex
+                                            expandedSlots = expandedSlots + slot.slotIndex
+                                            coroutineScope.launch {
+                                                listState.scrollToItem(0)
                                             }
                                         },
-                                        enabled = isPopulated,
                                         shape = RoundedCornerShape(14.dp),
                                         color = when {
-                                            !isPopulated -> BentoCardSurface.copy(alpha = 0.5f)
-                                            isExpanded -> BentoPrimary
+                                            isSelected -> BentoPrimary
+                                            !isPopulated -> BentoCardSurface.copy(alpha = 0.55f)
                                             else -> BentoCardSurface
                                         },
                                         border = BorderStroke(
                                             1.dp,
-                                            if (isPopulated) BentoPrimary.copy(alpha = 0.45f) else BentoBorder.copy(alpha = 0.25f)
+                                            when {
+                                                isSelected -> BentoPrimary
+                                                isPopulated -> BentoPrimary.copy(alpha = 0.45f)
+                                                else -> BentoBorder.copy(alpha = 0.25f)
+                                            }
                                         ),
                                         modifier = Modifier.testTag("slot_jump_chip_${slot.letter}")
                                     ) {
@@ -452,8 +422,8 @@ fun PreviousQueuesScreen(
                                                 fontSize = 12.5.sp,
                                                 fontWeight = FontWeight.Bold,
                                                 color = when {
+                                                    isSelected -> BentoOnPrimary
                                                     !isPopulated -> BentoTextSubtle
-                                                    isExpanded -> BentoOnPrimary
                                                     else -> BentoTextPrimary
                                                 }
                                             )
@@ -462,7 +432,7 @@ fun PreviousQueuesScreen(
                                                     text = "${snap.totalCount}",
                                                     fontSize = 11.sp,
                                                     fontWeight = FontWeight.SemiBold,
-                                                    color = if (isExpanded) BentoOnPrimary.copy(alpha = 0.85f) else BentoPrimary
+                                                    color = if (isSelected) BentoOnPrimary.copy(alpha = 0.85f) else BentoPrimary
                                                 )
                                             }
                                         }
@@ -471,26 +441,21 @@ fun PreviousQueuesScreen(
                             }
                         }
 
-                        PreviousQueueSlot.entries.forEach { slot ->
+                        // Filter-sheet behavior: render ONLY the currently selected Queue (A, B, C, or D)
+                        run {
+                            val slot = PreviousQueueSlot.fromSlotIndex(selectedSlotIndex)
                             val snapshot = slotsMap[slot.slotIndex]
                             if (snapshot == null) {
                                 item(key = "pq_empty_slot_${slot.letter}", contentType = "empty_slot") {
                                     EmptyPreviousQueueSlotCard(slot = slot)
                                 }
                             } else {
-                                val isExpanded = slot.slotIndex in expandedSlots
+                                val isExpanded = true
                                 item(key = "pq_header_${snapshot.id}_${slot.letter}", contentType = "queue_header") {
                                     PreviousQueueSlotHeaderCard(
                                         snapshot = snapshot,
                                         isExpanded = isExpanded,
-                                        onToggleExpand = {
-                                            HapticUtils.performClickHaptic(context)
-                                            expandedSlots = if (isExpanded) {
-                                                expandedSlots - slot.slotIndex
-                                            } else {
-                                                expandedSlots + slot.slotIndex
-                                            }
-                                        },
+                                        onToggleExpand = {},
                                         onRestoreClick = {
                                             HapticUtils.performClickHaptic(context)
                                             restorePromptSnapshot = snapshot

@@ -348,6 +348,7 @@ fun AdaptiveDialogWindow(
 
         BoxWithConstraints(
             modifier = Modifier
+                .fillMaxWidth()
                 .navigationBarsPadding()
                 .imePadding(),
             contentAlignment = Alignment.Center
@@ -395,6 +396,7 @@ fun AdaptiveDialogWindow(
             CompositionLocalProvider(LocalAdaptiveMetrics provides dialogMetrics) {
                 Box(
                     modifier = Modifier
+                        .fillMaxWidth()
                         .padding(
                             horizontal = dialogMetrics.dialogOuterPadding,
                             vertical = if (dialogMetrics.isShortScreen || dialogMetrics.isLandscape || dialogMetrics.isImeVisible) 8.dp else 16.dp

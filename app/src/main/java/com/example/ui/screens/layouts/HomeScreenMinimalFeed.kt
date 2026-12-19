@@ -133,7 +133,7 @@ fun HomeScreenMinimalFeed(
                             Spacer(modifier = Modifier.width(6.dp))
                             Column {
                                 Text(
-                                    text = "MINIMAL STREAM",
+                                    text = "Welcome",
                                     fontSize = 9.5.sp,
                                     fontWeight = FontWeight.ExtraBold,
                                     color = BentoPrimary,
@@ -189,64 +189,6 @@ fun HomeScreenMinimalFeed(
                 }
             }
 
-            item(key = "minimal_previous_queues_action", contentType = "previous_queues_action") {
-                Column(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .clickable(onClick = onOpenPreviousQueues)
-                        .testTag("home_minimal_previous_queues_btn")
-                ) {
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .padding(horizontal = 20.dp, vertical = 14.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(12.dp)
-                    ) {
-                        Icon(
-                            imageVector = Icons.AutoMirrored.Filled.QueueMusic,
-                            contentDescription = "Previous Queues",
-                            tint = BentoPrimary,
-                            modifier = Modifier.size(22.dp)
-                        )
-                        Column(modifier = Modifier.weight(1f)) {
-                            Text(
-                                text = "Previous Queues",
-                                style = MaterialTheme.typography.titleSmall,
-                                fontWeight = FontWeight.SemiBold,
-                                color = BentoTextPrimary,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis
-                            )
-                            Text(
-                                text = if (previousQueuesCount > 0) {
-                                    "$previousQueuesCount of 4 slots • Resume, playlist or M3U"
-                                } else {
-                                    "Queues A–D • Restore, playlist or export"
-                                },
-                                style = MaterialTheme.typography.bodySmall,
-                                color = BentoTextSecondary,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis
-                            )
-                        }
-                        Text(
-                            text = if (previousQueuesCount > 0) "$previousQueuesCount/4" else "A–D",
-                            style = MaterialTheme.typography.labelMedium,
-                            fontWeight = FontWeight.Bold,
-                            color = BentoPrimary
-                        )
-                        Icon(
-                            imageVector = Icons.AutoMirrored.Filled.KeyboardArrowRight,
-                            contentDescription = null,
-                            tint = BentoTextSecondary,
-                            modifier = Modifier.size(18.dp)
-                        )
-                    }
-                    HorizontalDivider(thickness = 0.5.dp, color = BentoBorder.copy(alpha = 0.5f))
-                }
-            }
-
             // 2. Authoritative Dynamic Home Sections with Frameless Minimal Stream Styling
             renderHomeFeedSections(
                 homeSections = homeSections,
@@ -290,7 +232,9 @@ fun HomeScreenMinimalFeed(
                 onGoToAlbum = onGoToAlbum,
                 onGoToArtist = onGoToArtist,
                 onOpenAlbum = onOpenAlbum,
-                onOpenArtist = onOpenArtist
+                onOpenArtist = onOpenArtist,
+                onOpenPreviousQueues = onOpenPreviousQueues,
+                previousQueuesCount = previousQueuesCount
             )
         }
     }

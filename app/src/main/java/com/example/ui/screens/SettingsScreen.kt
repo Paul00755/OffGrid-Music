@@ -75,6 +75,13 @@ data class DoubleToneGradientControl(
 
 val LocalDoubleToneGradientControl = staticCompositionLocalOf { DoubleToneGradientControl() }
 
+data class AutoFetchLyricsControl(
+    val enabled: Boolean = true,
+    val onSetEnabled: (Boolean) -> Unit = {}
+)
+
+val LocalAutoFetchLyricsControl = staticCompositionLocalOf { AutoFetchLyricsControl() }
+
 data class NormalizeAudioUiState(
     val enabled: Boolean = false,
     val onSetEnabled: (Boolean) -> Unit = {},
@@ -85,6 +92,58 @@ data class NormalizeAudioUiState(
     val voiceBoostAutoDisabledMessage: String? = null,
     val onDismissVoiceBoostAutoDisabledMessage: () -> Unit = {}
 )
+
+internal data class SettingsDeepLinkTarget(
+    val section: SettingsSection,
+    val itemIndex: Int = 0,
+    val highlightKey: String? = null
+)
+
+/**
+ * Resolves a sidebar/deep-link target token to its Settings section, exact LazyColumn item index
+ * inside that section's sub-screen (where index 0 is the sub-screen header), and highlight key.
+ */
+internal fun resolveSettingsTarget(rawTarget: String?): SettingsDeepLinkTarget {
+    val key = rawTarget?.trim()?.uppercase().orEmpty()
+    return when (key) {
+        "AUDIO" -> SettingsDeepLinkTarget(SettingsSection.AUDIO, 0, "SECTION_AUDIO")
+        "VOLUME", "NORMALIZE" -> SettingsDeepLinkTarget(SettingsSection.AUDIO, 2, "VOLUME")
+        "BALANCE", "STEREO_BALANCE" -> SettingsDeepLinkTarget(SettingsSection.AUDIO, 3, "BALANCE")
+        "EQUALIZER", "EQ" -> SettingsDeepLinkTarget(SettingsSection.AUDIO, 4, "EQUALIZER")
+        "AI_LYRICS", "LYRICS_AI", "TRANSCRIBE" -> SettingsDeepLinkTarget(SettingsSection.AUDIO, 5, "AI_LYRICS")
+
+        "UI", "LAYOUT_STUDIO" -> SettingsDeepLinkTarget(SettingsSection.UI, 0, "SECTION_UI")
+        "THEME", "THEME_COLORS", "DARK_MODE" -> SettingsDeepLinkTarget(SettingsSection.UI, 2, "THEME")
+        "NOW_PLAYING" -> SettingsDeepLinkTarget(SettingsSection.UI, 3, "NOW_PLAYING")
+        "REFRESH_RATE" -> SettingsDeepLinkTarget(SettingsSection.UI, 4, "REFRESH_RATE")
+        "MINI_PLAYER" -> SettingsDeepLinkTarget(SettingsSection.UI, 5, "MINI_PLAYER")
+
+        "HOME", "FEED" -> SettingsDeepLinkTarget(SettingsSection.HOME_FEED, 0, "SECTION_HOME_FEED")
+        "BOTTOM_NAV" -> SettingsDeepLinkTarget(SettingsSection.HOME_FEED, 2, "BOTTOM_NAV")
+
+        "PLAYBACK" -> SettingsDeepLinkTarget(SettingsSection.PLAYBACK, 0, "SECTION_PLAYBACK")
+        "TIMER", "SLEEP_TIMER" -> SettingsDeepLinkTarget(SettingsSection.PLAYBACK, 1, "SLEEP_TIMER")
+        "AUTOMATION" -> SettingsDeepLinkTarget(SettingsSection.PLAYBACK, 2, "AUTOMATION")
+        "CONTROLS" -> SettingsDeepLinkTarget(SettingsSection.PLAYBACK, 3, "CONTROLS")
+        "QUEUE" -> SettingsDeepLinkTarget(SettingsSection.PLAYBACK, 4, "QUEUE")
+
+        "CACHE", "STORAGE" -> SettingsDeepLinkTarget(SettingsSection.CACHE, 2, "SECTION_CACHE")
+        "DATABASE" -> SettingsDeepLinkTarget(SettingsSection.CACHE, 3, "DATABASE")
+
+        "LIBRARY" -> SettingsDeepLinkTarget(SettingsSection.LIBRARY, 0, "SECTION_LIBRARY")
+        "FILTER" -> SettingsDeepLinkTarget(SettingsSection.LIBRARY, 2, "FILTER")
+        "FOLDERS" -> SettingsDeepLinkTarget(SettingsSection.LIBRARY, 3, "FOLDERS")
+
+        "OTHER", "PRIVACY" -> SettingsDeepLinkTarget(SettingsSection.OTHER, 0, "SECTION_OTHER")
+        "UPDATES" -> SettingsDeepLinkTarget(SettingsSection.OTHER, 2, "UPDATES")
+        "FAQ" -> SettingsDeepLinkTarget(SettingsSection.OTHER, 3, "FAQ")
+        "RESET" -> SettingsDeepLinkTarget(SettingsSection.OTHER, 4, "RESET")
+
+        "CLOUD", "SYNC", "CLOUD_SYNC", "ACCOUNT" -> SettingsDeepLinkTarget(SettingsSection.CLOUD_SYNC, 2, "SECTION_CLOUD_SYNC")
+        "SUPPORT", "SUPPORT_DEVELOPER", "COFFEE", "DONATE" -> SettingsDeepLinkTarget(SettingsSection.SUPPORT_DEVELOPER, 0, "SECTION_SUPPORT_DEVELOPER")
+        else -> SettingsDeepLinkTarget(SettingsSection.ALL, 0, null)
+    }
+}
 
 val LocalNormalizeAudioUiState = staticCompositionLocalOf { NormalizeAudioUiState() }
 
@@ -642,19 +701,24 @@ fun HomeScreenSectionsManagerCard(
                                             )
                                         }
 
+                                        val canHideSection = activeDescriptors.size > 4
                                         IconButton(
                                             onClick = {
                                                 HapticUtils.performClickHaptic(context)
-                                                val updatedKeys = activeDescriptors.map { it.key }.toMutableList()
-                                                updatedKeys.removeAt(index)
-                                                onUpdateSections(updatedKeys)
+                                                if (activeDescriptors.size <= 4) {
+                                                    android.widget.Toast.makeText(context, "Keep at least 4 sections active on Home feed", android.widget.Toast.LENGTH_SHORT).show()
+                                                } else {
+                                                    val updatedKeys = activeDescriptors.map { it.key }.toMutableList()
+                                                    updatedKeys.removeAt(index)
+                                                    onUpdateSections(updatedKeys)
+                                                }
                                             },
                                             modifier = Modifier.size(34.dp)
                                         ) {
                                             Icon(
                                                 imageVector = Icons.Default.VisibilityOff,
-                                                contentDescription = "Hide Section",
-                                                tint = BentoError.copy(alpha = 0.85f),
+                                                contentDescription = if (canHideSection) "Hide Section" else "Keep at least 4 sections active",
+                                                tint = if (canHideSection) BentoError.copy(alpha = 0.85f) else BentoTextSubtle.copy(alpha = 0.35f),
                                                 modifier = Modifier.size(16.dp)
                                             )
                                         }
@@ -1013,20 +1077,7 @@ fun SettingsScreen(
     var searchQuery by remember { mutableStateOf("") }
     var highlightedSettingKey by remember { mutableStateOf<String?>(null) }
     var selectedSection by remember {
-        mutableStateOf(
-            when (initialTargetSection?.uppercase()) {
-                "AUDIO", "EQUALIZER", "EQ" -> SettingsSection.AUDIO
-                "UI", "THEME", "REFRESH_RATE" -> SettingsSection.UI
-                "HOME", "FEED" -> SettingsSection.HOME_FEED
-                "CACHE", "STORAGE" -> SettingsSection.CACHE
-                "PLAYBACK", "TIMER", "SLEEP_TIMER" -> SettingsSection.PLAYBACK
-                "LIBRARY", "FOLDERS" -> SettingsSection.LIBRARY
-                "OTHER", "PRIVACY", "FAQ" -> SettingsSection.OTHER
-                "CLOUD", "SYNC", "CLOUD_SYNC", "ACCOUNT" -> SettingsSection.CLOUD_SYNC
-                "SUPPORT", "SUPPORT_DEVELOPER", "COFFEE", "DONATE" -> SettingsSection.SUPPORT_DEVELOPER
-                else -> SettingsSection.ALL
-            }
-        )
+        mutableStateOf(resolveSettingsTarget(initialTargetSection).section)
     }
 
     val tabHistory = remember { mutableStateListOf<SettingsSection>() }
@@ -1111,48 +1162,39 @@ fun SettingsScreen(
     }
     val activeListState = if (selectedSection == SettingsSection.ALL && !isSearching) hubListState else subScreenListState
 
+    var pendingTargetScrollIndex by remember { mutableStateOf<Int?>(null) }
+
     LaunchedEffect(initialTargetSection) {
         val rawTarget = initialTargetSection?.trim()?.uppercase()
         if (!rawTarget.isNullOrEmpty()) {
             searchQuery = ""
-            val targetSection = when (rawTarget) {
-                "AUDIO", "EQUALIZER", "EQ" -> SettingsSection.AUDIO
-                "UI", "THEME", "REFRESH_RATE" -> SettingsSection.UI
-                "HOME", "FEED" -> SettingsSection.HOME_FEED
-                "CACHE", "STORAGE" -> SettingsSection.CACHE
-                "PLAYBACK", "TIMER", "SLEEP_TIMER" -> SettingsSection.PLAYBACK
-                "LIBRARY", "FOLDERS" -> SettingsSection.LIBRARY
-                "OTHER", "PRIVACY", "FAQ" -> SettingsSection.OTHER
-                "CLOUD", "SYNC", "CLOUD_SYNC", "ACCOUNT" -> SettingsSection.CLOUD_SYNC
-                "SUPPORT", "SUPPORT_DEVELOPER", "COFFEE", "DONATE" -> SettingsSection.SUPPORT_DEVELOPER
-                else -> SettingsSection.ALL
-            }
+            val resolved = resolveSettingsTarget(rawTarget)
             if (rawTarget == "FAQ") {
                 showFaqScreen = true
             }
-            if (targetSection != SettingsSection.ALL && selectedSection != targetSection) {
-                selectedSection = targetSection
+            if (resolved.section != SettingsSection.ALL && selectedSection != resolved.section) {
+                selectedSection = resolved.section
             }
-            val highlightKey = when (rawTarget) {
-                "SLEEP_TIMER", "TIMER" -> "SLEEP_TIMER"
-                "EQUALIZER", "EQ" -> "EQUALIZER"
-                "REFRESH_RATE" -> "REFRESH_RATE"
-                else -> if (targetSection != SettingsSection.ALL) "SECTION_${targetSection.name}" else null
-            }
-            highlightedSettingKey = highlightKey
-            if (targetSection != SettingsSection.ALL) {
-                try {
-                    activeListState.scrollToItem(0)
-                } catch (_: Exception) {}
-            }
-            if (highlightKey != null) {
-                kotlinx.coroutines.delay(1350L)
-                if (highlightedSettingKey == highlightKey) {
+            highlightedSettingKey = resolved.highlightKey
+            pendingTargetScrollIndex = if (resolved.section != SettingsSection.ALL) resolved.itemIndex else null
+            if (resolved.highlightKey != null) {
+                kotlinx.coroutines.delay(1450L)
+                if (highlightedSettingKey == resolved.highlightKey) {
                     highlightedSettingKey = null
                 }
             }
             onTargetSectionConsumed()
         }
+    }
+
+    LaunchedEffect(selectedSection, isSearching, pendingTargetScrollIndex) {
+        val targetIdx = pendingTargetScrollIndex ?: return@LaunchedEffect
+        if (isSearching || selectedSection == SettingsSection.ALL) return@LaunchedEffect
+        androidx.compose.runtime.withFrameNanos { }
+        try {
+            subScreenListState.scrollToItem(targetIdx.coerceAtLeast(0))
+        } catch (_: Exception) {}
+        pendingTargetScrollIndex = null
     }
 
     // Folder picker launcher
@@ -1901,7 +1943,8 @@ fun SettingsScreen(
             val matchAudioTranscribe = matchesSettingsTokens(
                 searchTokens,
                 "transcribe", "translate", "gemini", "api key", "find api key", "add api key", "how do i add", "aistudio",
-                "tamil", "tanglish", "hindi", "malayalam", "lyrics translation", "ai lyrics", "internet", "online", "mobile data"
+                "tamil", "tanglish", "hindi", "malayalam", "lyrics translation", "ai lyrics", "internet", "online", "mobile data",
+                "auto fetch", "auto-fetch", "autofetch", "fetch lyrics", "save data", "data saver", "offline lyrics"
             )
             val matchAudioBalance = matchesSettingsTokens(
                 searchTokens,
@@ -2718,15 +2761,13 @@ fun SettingsScreen(
                     }
                 }
 
-                // Group 1C: Stereo Balance & Master Equalizer
-                val showAudioEq = !isSearching || broadAudioMatch || matchAudioBalance || matchAudioEqualizer
-                if (showAudioEq) {
-                    item(key = "settings_audio_eq_card") {
+                // Group 1C: Stereo Channel Balance
+                if (!isSearching || matchAudioBalance || broadAudioMatch) {
+                    item(key = "settings_audio_balance_card") {
                         Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                            SettingsSubGroupLabel(title = "STEREO & EQUALIZER")
+                            SettingsSubGroupLabel(title = "STEREO BALANCE")
                             SettingsCardContainer(accentGlow = BentoPrimary) {
-                                if (!isSearching || matchAudioBalance || broadAudioMatch) {
-                                    Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
                                         Row(
                                             modifier = Modifier.fillMaxWidth(),
                                             horizontalArrangement = Arrangement.SpaceBetween,
@@ -2849,38 +2890,107 @@ fun SettingsScreen(
                                             }
                                         }
                                     }
-                                    if (!isSearching || broadAudioMatch) SettingsDivider()
-                                }
-
-                                if (!isSearching || matchAudioEqualizer || broadAudioMatch) {
-                                    SettingsHighlightWrap(isHighlighted = highlightedSettingKey == "EQUALIZER") {
-                                        EqualizerVisualizer(
-                                            currentPreset = equalizerPreset,
-                                            customBands = customEqBands,
-                                            bassBoostStrength = customBassBoost,
-                                            virtualizerStrength = customVirtualizer,
-                                            onPresetChange = onSetEqualizerPreset,
-                                            onBandsChange = onSetCustomEqBands,
-                                            onBassBoostChange = onSetCustomBassBoost,
-                                            onVirtualizerChange = onSetCustomVirtualizer
-                                        )
-                                    }
-                                }
                             }
                         }
                     }
                 }
 
-                // Group 1D: AI Lyrics Transcription & Translation
+                // Group 1D: Master Audio Equalizer (standalone item for pixel-accurate sidebar deep-linking)
+                if (!isSearching || matchAudioEqualizer || broadAudioMatch) {
+                    item(key = "settings_audio_eq_card") {
+                        SettingsHighlightWrap(isHighlighted = highlightedSettingKey == "EQUALIZER") {
+                            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                                SettingsSubGroupLabel(title = "EQUALIZER & SOUND FX")
+                                EqualizerVisualizer(
+                                    currentPreset = equalizerPreset,
+                                    customBands = customEqBands,
+                                    bassBoostStrength = customBassBoost,
+                                    virtualizerStrength = customVirtualizer,
+                                    onPresetChange = onSetEqualizerPreset,
+                                    onBandsChange = onSetCustomEqBands,
+                                    onBassBoostChange = onSetCustomBassBoost,
+                                    onVirtualizerChange = onSetCustomVirtualizer
+                                )
+                            }
+                        }
+                    }
+                }
+
+                // Group 1D: Lyrics Online Auto-Fetch & AI Transcription/Translation
                 if (!isSearching || matchAudioTranscribe || broadAudioMatch) {
                     item(key = "settings_audio_ai_lyrics_card") {
+                        val autoFetchLyricsControl = LocalAutoFetchLyricsControl.current
                         Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                            SettingsSubGroupLabel(title = "AI LYRICS TRANSCRIPTION & TRANSLATION")
+                            SettingsSubGroupLabel(title = "LYRICS & AI TRANSCRIPTION")
                             SettingsCardContainer(accentGlow = BentoPrimary) {
                                 Column(
                                     modifier = Modifier.fillMaxWidth(),
                                     verticalArrangement = Arrangement.spacedBy(12.dp)
                                 ) {
+                                    Row(
+                                        modifier = Modifier.fillMaxWidth(),
+                                        horizontalArrangement = Arrangement.SpaceBetween,
+                                        verticalAlignment = Alignment.CenterVertically
+                                    ) {
+                                        Row(
+                                            modifier = Modifier
+                                                .weight(1f)
+                                                .padding(end = 10.dp),
+                                            verticalAlignment = Alignment.CenterVertically,
+                                            horizontalArrangement = Arrangement.spacedBy(10.dp)
+                                        ) {
+                                            Box(
+                                                modifier = Modifier
+                                                    .size(32.dp)
+                                                    .clip(RoundedCornerShape(8.dp))
+                                                    .background(BentoPrimary.copy(alpha = 0.15f)),
+                                                contentAlignment = Alignment.Center
+                                            ) {
+                                                Icon(
+                                                    Icons.Default.CloudDownload,
+                                                    contentDescription = null,
+                                                    tint = BentoPrimary,
+                                                    modifier = Modifier.size(16.dp)
+                                                )
+                                            }
+                                            Column {
+                                                Text(
+                                                    text = "Auto-Fetch Lyrics Online",
+                                                    fontSize = 14.5.sp,
+                                                    fontWeight = FontWeight.SemiBold,
+                                                    color = BentoTextPrimary
+                                                )
+                                                Text(
+                                                    text = if (autoFetchLyricsControl.enabled) {
+                                                        "ON by default — automatically looks up lyrics online when no local lyrics are found"
+                                                    } else {
+                                                        "OFF — skips automatic online lookups to save data (local .lrc & manual search still work)"
+                                                    },
+                                                    fontSize = 11.5.sp,
+                                                    color = BentoTextSecondary,
+                                                    lineHeight = 15.sp
+                                                )
+                                            }
+                                        }
+
+                                        Switch(
+                                            checked = autoFetchLyricsControl.enabled,
+                                            onCheckedChange = { enable ->
+                                                HapticUtils.performClickHaptic(context)
+                                                autoFetchLyricsControl.onSetEnabled(enable)
+                                            },
+                                            modifier = Modifier.testTag("switch_auto_fetch_lyrics"),
+                                            colors = SwitchDefaults.colors(
+                                                checkedThumbColor = BentoOnPrimary,
+                                                checkedTrackColor = BentoPrimary,
+                                                uncheckedThumbColor = BentoTextSubtle,
+                                                uncheckedTrackColor = BentoBorder
+                                            )
+                                        )
+                                    }
+
+                                    SettingsDivider()
+
                                     Row(
                                         modifier = Modifier.fillMaxWidth(),
                                         horizontalArrangement = Arrangement.SpaceBetween,

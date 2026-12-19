@@ -2540,12 +2540,13 @@ object WidgetUpdateManager {
                     actualWidgetHeightDp = measuredHDp,
                     surroundingSampleText = sampleContext
                 )
-                val bgBmp = WidgetBitmapRenderer.renderCardBackground(
+                val bgBmp = WidgetBitmapRenderer.renderLyricsGradientBackground(
                     context = context,
                     widthPx = wPx,
                     heightPx = hPx,
                     cornerRadiusDp = 22f,
-                    bgColor = cardBgColor,
+                    accentColor = themeColors.accentColor,
+                    isLightTheme = isLight,
                     borderColor = cardBorderColor
                 )
 

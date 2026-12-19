@@ -803,6 +803,35 @@ class LyricsFetcher(
             }
         }
 
+        // Respect user's Auto-Fetch Lyrics Online setting (ON by default).
+        // When OFF, skip all automatic network requests while keeping local cache, .lrc, embedded tags,
+        // and explicit manual search / forceRefresh fully functional.
+        if (!forceRefresh && context != null) {
+            val autoFetchEnabled = try {
+                com.example.data.local.UserPreferencesRepository.getInstance(context).getAutoFetchLyricsEnabledSync()
+            } catch (_: Throwable) {
+                true
+            }
+            if (!autoFetchEnabled) {
+                if (!fallbackPlain.isNullOrBlank()) {
+                    return@withContext Lyrics(
+                        songId = song.id,
+                        plainLyrics = fallbackPlain,
+                        syncedLyricsJson = null,
+                        isCached = false,
+                        source = fallbackSource
+                    )
+                }
+                return@withContext Lyrics(
+                    songId = song.id,
+                    plainLyrics = null,
+                    syncedLyricsJson = null,
+                    isCached = false,
+                    source = "auto_fetch_disabled"
+                )
+            }
+        }
+
         val rawTitle = song.title.ifBlank { song.path.substringAfterLast('/').substringBeforeLast('.') }
         val cleanTitle = TagCleaner.cleanTitle(rawTitle, song.path.substringAfterLast('/'))
         val cleanArtist = TagCleaner.cleanArtist(song.artist).let { if (it.equals("Unknown Artist", ignoreCase = true)) "" else it }

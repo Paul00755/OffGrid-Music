@@ -176,9 +176,20 @@ fun SearchScreen(
         val playlists: List<Playlist> = emptyList()
     )
 
+    // Precompute canonical artist index ONCE per library update (never on every search keystroke!)
+    val cachedArtistNames by produceState(
+        initialValue = emptyList<String>(),
+        key1 = allSongs
+    ) {
+        value = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.Default) {
+            com.example.util.ArtistUtils.groupSongsByIndividualArtist(allSongs).keys.toList()
+        }
+    }
+
     fun computeSearchResults(
         songsSource: List<Song>,
         playlistsSource: List<Playlist>,
+        artistNamesSource: List<String>,
         q: String
     ): SearchComputedResults {
         if (q.isBlank()) return SearchComputedResults()
@@ -191,9 +202,7 @@ fun SearchScreen(
                 it.displayAlbum.contains(q, ignoreCase = true) ||
                 it.path.contains(q, ignoreCase = true)
         }
-        val matchedArtists = com.example.util.ArtistUtils.groupSongsByIndividualArtist(songsSource)
-            .keys
-            .filter { it.contains(q, ignoreCase = true) }
+        val matchedArtists = artistNamesSource.filter { it.contains(q, ignoreCase = true) }
         val matchedAlbums = songsSource.asSequence().map { it.displayAlbum }.distinct()
             .filter { it.contains(q, ignoreCase = true) }.toList()
         val matchedFolders = songsSource.asSequence().map { java.io.File(it.path).parent ?: "" }.distinct()
@@ -209,9 +218,9 @@ fun SearchScreen(
     }
 
     val searchComputed by produceState(
-        initialValue = remember { computeSearchResults(allSongs, playlists, query) },
+        initialValue = SearchComputedResults(),
         key1 = allSongs,
-        key2 = playlists,
+        key2 = Pair(playlists, cachedArtistNames),
         key3 = query
     ) {
         if (query.isBlank()) {
@@ -219,7 +228,12 @@ fun SearchScreen(
         } else {
             kotlinx.coroutines.delay(90L)
             val computed = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.Default) {
-                computeSearchResults(allSongs, playlists, query)
+                val artistsIndex = if (cachedArtistNames.isNotEmpty() || allSongs.isEmpty()) {
+                    cachedArtistNames
+                } else {
+                    com.example.util.ArtistUtils.groupSongsByIndividualArtist(allSongs).keys.toList()
+                }
+                computeSearchResults(allSongs, playlists, artistsIndex, query)
             }
             value = computed
         }

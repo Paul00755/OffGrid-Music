@@ -325,6 +325,119 @@ object WidgetBitmapRenderer {
     }
 
     @Synchronized
+    fun renderLyricsGradientBackground(
+        context: Context,
+        widthPx: Int,
+        heightPx: Int,
+        cornerRadiusDp: Float,
+        accentColor: Int,
+        isLightTheme: Boolean,
+        borderColor: Int
+    ): Bitmap {
+        val key = "lyrics_grad_bg_${widthPx}_${heightPx}_${cornerRadiusDp}_${accentColor}_${isLightTheme}_${borderColor}"
+        backgroundBitmapCache[key]?.let { if (!it.isRecycled) return it }
+
+        val safeW = widthPx.coerceAtLeast(1)
+        val safeH = heightPx.coerceAtLeast(1)
+        val density = getRenderDensity(context)
+        val radiusPx = (cornerRadiusDp * density).coerceAtMost(minOf(safeW, safeH) * 0.45f)
+
+        val bitmap = Bitmap.createBitmap(safeW, safeH, Bitmap.Config.ARGB_8888)
+        val canvas = Canvas(bitmap)
+        val paint = Paint(Paint.ANTI_ALIAS_FLAG)
+
+        val strokeWidth = 1.25f * density
+        val halfStroke = strokeWidth / 2f
+        val rect = RectF(halfStroke, halfStroke, safeW - halfStroke, safeH - halfStroke)
+
+        val ar = Color.red(accentColor)
+        val ag = Color.green(accentColor)
+        val ab = Color.blue(accentColor)
+
+        fun blend(baseR: Int, baseG: Int, baseB: Int, ratio: Float): Int {
+            val inv = 1f - ratio
+            return Color.rgb(
+                (baseR * inv + ar * ratio).toInt().coerceIn(0, 255),
+                (baseG * inv + ag * ratio).toInt().coerceIn(0, 255),
+                (baseB * inv + ab * ratio).toInt().coerceIn(0, 255)
+            )
+        }
+
+        val startColor: Int
+        val midColor: Int
+        val endColor: Int
+        val glowColor: Int
+        val secondaryGlowColor: Int
+        val effectiveBorderColor: Int
+
+        if (isLightTheme) {
+            // Luminous pearl-to-pastel diagonal wash harmonized with track accent while preserving dark text legibility
+            startColor = blend(252, 253, 255, 0.05f)
+            midColor = blend(244, 247, 252, 0.14f)
+            endColor = blend(234, 240, 250, 0.28f)
+            glowColor = Color.argb(58, ar, ag, ab)
+            secondaryGlowColor = Color.argb(34, (ar * 0.7f + 120 * 0.3f).toInt().coerceIn(0, 255), (ag * 0.7f + 140 * 0.3f).toInt().coerceIn(0, 255), (ab * 0.7f + 220 * 0.3f).toInt().coerceIn(0, 255))
+            effectiveBorderColor = Color.argb(
+                96,
+                (Color.red(borderColor) * 0.55f + ar * 0.45f).toInt().coerceIn(0, 255),
+                (Color.green(borderColor) * 0.55f + ag * 0.45f).toInt().coerceIn(0, 255),
+                (Color.blue(borderColor) * 0.55f + ab * 0.45f).toInt().coerceIn(0, 255)
+            )
+        } else {
+            // Deep obsidian-navy to rich jewel-tinted diagonal gradient for crisp white synced lyrics
+            startColor = blend(10, 13, 22, 0.10f)
+            midColor = blend(16, 20, 32, 0.20f)
+            endColor = blend(20, 24, 38, 0.34f)
+            glowColor = Color.argb(72, ar, ag, ab)
+            secondaryGlowColor = Color.argb(42, (ar * 0.65f + 60 * 0.35f).toInt().coerceIn(0, 255), (ag * 0.65f + 90 * 0.35f).toInt().coerceIn(0, 255), (ab * 0.65f + 180 * 0.35f).toInt().coerceIn(0, 255))
+            effectiveBorderColor = Color.argb(
+                105,
+                (ar * 0.48f + 180 * 0.52f).toInt().coerceIn(0, 255),
+                (ag * 0.48f + 190 * 0.52f).toInt().coerceIn(0, 255),
+                (ab * 0.48f + 210 * 0.52f).toInt().coerceIn(0, 255)
+            )
+        }
+
+        // Base diagonal gradient
+        paint.style = Paint.Style.FILL
+        paint.shader = LinearGradient(
+            0f, 0f, safeW.toFloat(), safeH.toFloat(),
+            intArrayOf(startColor, midColor, endColor),
+            floatArrayOf(0f, 0.52f, 1f),
+            Shader.TileMode.CLAMP
+        )
+        canvas.drawRoundRect(rect, radiusPx, radiusPx, paint)
+
+        // Subtle ambient radial bloom in upper-left behind artwork/header
+        val primaryRadius = maxOf(safeW, safeH) * 0.72f
+        paint.shader = RadialGradient(
+            safeW * 0.14f, safeH * 0.18f, primaryRadius,
+            glowColor, Color.TRANSPARENT,
+            Shader.TileMode.CLAMP
+        )
+        canvas.drawRoundRect(rect, radiusPx, radiusPx, paint)
+
+        // Secondary ambient glow in lower-right balancing the lyric stage
+        val secondaryRadius = maxOf(safeW, safeH) * 0.65f
+        paint.shader = RadialGradient(
+            safeW * 0.88f, safeH * 0.88f, secondaryRadius,
+            secondaryGlowColor, Color.TRANSPARENT,
+            Shader.TileMode.CLAMP
+        )
+        canvas.drawRoundRect(rect, radiusPx, radiusPx, paint)
+
+        // Crisp subtle perimeter stroke
+        paint.shader = null
+        paint.style = Paint.Style.STROKE
+        paint.strokeWidth = strokeWidth
+        paint.color = effectiveBorderColor
+        canvas.drawRoundRect(rect, radiusPx, radiusPx, paint)
+
+        backgroundBitmapCache[key] = bitmap
+        return bitmap
+    }
+
+    @Synchronized
     fun renderFullBleedArtworkBackground(
         context: Context,
         source: Bitmap?,

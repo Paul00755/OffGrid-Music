@@ -744,9 +744,14 @@ class PlaybackManager(
 
         override fun getDeviceInfo(): androidx.media3.common.DeviceInfo {
             return if (isCastPlaybackActive) {
+                val deviceId = com.example.cast.CastManager.activeInstance
+                    ?.sessionState?.value?.connectedDevice?.id
+                    ?.takeIf { it.isNotBlank() }
+                val routingId = if (deviceId != null) "offgrid_cast_$deviceId" else "offgrid_cast"
                 androidx.media3.common.DeviceInfo.Builder(androidx.media3.common.DeviceInfo.PLAYBACK_TYPE_REMOTE)
                     .setMinVolume(0)
                     .setMaxVolume(20)
+                    .setRoutingControllerId(routingId)
                     .build()
             } else {
                 super.getDeviceInfo()
@@ -791,7 +796,9 @@ class PlaybackManager(
         @Deprecated("Deprecated in Java")
         override fun increaseDeviceVolume() {
             if (isCastPlaybackActive) {
-                com.example.cast.CastManager.activeInstance?.adjustRemoteVolume(0.05f)
+                // Notification / Control Center volume slider must always control the casting device,
+                // never the phone media stream (even if hardware dual-volume target is switched to PHONE).
+                com.example.cast.CastManager.activeInstance?.adjustTvVolume(0.05f)
             } else {
                 @Suppress("DEPRECATION")
                 super.increaseDeviceVolume()
@@ -800,7 +807,7 @@ class PlaybackManager(
 
         override fun increaseDeviceVolume(flags: Int) {
             if (isCastPlaybackActive) {
-                com.example.cast.CastManager.activeInstance?.adjustRemoteVolume(0.05f)
+                com.example.cast.CastManager.activeInstance?.adjustTvVolume(0.05f)
             } else {
                 super.increaseDeviceVolume(flags)
             }
@@ -809,7 +816,7 @@ class PlaybackManager(
         @Deprecated("Deprecated in Java")
         override fun decreaseDeviceVolume() {
             if (isCastPlaybackActive) {
-                com.example.cast.CastManager.activeInstance?.adjustRemoteVolume(-0.05f)
+                com.example.cast.CastManager.activeInstance?.adjustTvVolume(-0.05f)
             } else {
                 @Suppress("DEPRECATION")
                 super.decreaseDeviceVolume()
@@ -818,7 +825,7 @@ class PlaybackManager(
 
         override fun decreaseDeviceVolume(flags: Int) {
             if (isCastPlaybackActive) {
-                com.example.cast.CastManager.activeInstance?.adjustRemoteVolume(-0.05f)
+                com.example.cast.CastManager.activeInstance?.adjustTvVolume(-0.05f)
             } else {
                 super.decreaseDeviceVolume(flags)
             }
@@ -7025,9 +7032,11 @@ class PlaybackManager(
                 val liveMeta = forwardingPlayer.mediaMetadata
                 for (listener in forwardingListeners) {
                     try {
+                        // Emit availableCommands before deviceInfo so Media3 creates VolumeProviderCompat
+                        // with VOLUME_CONTROL_ABSOLUTE immediately on the first Cast transition.
+                        listener.onAvailableCommandsChanged(availCmds)
                         listener.onDeviceInfoChanged(devInfo)
                         listener.onDeviceVolumeChanged(devVol, devMuted)
-                        listener.onAvailableCommandsChanged(availCmds)
                         listener.onMediaMetadataChanged(liveMeta)
                         listener.onPlayWhenReadyChanged(playing, Player.PLAY_WHEN_READY_CHANGE_REASON_USER_REQUEST)
                         listener.onPlaybackStateChanged(pbState)

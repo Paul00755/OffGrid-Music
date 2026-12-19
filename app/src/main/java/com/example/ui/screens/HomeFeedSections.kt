@@ -13,6 +13,7 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowForward
+import androidx.compose.material.icons.automirrored.filled.KeyboardArrowRight
 import androidx.compose.material.icons.automirrored.filled.QueueMusic
 import androidx.compose.material.icons.automirrored.filled.TrendingDown
 import androidx.compose.material.icons.automirrored.filled.TrendingFlat
@@ -146,7 +147,9 @@ fun LazyListScope.renderHomeFeedSections(
     onGoToAlbum: ((Song) -> Unit)? = null,
     onGoToArtist: ((Song) -> Unit)? = null,
     onOpenAlbum: ((String) -> Unit)? = null,
-    onOpenArtist: ((String) -> Unit)? = null
+    onOpenArtist: ((String) -> Unit)? = null,
+    onOpenPreviousQueues: () -> Unit = {},
+    previousQueuesCount: Int = 0
 ) {
     val currentPlayingSongId = playbackState.currentSong?.id
     homeSections.map { normalizeHomeSectionKey(it) }.distinct().forEach { sectionKey ->
@@ -1038,6 +1041,81 @@ fun LazyListScope.renderHomeFeedSections(
                                         modifier = Modifier.weight(1f)
                                     )
                                 }
+
+                                Surface(
+                                    onClick = onOpenPreviousQueues,
+                                    shape = RoundedCornerShape(18.dp),
+                                    color = pillFill,
+                                    border = BorderStroke(1.dp, pillBorder),
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .testTag("home_hero_previous_queues_btn")
+                                ) {
+                                    Row(
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .padding(horizontal = 14.dp, vertical = 11.dp),
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(12.dp)
+                                    ) {
+                                        Box(
+                                            modifier = Modifier
+                                                .size(36.dp)
+                                                .clip(RoundedCornerShape(11.dp))
+                                                .background(BentoPrimary.copy(alpha = 0.16f)),
+                                            contentAlignment = Alignment.Center
+                                        ) {
+                                            Icon(
+                                                imageVector = Icons.AutoMirrored.Filled.QueueMusic,
+                                                contentDescription = "Previous Queues",
+                                                tint = BentoPrimary,
+                                                modifier = Modifier.size(19.dp)
+                                            )
+                                        }
+                                        Column(modifier = Modifier.weight(1f)) {
+                                            Text(
+                                                text = "Previous Queues",
+                                                style = MaterialTheme.typography.titleSmall,
+                                                fontWeight = FontWeight.Bold,
+                                                color = BentoTextPrimary,
+                                                maxLines = 1,
+                                                overflow = TextOverflow.Ellipsis
+                                            )
+                                            Text(
+                                                text = if (previousQueuesCount > 0) {
+                                                    "$previousQueuesCount saved queue${if (previousQueuesCount == 1) "" else "s"} (A–D) • Resume or export"
+                                                } else {
+                                                    "Restore, make playlists or export Queues A–D"
+                                                },
+                                                style = MaterialTheme.typography.bodySmall,
+                                                color = BentoTextSecondary,
+                                                maxLines = 1,
+                                                overflow = TextOverflow.Ellipsis
+                                            )
+                                        }
+                                        if (previousQueuesCount > 0) {
+                                            Surface(
+                                                shape = CircleShape,
+                                                color = BentoPrimary.copy(alpha = 0.16f),
+                                                border = BorderStroke(1.dp, BentoPrimary.copy(alpha = 0.35f))
+                                            ) {
+                                                Text(
+                                                    text = "$previousQueuesCount/4",
+                                                    style = MaterialTheme.typography.labelSmall,
+                                                    fontWeight = FontWeight.Bold,
+                                                    color = BentoPrimary,
+                                                    modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp)
+                                                )
+                                            }
+                                        }
+                                        Icon(
+                                            imageVector = Icons.AutoMirrored.Filled.KeyboardArrowRight,
+                                            contentDescription = null,
+                                            tint = BentoTextSecondary,
+                                            modifier = Modifier.size(18.dp)
+                                        )
+                                    }
+                                }
                             }
                         }
                         HomeFeedVisualStyle.MINIMAL_STREAM -> {
@@ -1073,10 +1151,19 @@ fun LazyListScope.renderHomeFeedSections(
                                 item(key = "min_qa_fav") {
                                     MinimalActionPill(icon = Icons.Default.Favorite, label = "Favorites", onClick = onOpenFavorites)
                                 }
+                                item(key = "min_qa_prev_queues") {
+                                    MinimalActionPill(
+                                        icon = Icons.AutoMirrored.Filled.QueueMusic,
+                                        label = if (previousQueuesCount > 0) "Prev Queues ($previousQueuesCount)" else "Prev Queues",
+                                        onClick = onOpenPreviousQueues,
+                                        modifier = Modifier.testTag("home_minimal_previous_queues_btn")
+                                    )
+                                }
                             }
                         }
                         HomeFeedVisualStyle.STUDIO_DECK -> {
                             // Subtle, sleek rounded tonal quick action cards
+                            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                             Row(
                                 modifier = Modifier.fillMaxWidth(),
                                 horizontalArrangement = Arrangement.spacedBy(8.dp)
@@ -1122,6 +1209,87 @@ fun LazyListScope.renderHomeFeedSections(
                                     onClick = onOpenFavorites,
                                     modifier = Modifier.weight(1f)
                                 )
+                            }
+                            Surface(
+                                onClick = onOpenPreviousQueues,
+                                shape = RoundedCornerShape(14.dp),
+                                color = BentoCardSurface.copy(alpha = 0.86f),
+                                border = BorderStroke(1.dp, BentoBorder.copy(alpha = 0.65f)),
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .testTag("home_studio_previous_queues_btn")
+                            ) {
+                                Row(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .padding(horizontal = 14.dp, vertical = 11.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(12.dp)
+                                ) {
+                                    Box(
+                                        modifier = Modifier
+                                            .size(34.dp)
+                                            .clip(RoundedCornerShape(10.dp))
+                                            .background(BentoPrimary.copy(alpha = 0.16f)),
+                                        contentAlignment = Alignment.Center
+                                    ) {
+                                        Icon(
+                                            imageVector = Icons.AutoMirrored.Filled.QueueMusic,
+                                            contentDescription = "Previous Queues",
+                                            tint = BentoPrimary,
+                                            modifier = Modifier.size(18.dp)
+                                        )
+                                    }
+                                    Column(modifier = Modifier.weight(1f)) {
+                                        Text(
+                                            text = "PREVIOUS QUEUES",
+                                            style = MaterialTheme.typography.labelMedium,
+                                            fontWeight = FontWeight.Bold,
+                                            color = BentoPrimary,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis
+                                        )
+                                        Text(
+                                            text = if (previousQueuesCount > 0) {
+                                                "Queues A–D • $previousQueuesCount active slot${if (previousQueuesCount == 1) "" else "s"}"
+                                            } else {
+                                                "Queues A–D • Resume, playlist or M3U export"
+                                            },
+                                            style = MaterialTheme.typography.bodySmall,
+                                            color = BentoTextSecondary,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis
+                                        )
+                                    }
+                                    Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                                        listOf("A", "B", "C", "D").forEachIndexed { idx, slot ->
+                                            val filled = idx < previousQueuesCount
+                                            Surface(
+                                                shape = RoundedCornerShape(6.dp),
+                                                color = if (filled) BentoPrimary.copy(alpha = 0.22f) else BentoBackground.copy(alpha = 0.45f),
+                                                border = BorderStroke(
+                                                    1.dp,
+                                                    if (filled) BentoPrimary.copy(alpha = 0.55f) else BentoBorder.copy(alpha = 0.35f)
+                                                )
+                                            ) {
+                                                Text(
+                                                    text = slot,
+                                                    style = MaterialTheme.typography.labelSmall,
+                                                    fontWeight = FontWeight.Bold,
+                                                    color = if (filled) BentoPrimary else BentoTextSecondary,
+                                                    modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
+                                                )
+                                            }
+                                        }
+                                    }
+                                    Icon(
+                                        imageVector = Icons.AutoMirrored.Filled.KeyboardArrowRight,
+                                        contentDescription = null,
+                                        tint = BentoTextSecondary,
+                                        modifier = Modifier.size(18.dp)
+                                    )
+                                }
+                            }
                             }
                         }
                         HomeFeedVisualStyle.BENTO_DEFAULT -> {
@@ -1256,6 +1424,78 @@ fun LazyListScope.renderHomeFeedSections(
                                             Spacer(modifier = Modifier.height(6.dp))
                                             Text("Favorites", fontSize = 12.sp, fontWeight = FontWeight.SemiBold, color = BentoTextPrimary)
                                         }
+                                    }
+                                }
+
+                                BentoCard(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .testTag("home_bento_previous_queues_btn"),
+                                    borderColor = BentoPrimary.copy(alpha = 0.28f),
+                                    padding = 12.dp,
+                                    onClick = onOpenPreviousQueues
+                                ) {
+                                    Row(
+                                        modifier = Modifier.fillMaxWidth(),
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(12.dp)
+                                    ) {
+                                        Box(
+                                            modifier = Modifier
+                                                .size(36.dp)
+                                                .clip(RoundedCornerShape(10.dp))
+                                                .background(BentoPrimary.copy(alpha = 0.16f)),
+                                            contentAlignment = Alignment.Center
+                                        ) {
+                                            Icon(
+                                                imageVector = Icons.AutoMirrored.Filled.QueueMusic,
+                                                contentDescription = "Previous Queues",
+                                                tint = BentoPrimary,
+                                                modifier = Modifier.size(19.dp)
+                                            )
+                                        }
+                                        Column(modifier = Modifier.weight(1f)) {
+                                            Text(
+                                                text = "Previous Queues",
+                                                style = MaterialTheme.typography.titleSmall,
+                                                fontWeight = FontWeight.Bold,
+                                                color = BentoTextPrimary,
+                                                maxLines = 1,
+                                                overflow = TextOverflow.Ellipsis
+                                            )
+                                            Text(
+                                                text = if (previousQueuesCount > 0) {
+                                                    "$previousQueuesCount saved queue${if (previousQueuesCount == 1) "" else "s"} • Queues A–D"
+                                                } else {
+                                                    "Restore, make playlists or export Queues A–D"
+                                                },
+                                                style = MaterialTheme.typography.bodySmall,
+                                                color = BentoTextSecondary,
+                                                maxLines = 1,
+                                                overflow = TextOverflow.Ellipsis
+                                            )
+                                        }
+                                        if (previousQueuesCount > 0) {
+                                            Surface(
+                                                shape = CircleShape,
+                                                color = BentoPrimary.copy(alpha = 0.16f),
+                                                border = BorderStroke(1.dp, BentoPrimary.copy(alpha = 0.35f))
+                                            ) {
+                                                Text(
+                                                    text = "$previousQueuesCount/4",
+                                                    style = MaterialTheme.typography.labelSmall,
+                                                    fontWeight = FontWeight.Bold,
+                                                    color = BentoPrimary,
+                                                    modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp)
+                                                )
+                                            }
+                                        }
+                                        Icon(
+                                            imageVector = Icons.AutoMirrored.Filled.KeyboardArrowRight,
+                                            contentDescription = null,
+                                            tint = BentoTextSecondary,
+                                            modifier = Modifier.size(18.dp)
+                                        )
                                     }
                                 }
                             }
@@ -2426,13 +2666,15 @@ private fun SpotlightActionCapsule(
 private fun MinimalActionPill(
     icon: androidx.compose.ui.graphics.vector.ImageVector,
     label: String,
-    onClick: () -> Unit
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier
 ) {
     Surface(
         onClick = onClick,
         shape = RoundedCornerShape(50),
         color = Color.Transparent,
-        border = BorderStroke(1.dp, BentoBorder.copy(alpha = 0.6f))
+        border = BorderStroke(1.dp, BentoBorder.copy(alpha = 0.6f)),
+        modifier = modifier
     ) {
         Row(
             modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp),

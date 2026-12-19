@@ -566,19 +566,18 @@ class PreviousQueuesTest {
             }
         }
 
-        // Queue A..D slots rendered cleanly (A & B populated, C & D empty)
+        // Queue A..D work as separate filter sheets (choosing B/C/D displays ONLY that queue)
         composeTestRule.onNodeWithTag("previous_queue_card_A").assertIsDisplayed()
-        composeTestRule.onNodeWithTag("previous_queues_list")
-            .performScrollToNode(hasTestTag("previous_queue_card_B"))
+        composeTestRule.onNodeWithTag("previous_queue_card_B").assertDoesNotExist()
+        composeTestRule.onNodeWithTag("slot_jump_chip_B").performClick()
         composeTestRule.onNodeWithTag("previous_queue_card_B").assertIsDisplayed()
-        composeTestRule.onNodeWithTag("previous_queues_list")
-            .performScrollToNode(hasTestTag("previous_queue_empty_card_C"))
+        composeTestRule.onNodeWithTag("previous_queue_card_A").assertDoesNotExist()
+        composeTestRule.onNodeWithTag("slot_jump_chip_C").performClick()
         composeTestRule.onNodeWithTag("previous_queue_empty_card_C").assertIsDisplayed()
-        composeTestRule.onNodeWithTag("previous_queues_list")
-            .performScrollToNode(hasTestTag("previous_queue_empty_card_D"))
+        composeTestRule.onNodeWithTag("slot_jump_chip_D").performClick()
         composeTestRule.onNodeWithTag("previous_queue_empty_card_D").assertIsDisplayed()
-        composeTestRule.onNodeWithTag("previous_queues_list")
-            .performScrollToNode(hasTestTag("previous_queue_card_A"))
+        composeTestRule.onNodeWithTag("slot_jump_chip_A").performClick()
+        composeTestRule.onNodeWithTag("previous_queue_card_A").assertIsDisplayed()
 
         // Duplicate song row inside Queue A renders without LazyColumn key crash
         composeTestRule.onNodeWithTag("previous_queue_track_row_0_1").assertIsDisplayed()
@@ -592,12 +591,13 @@ class PreviousQueuesTest {
         composeTestRule.onNodeWithTag("restore_queue_resume_btn").performClick()
         assertEquals(listOf(10L to true), restoredCalls)
 
-        // Restore Queue -> Start from Beginning
-        composeTestRule.onNodeWithTag("previous_queues_list")
-            .performScrollToNode(hasTestTag("restore_queue_btn_B"))
+        // Restore Queue -> Start from Beginning (switch to Queue B sheet)
+        composeTestRule.onNodeWithTag("slot_jump_chip_B").performClick()
         composeTestRule.onNodeWithTag("restore_queue_btn_B").performClick()
         composeTestRule.onNodeWithTag("restore_queue_beginning_btn").performClick()
         assertEquals(listOf(10L to true, 11L to false), restoredCalls)
+        // Switch back to Queue A sheet for Make Playlist / Export / Song Actions
+        composeTestRule.onNodeWithTag("slot_jump_chip_A").performClick()
 
         // Make Playlist
         composeTestRule.onNodeWithTag("make_playlist_btn_A").performClick()
@@ -668,7 +668,7 @@ class PreviousQueuesTest {
                         getTopArtistsSince = { _, _ -> flowOf(emptyList()) },
                         getTopAlbumsSince = { _, _ -> flowOf(emptyList()) },
                         homeScreenLayout = layoutState.value,
-                        homeSections = listOf("recently_played"),
+                        homeSections = listOf("quick_actions", "recently_played"),
                         onOpenPreviousQueues = { openedCount++ },
                         previousQueuesCount = 3
                     )

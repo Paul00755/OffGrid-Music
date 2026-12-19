@@ -2274,7 +2274,7 @@ private fun LiveHomeMockup(
                     Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp), modifier = Modifier.weight(1f)) {
                         Icon(Icons.Default.Menu, null, tint = palette.textPrimary, modifier = Modifier.size(11.dp))
                         Column {
-                            Text("MINIMAL STREAM", fontSize = 4.8.sp, fontWeight = FontWeight.Bold, letterSpacing = 0.7.sp, color = palette.accent)
+                            Text("Welcome", fontSize = 4.8.sp, fontWeight = FontWeight.Bold, letterSpacing = 0.7.sp, color = palette.accent)
                             Text(
                                 if (!liveCtx.isShadowMode) greetingName else "OffGrid",
                                 fontSize = 9.sp,
@@ -2437,7 +2437,7 @@ private fun LiveHomeMockup(
                         Column {
                             Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(2.5.dp)) {
                                 Box(modifier = Modifier.size(3.5.dp).clip(CircleShape).background(palette.accent))
-                                Text("STUDIO DECK", fontSize = 4.8.sp, fontWeight = FontWeight.Bold, fontFamily = FontFamily.Monospace, color = palette.accent)
+                                Text("Welcome", fontSize = 4.8.sp, fontWeight = FontWeight.Bold, fontFamily = FontFamily.Monospace, color = palette.accent)
                             }
                             Text(if (!liveCtx.isShadowMode) greetingName else "Console", fontSize = 7.5.sp, fontWeight = FontWeight.Bold, color = palette.textPrimary, maxLines = 1)
                         }

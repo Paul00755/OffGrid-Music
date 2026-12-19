@@ -209,8 +209,8 @@ fun NowPlayingMinimalGlass(
                 modifier = Modifier
                     .fillMaxWidth()
                     .weight(1f)
-                    .padding(vertical = 2.dp),
-                contentAlignment = Alignment.Center
+                    .padding(top = 2.dp, bottom = 0.dp),
+                contentAlignment = Alignment.BottomCenter
             ) {
                 val cardSize = minOf(maxHeight * 0.94f, maxWidth * 0.88f, 320.dp).coerceAtLeast(116.dp)
                 com.example.ui.components.AlbumArtGestureBox(
@@ -258,9 +258,10 @@ fun NowPlayingMinimalGlass(
                 accentColor = BentoPrimary,
                 containerColor = Color.Transparent,
                 style = com.example.ui.components.NowPlayingLyricBannerStyle.CAST_ACCENT_BAR,
+                emphasizedSingleLine = true,
                 modifier = Modifier
                     .fillMaxWidth()
-                    .padding(horizontal = 4.dp)
+                    .padding(start = 10.dp, end = 4.dp)
             )
 
             // Title & Artist

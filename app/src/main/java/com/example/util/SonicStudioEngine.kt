@@ -433,22 +433,45 @@ object SonicStudioEngine {
 
     private val ARTIST_SPLIT_REGEX = Regex("""[,&/]|(?:\b(?:feat\.?|ft\.?|with|vs\.?)\b)""", RegexOption.IGNORE_CASE)
     private val WORD_TOKEN_REGEX = Regex("""[a-z0-9]{3,}""")
+    private val GENERIC_GENRE_TOKENS = setOf(
+        "music", "song", "songs", "audio", "track", "tracks", "album", "mp3", "m4a",
+        "flac", "wav", "unknown", "other", "misc", "soundtrack", "ost", "general", "various"
+    )
 
     private fun extractArtistTokens(artist: String): Set<String> {
-        if (artist.isBlank() || artist.equals("Unknown Artist", ignoreCase = true) || artist.equals("<unknown>", ignoreCase = true)) {
+        if (artist.isBlank() || ArtistUtils.isUnknownArtist(artist)) {
             return emptySet()
         }
-        return artist.split(ARTIST_SPLIT_REGEX)
-            .map { it.trim().lowercase(Locale.ROOT) }
-            .filter { it.length >= 2 }
-            .toSet()
+        val tokens = LinkedHashSet<String>()
+        for (part in ArtistUtils.splitArtists(artist)) {
+            val norm = ArtistUtils.normalizeArtistKey(part)
+            if (norm.length >= 2) tokens.add(norm)
+        }
+        if (tokens.isEmpty()) {
+            for (part in artist.split(ARTIST_SPLIT_REGEX)) {
+                val norm = ArtistUtils.normalizeArtistKey(part)
+                if (norm.length >= 2) tokens.add(norm)
+            }
+        }
+        return tokens
     }
 
     private fun extractGenreTokens(genre: String?): Set<String> {
-        if (genre.isNullOrBlank() || genre.equals("Unknown", ignoreCase = true)) return emptySet()
-        return WORD_TOKEN_REGEX.findAll(genre.lowercase(Locale.ROOT))
+        if (genre.isNullOrBlank()) return emptySet()
+        val trimmed = genre.trim().lowercase(Locale.ROOT)
+        if (trimmed in GENERIC_GENRE_TOKENS) return emptySet()
+        return WORD_TOKEN_REGEX.findAll(trimmed)
             .map { it.value }
+            .filter { it !in GENERIC_GENRE_TOKENS }
             .toSet()
+    }
+
+    private fun cleanGenreDisplay(genre: String?): String? {
+        val trimmed = genre?.trim()?.takeIf { it.isNotBlank() } ?: return null
+        val lower = trimmed.lowercase(Locale.ROOT)
+        if (lower in GENERIC_GENRE_TOKENS) return null
+        if (extractGenreTokens(trimmed).isEmpty()) return null
+        return trimmed
     }
 
     private fun parentFolderKey(path: String): String {
@@ -459,8 +482,9 @@ object SonicStudioEngine {
 
     /**
      * Generates a curated "Sonic DNA" radio queue from [candidateSongs] seeded by [seedSong].
-     * Scores tracks by Artist/Collaborator overlap, Genre tokens, Release Era, Duration/Tempo profile,
-     * Album/Folder context, and Listening Affinity, while enforcing artist diversity.
+     * Scores tracks precisely by canonical Artist/Collaborator alias overlap (via [ArtistUtils]),
+     * meaningful Genre tokens (ignoring filler tags like "Music"), Album/Folder context, Era,
+     * Duration/Tempo profile, and Listening Affinity, while enforcing artist diversity.
      */
     fun buildSonicDnaRadioQueue(
         seedSong: Song,
@@ -472,9 +496,10 @@ object SonicStudioEngine {
         }
 
         val seedArtists = extractArtistTokens(seedSong.displayArtist)
-        val seedPrimaryArtist = seedSong.displayArtist.trim().lowercase(Locale.ROOT)
+        val seedPrimaryArtistKey = ArtistUtils.normalizeArtistKey(ArtistUtils.primaryArtist(seedSong.displayArtist))
+        val seedFullArtistKey = ArtistUtils.normalizeArtistKey(seedSong.displayArtist)
         val seedGenres = extractGenreTokens(seedSong.genre)
-        val seedGenreRaw = seedSong.genre?.trim()?.lowercase(Locale.ROOT).orEmpty()
+        val seedGenreClean = cleanGenreDisplay(seedSong.genre)?.lowercase(Locale.ROOT).orEmpty()
         val seedYear = seedSong.year?.takeIf { it in 1900..2100 }
         val seedAlbum = seedSong.displayAlbum.trim().lowercase(Locale.ROOT)
             .takeIf { it.isNotBlank() && it != "unknown album" && it != "<unknown>" }
@@ -482,94 +507,126 @@ object SonicStudioEngine {
         val seedDuration = seedSong.durationMs.coerceAtLeast(1L)
 
         val scoredCandidates = ArrayList<SonicDnaMatch>(candidateSongs.size)
+        val seenKeys = HashSet<String>(candidateSongs.size)
+        seenKeys.add("${seedSong.id}|${seedSong.path}")
 
         for (candidate in candidateSongs) {
-            if (candidate.id == seedSong.id || (candidate.path.isNotBlank() && candidate.path == seedSong.path)) {
+            val candKey = "${candidate.id}|${candidate.path}"
+            if (candidate.id == seedSong.id || (candidate.path.isNotBlank() && candidate.path == seedSong.path) || !seenKeys.add(candKey)) {
                 continue
             }
 
-            var rawScore = 18 // Base acoustic library compatibility
-            val reasons = ArrayList<String>(3)
+            var rawScore = 6 // Tight base compatibility so unrelated tracks stay low
+            val reasons = ArrayList<String>(4)
+            var matchedArtistCount = 0
 
-            // 1. Artist & Collaborator Affinity (up to 38 pts)
-            val candPrimaryArtist = candidate.displayArtist.trim().lowercase(Locale.ROOT)
+            // 1. Canonical Artist & Collaborator Affinity (up to 42 pts)
+            val candFullArtistKey = ArtistUtils.normalizeArtistKey(candidate.displayArtist)
+            val candPrimaryArtistKey = ArtistUtils.normalizeArtistKey(ArtistUtils.primaryArtist(candidate.displayArtist))
             val candArtists = extractArtistTokens(candidate.displayArtist)
-            if (seedPrimaryArtist.isNotEmpty() && seedPrimaryArtist == candPrimaryArtist && seedPrimaryArtist != "unknown artist") {
-                rawScore += 36
-                reasons.add("Same Artist")
-            } else if (seedArtists.isNotEmpty() && candArtists.any { it in seedArtists }) {
-                rawScore += 26
-                reasons.add("Shared Artist")
+            val exactSameArtist = seedFullArtistKey.isNotEmpty() && seedFullArtistKey == candFullArtistKey && !ArtistUtils.isUnknownArtist(candidate.displayArtist)
+            val primaryAliasMatch = !exactSameArtist && seedPrimaryArtistKey.isNotEmpty() &&
+                seedPrimaryArtistKey == candPrimaryArtistKey && !ArtistUtils.isUnknownArtist(candidate.displayArtist)
+            val sharedTokenCount = if (seedArtists.isNotEmpty() && candArtists.isNotEmpty()) {
+                candArtists.count { candTok ->
+                    seedArtists.any { seedTok ->
+                        candTok == seedTok || ArtistUtils.areArtistsEquivalent(candTok, seedTok)
+                    }
+                }
+            } else 0
+            matchedArtistCount = sharedTokenCount
+
+            when {
+                exactSameArtist -> {
+                    rawScore += 42
+                    reasons.add("Same Artist")
+                }
+                primaryAliasMatch -> {
+                    rawScore += 36
+                    reasons.add("Same Artist")
+                }
+                sharedTokenCount >= 2 -> {
+                    rawScore += 32
+                    reasons.add("$sharedTokenCount Shared Artists")
+                }
+                sharedTokenCount == 1 -> {
+                    rawScore += 24
+                    reasons.add("Shared Artist")
+                }
             }
 
-            // 2. Genre & Sonic Style Affinity (up to 26 pts)
-            val candGenreRaw = candidate.genre?.trim()?.lowercase(Locale.ROOT).orEmpty()
+            // 2. Meaningful Genre & Style Affinity (up to 24 pts, ignoring generic "Music" tags)
+            val candGenreDisplay = cleanGenreDisplay(candidate.genre)
+            val candGenreClean = candGenreDisplay?.lowercase(Locale.ROOT).orEmpty()
             val candGenres = extractGenreTokens(candidate.genre)
-            if (seedGenreRaw.isNotEmpty() && seedGenreRaw == candGenreRaw) {
-                rawScore += 26
-                reasons.add(candidate.genre!!.trim())
+            if (seedGenreClean.isNotEmpty() && seedGenreClean == candGenreClean) {
+                rawScore += 24
+                reasons.add(candGenreDisplay ?: "Same Genre")
             } else if (seedGenres.isNotEmpty() && candGenres.any { it in seedGenres }) {
-                rawScore += 18
-                reasons.add("Genre Vibe")
+                rawScore += 16
+                reasons.add(candGenreDisplay ?: "Genre Vibe")
             }
 
-            // 3. Album & Folder Context (up to 14 pts)
+            // 3. Album & Folder Context (up to 16 pts)
             val candAlbum = candidate.displayAlbum.trim().lowercase(Locale.ROOT)
+                .takeIf { it.isNotBlank() && it != "unknown album" && it != "<unknown>" }
             if (seedAlbum != null && seedAlbum == candAlbum) {
-                rawScore += 14
+                rawScore += 16
                 if ("Same Album" !in reasons) reasons.add("Same Album")
             } else if (seedFolder.isNotEmpty() && seedFolder == parentFolderKey(candidate.path)) {
-                rawScore += 9
+                rawScore += 7
                 if (reasons.isEmpty()) reasons.add("Same Collection")
             }
 
-            // 4. Era / Release Year Proximity (up to 14 pts)
+            // 4. Era / Release Year Proximity (up to 12 pts)
             val candYear = candidate.year?.takeIf { it in 1900..2100 }
             if (seedYear != null && candYear != null) {
                 val yearDiff = abs(seedYear - candYear)
                 when {
                     yearDiff <= 2 -> {
-                        rawScore += 14
-                        if (reasons.size < 2) reasons.add("${candYear}s Era")
+                        rawScore += 12
+                        if (reasons.size < 2) reasons.add("$candYear Era")
                     }
-                    yearDiff <= 6 -> {
-                        rawScore += 9
+                    yearDiff <= 5 -> {
+                        rawScore += 8
+                        if (reasons.isEmpty()) reasons.add("$candYear Era")
                     }
                     (seedYear / 10) == (candYear / 10) -> {
-                        rawScore += 6
+                        rawScore += 5
                     }
                 }
             }
 
-            // 5. Duration & Structural Energy Profile (up to 12 pts)
+            // 5. Duration & Structural Pacing Profile (up to 10 pts)
             val durDiffSec = abs(seedDuration - candidate.durationMs) / 1000L
             when {
-                durDiffSec <= 25L -> rawScore += 12
-                durDiffSec <= 60L -> rawScore += 8
-                durDiffSec <= 110L -> rawScore += 4
+                durDiffSec <= 20L -> rawScore += 10
+                durDiffSec <= 45L -> rawScore += 7
+                durDiffSec <= 90L -> rawScore += 3
             }
 
-            // 6. Listener Affinity Bonus (up to 6 pts)
-            if (candidate.isFavorite) rawScore += 4
+            // 6. Listener Affinity Bonus (up to 5 pts)
+            if (candidate.isFavorite) rawScore += 3
             if (candidate.playCount > 0) rawScore += 2
 
-            val normalizedScore = rawScore.coerceIn(25, 99)
-            val summaryReason = if (reasons.isNotEmpty()) {
-                reasons.take(2).joinToString(" • ")
-            } else {
-                "Acoustic Tempo & Vibe"
+            val normalizedScore = rawScore.coerceIn(10, 99)
+            val summaryReason = when {
+                reasons.isNotEmpty() -> reasons.take(2).joinToString(" • ")
+                matchedArtistCount > 0 -> "Shared Artist"
+                durDiffSec <= 30L -> "Similar Pacing"
+                else -> "Library Discovery"
             }
 
             scoredCandidates.add(
                 SonicDnaMatch(
                     song = candidate,
                     score = normalizedScore,
-                    matchReason = "$normalizedScore% DNA • $summaryReason"
+                    matchReason = summaryReason
                 )
             )
         }
 
-        // Sort highest score first, breaking ties by playCount and title
+        // Sort highest score first, breaking ties by favorites, play count, and title
         scoredCandidates.sortWith(
             compareByDescending<SonicDnaMatch> { it.score }
                 .thenByDescending { it.song.isFavorite }
@@ -577,23 +634,23 @@ object SonicStudioEngine {
                 .thenBy { it.song.displayTitle }
         )
 
-        // Assemble final radio queue starting with seedSong, spacing out identical artists so no more than 2 tracks by the same artist appear back-to-back
+        // Assemble final radio queue starting with seedSong, keeping variety across artists
         val result = ArrayList<SonicDnaMatch>(maxTracks.coerceAtMost(scoredCandidates.size + 1))
-        result.add(SonicDnaMatch(seedSong, 100, "100% DNA • Radio Seed"))
+        result.add(SonicDnaMatch(seedSong, 100, "Radio Seed"))
 
         val remaining = scoredCandidates.toMutableList()
-        var lastArtist = seedPrimaryArtist
+        var lastArtist = seedPrimaryArtistKey
         var consecutiveSameArtist = 1
 
         while (result.size < maxTracks && remaining.isNotEmpty()) {
             val nextIdx = remaining.indexOfFirst { match ->
-                val art = match.song.displayArtist.trim().lowercase(Locale.ROOT)
-                !(art == lastArtist && consecutiveSameArtist >= 2)
+                val art = ArtistUtils.normalizeArtistKey(ArtistUtils.primaryArtist(match.song.displayArtist))
+                !(art.isNotEmpty() && art == lastArtist && consecutiveSameArtist >= 2)
             }.let { if (it >= 0) it else 0 }
 
             val chosen = remaining.removeAt(nextIdx)
-            val chosenArtist = chosen.song.displayArtist.trim().lowercase(Locale.ROOT)
-            if (chosenArtist == lastArtist) {
+            val chosenArtist = ArtistUtils.normalizeArtistKey(ArtistUtils.primaryArtist(chosen.song.displayArtist))
+            if (chosenArtist.isNotEmpty() && chosenArtist == lastArtist) {
                 consecutiveSameArtist++
             } else {
                 lastArtist = chosenArtist

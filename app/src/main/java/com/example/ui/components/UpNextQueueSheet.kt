@@ -26,6 +26,7 @@ import androidx.compose.ui.input.nestedscroll.NestedScrollSource
 import androidx.compose.ui.input.nestedscroll.nestedScroll
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Velocity
@@ -58,6 +59,7 @@ fun UpNextQueueSheet(
     onToggleRepeat: () -> Unit,
     onToggleShuffle: () -> Unit,
     onRemoveDuplicates: (() -> Unit)? = null,
+    onOpenPreviousQueues: (() -> Unit)? = null,
     onPlayNext: (Song) -> Unit = {},
     onAddToPlaylist: (Song) -> Unit = {},
     onEditTags: ((Song) -> Unit)? = null,
@@ -424,6 +426,34 @@ fun UpNextQueueSheet(
                                 tint = if (playbackState.repeatMode != 0) BentoPrimary else BentoTextSecondary,
                                 modifier = Modifier.size(20.dp)
                             )
+                        }
+                    }
+
+                    if (onOpenPreviousQueues != null) {
+                        Surface(
+                            shape = CircleShape,
+                            color = Color.Transparent,
+                            modifier = Modifier.size(38.dp)
+                        ) {
+                            IconButton(
+                                onClick = {
+                                    HapticUtils.performClickHaptic(context)
+                                    val currentSongs = localQueue.map { it.song }
+                                    if (currentSongs.isNotEmpty() && currentSongs != queue) {
+                                        onUpdateQueue?.invoke(currentSongs)
+                                    }
+                                    onDismiss()
+                                    onOpenPreviousQueues()
+                                },
+                                modifier = Modifier.testTag("up_next_previous_queues_button")
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Default.History,
+                                    contentDescription = "Previous Queues",
+                                    tint = BentoTextSecondary,
+                                    modifier = Modifier.size(20.dp)
+                                )
+                            }
                         }
                     }
 

@@ -305,8 +305,8 @@ fun NowPlayingNeonWaveform(
                 modifier = Modifier
                     .fillMaxWidth()
                     .weight(1f)
-                    .padding(vertical = if (isDenseNeon) 2.dp else 4.dp),
-                contentAlignment = Alignment.Center
+                    .padding(top = if (isDenseNeon) 2.dp else 4.dp, bottom = 0.dp),
+                contentAlignment = Alignment.BottomCenter
             ) {
                 val maxArtSize = minOf(maxWidth * 0.94f, maxHeight * 0.94f, 340.dp).coerceAtLeast(120.dp)
                 com.example.ui.components.AlbumArtGestureBox(
@@ -348,9 +348,10 @@ fun NowPlayingNeonWaveform(
                 accentColor = harmonizedTopAccent,
                 containerColor = Color.Transparent,
                 style = com.example.ui.components.NowPlayingLyricBannerStyle.CAST_ACCENT_BAR,
+                emphasizedSingleLine = true,
                 modifier = Modifier
                     .fillMaxWidth()
-                    .padding(horizontal = 4.dp)
+                    .padding(start = 6.dp, end = 4.dp)
             )
 
             // Seek / Waveform Visualizer & Elapsed / Remaining Timestamps directly below Album Art

@@ -195,14 +195,7 @@ class ExternalAudioPlaybackService : Service() {
             }
 
             override fun onPlaybackStateChanged(playbackState: Int) {
-                updateStateFromPlayer()
-                if (playbackState == Player.STATE_ENDED) {
-                    exoPlayer.pause()
-                    exoPlayer.seekTo(0L)
-                    abandonTransientAudioFocus()
-                    updateStateFromPlayer()
-                }
-                updateForegroundNotification()
+                handlePlaybackStateChanged(playbackState)
             }
 
             override fun onPlayerError(error: androidx.media3.common.PlaybackException) {
@@ -429,13 +422,34 @@ class ExternalAudioPlaybackService : Service() {
             .build()
     }
 
+    internal fun handlePlaybackStateChanged(playbackState: Int) {
+        if (playbackState == Player.STATE_ENDED) {
+            stopAndShutdown()
+            return
+        }
+        updateStateFromPlayer()
+        updateForegroundNotification()
+    }
+
     private fun stopAndShutdown() {
+        metadataJob?.cancel()
+        positionJob?.cancel()
         player?.stop()
         player?.clearMediaItems()
         abandonTransientAudioFocus()
         _uiState.value = ExternalAudioUiState()
         ServiceCompat.stopForeground(this, ServiceCompat.STOP_FOREGROUND_REMOVE)
+        try {
+            (getSystemService(Context.NOTIFICATION_SERVICE) as? NotificationManager)?.cancel(NOTIFICATION_ID)
+        } catch (_: Throwable) {}
         stopSelf()
+    }
+
+    override fun onTaskRemoved(rootIntent: Intent?) {
+        if (player?.isPlaying != true) {
+            stopAndShutdown()
+        }
+        super.onTaskRemoved(rootIntent)
     }
 
     private fun createNotificationChannel() {

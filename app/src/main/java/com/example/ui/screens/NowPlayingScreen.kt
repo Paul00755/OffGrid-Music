@@ -109,8 +109,13 @@ fun NowPlayingScreen(
     onUpdateQueue: (List<Song>) -> Unit = {},
     onRemoveFromQueue: (Int) -> Unit = {},
     onRemoveDuplicatesFromQueue: (() -> Unit)? = null,
+    onOpenPreviousQueues: (() -> Unit)? = null,
     onJumpToQueueItem: (Int) -> Unit = {},
     onPlayNext: (Song) -> Unit = {},
+    onAddToQueue: (Song) -> Unit = {},
+    onPlaySong: ((Song) -> Unit)? = null,
+    onToggleFavoriteForSong: ((Song) -> Unit)? = null,
+    librarySongs: List<Song> = emptyList(),
     onAddToPlaylist: (Song) -> Unit = {},
     onGetPlaylistsContainingSong: (suspend (Long) -> List<com.example.data.model.Playlist>)? = null,
     onRemoveFromPlaylist: ((Long, Long) -> Unit)? = null,
@@ -2367,13 +2372,21 @@ fun NowPlayingScreen(
                 durationMs = effectiveDurationMs,
                 fallbackPositionMs = livePositionMs,
                 playbackPositionFlow = playbackPositionFlow,
-                candidateSongs = playbackState.queue,
+                candidateSongs = if (librarySongs.isNotEmpty()) librarySongs else playbackState.queue,
                 onSeekTo = onSeekTo,
                 onLaunchSonicDnaRadio = { radioQueue ->
                     if (radioQueue.isNotEmpty()) {
                         onUpdateQueue(radioQueue)
                     }
                 },
+                onPlaySong = onPlaySong,
+                onPlayNext = onPlayNext,
+                onAddToQueue = onAddToQueue,
+                onToggleFavorite = onToggleFavoriteForSong,
+                onAddToPlaylist = onAddToPlaylist,
+                onEditTags = onEditTags,
+                onGoToAlbum = onGoToAlbum,
+                onGoToArtist = onGoToArtist,
                 onDismiss = { showSonicStudioSheet = false }
             )
         }
@@ -2545,6 +2558,7 @@ fun NowPlayingScreen(
                 onToggleRepeat = onToggleRepeat,
                 onToggleShuffle = onToggleShuffle,
                 onRemoveDuplicates = onRemoveDuplicatesFromQueue,
+                onOpenPreviousQueues = onOpenPreviousQueues,
                 onPlayNext = onPlayNext,
                 onAddToPlaylist = onAddToPlaylist,
                 onEditTags = onEditTags,

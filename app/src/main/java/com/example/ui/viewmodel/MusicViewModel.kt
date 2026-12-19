@@ -907,6 +907,7 @@ class MusicViewModel(application: Application) : AndroidViewModel(application) {
     val gesturePlaybackEnabled: StateFlow<Boolean> = preferences.gesturePlaybackEnabled.stateIn(viewModelScope, SharingStarted.Eagerly, preferences.getGesturePlaybackEnabledSync())
     val fetchOnlineArtworkHighRes: StateFlow<Boolean> = preferences.fetchOnlineArtworkHighRes.stateIn(viewModelScope, SharingStarted.Eagerly, preferences.getFetchOnlineArtworkHighResSync())
     val cacheLyricsEnabled: StateFlow<Boolean> = preferences.cacheLyricsEnabled.stateIn(viewModelScope, SharingStarted.Eagerly, preferences.getCacheLyricsEnabledSync())
+    val autoFetchLyricsEnabled: StateFlow<Boolean> = preferences.autoFetchLyricsEnabled.stateIn(viewModelScope, SharingStarted.Eagerly, preferences.getAutoFetchLyricsEnabledSync())
     val cacheAlbumArtEnabled: StateFlow<Boolean> = preferences.cacheAlbumArtEnabled.stateIn(viewModelScope, SharingStarted.Eagerly, preferences.getCacheAlbumArtEnabledSync())
     val cacheSongArtWorkEnabled: StateFlow<Boolean> = preferences.cacheSongArtWorkEnabled.stateIn(viewModelScope, SharingStarted.Eagerly, preferences.getCacheSongArtWorkEnabledSync())
     val customEqBands: StateFlow<List<Float>> = preferences.customEqBands.stateIn(viewModelScope, SharingStarted.Eagerly, preferences.getCustomEqBandsSync())
@@ -2144,6 +2145,9 @@ class MusicViewModel(application: Application) : AndroidViewModel(application) {
     }
     fun setCacheLyricsEnabled(enabled: Boolean) = viewModelScope.launch {
         withContext(kotlinx.coroutines.NonCancellable) { preferences.setCacheLyricsEnabled(enabled) }
+    }
+    fun setAutoFetchLyricsEnabled(enabled: Boolean) = viewModelScope.launch {
+        withContext(kotlinx.coroutines.NonCancellable) { preferences.setAutoFetchLyricsEnabled(enabled) }
     }
     fun setCacheAlbumArtEnabled(enabled: Boolean) = viewModelScope.launch {
         withContext(kotlinx.coroutines.NonCancellable) { preferences.setCacheAlbumArtEnabled(enabled) }
@@ -3457,15 +3461,20 @@ class MusicViewModel(application: Application) : AndroidViewModel(application) {
                     lyricsFetcher.getOrFetchLyrics(updatedSong)
                 }
             if (wasCurrentSong) {
-                val forceReload = song.path.endsWith(".mp3", ignoreCase = true) ||
-                    updatedSong.path != song.path ||
+                val sourceChanged = updatedSong.path != song.path ||
                     updatedSong.contentUriString != song.contentUriString
-                playbackManager.reloadSongAfterFileEdit(
-                    updatedSong = updatedSong,
-                    resumePositionMs = capturedResumePosMs,
-                    wasPlaying = capturedWasPlaying,
-                    forceMediaItemReload = forceReload
-                )
+                if (sourceChanged) {
+                    playbackManager.reloadSongAfterFileEdit(
+                        updatedSong = updatedSong,
+                        resumePositionMs = capturedResumePosMs,
+                        wasPlaying = capturedWasPlaying,
+                        forceMediaItemReload = true
+                    )
+                } else {
+                    // Metadata/artwork edits are persisted in Room/ManualTagStore/internal cache
+                    // without modifying the audio file on disk — update live without interrupting playback!
+                    playbackManager.updateSongInQueue(updatedSong)
+                }
             } else {
                 playbackManager.updateSongInQueue(updatedSong)
             }

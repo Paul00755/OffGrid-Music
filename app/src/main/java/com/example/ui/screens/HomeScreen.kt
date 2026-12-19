@@ -1397,80 +1397,6 @@ fun HomeScreen(
                     }
                 }
 
-        item(key = "home_bento_previous_queues_action", contentType = "home_previous_queues_action") {
-            BentoCard(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .testTag("home_bento_previous_queues_btn"),
-                borderColor = BentoPrimary.copy(alpha = 0.28f),
-                padding = 12.dp,
-                onClick = onOpenPreviousQueues
-            ) {
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(12.dp)
-                ) {
-                    Box(
-                        modifier = Modifier
-                            .size(36.dp)
-                            .clip(RoundedCornerShape(10.dp))
-                            .background(BentoPrimary.copy(alpha = 0.16f)),
-                        contentAlignment = Alignment.Center
-                    ) {
-                        Icon(
-                            imageVector = Icons.AutoMirrored.Filled.QueueMusic,
-                            contentDescription = "Previous Queues",
-                            tint = BentoPrimary,
-                            modifier = Modifier.size(19.dp)
-                        )
-                    }
-                    Column(modifier = Modifier.weight(1f)) {
-                        Text(
-                            text = "Previous Queues",
-                            style = MaterialTheme.typography.titleSmall,
-                            fontWeight = FontWeight.Bold,
-                            color = BentoTextPrimary,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis
-                        )
-                        Text(
-                            text = if (previousQueuesCount > 0) {
-                                "$previousQueuesCount saved queue${if (previousQueuesCount == 1) "" else "s"} • Queues A–D"
-                            } else {
-                                "Restore, make playlists or export Queues A–D"
-                            },
-                            style = MaterialTheme.typography.bodySmall,
-                            color = BentoTextSecondary,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis
-                        )
-                    }
-                    if (previousQueuesCount > 0) {
-                        Surface(
-                            shape = CircleShape,
-                            color = BentoPrimary.copy(alpha = 0.16f),
-                            border = BorderStroke(1.dp, BentoPrimary.copy(alpha = 0.35f))
-                        ) {
-                            Text(
-                                text = "$previousQueuesCount/4",
-                                style = MaterialTheme.typography.labelSmall,
-                                fontWeight = FontWeight.Bold,
-                                color = BentoPrimary,
-                                modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp)
-                            )
-                        }
-                    }
-                    Icon(
-                        imageVector = Icons.AutoMirrored.Filled.KeyboardArrowRight,
-                        contentDescription = null,
-                        tint = BentoTextSecondary,
-                        modifier = Modifier.size(18.dp)
-                    )
-                }
-            }
-        }
-
         // Scanning Banner if active (only shown when user manually triggers scan)
         if (scanProgress.shouldShowProgressUi) {
             item(key = "home_scanning_banner", contentType = "scanning_banner") {
@@ -1570,7 +1496,9 @@ fun HomeScreen(
             onGoToAlbum = onGoToAlbum,
             onGoToArtist = onGoToArtist,
             onOpenAlbum = onOpenAlbum,
-            onOpenArtist = onOpenArtist
+            onOpenArtist = onOpenArtist,
+            onOpenPreviousQueues = onOpenPreviousQueues,
+            previousQueuesCount = previousQueuesCount
         )
 
         // Empty state call to action when no music history is present

@@ -40,6 +40,40 @@ enum class AutoScrollDirection {
  * 3. Commits any completed swaps in `onDragCancel()` so fast-dragging out of the window or sheet boundary
  *    never snaps the song back to its original position.
  */
+internal fun computeEdgeAutoScrollSpeedPx(
+    penetrationPx: Float,
+    edgeZoneSizePx: Float,
+    overEdgePx: Float,
+    holdDurationMs: Long
+): Float {
+    val safeEdge = edgeZoneSizePx.coerceAtLeast(1f)
+    val normalized = (penetrationPx / safeEdge).coerceIn(0f, 1f)
+    val overRatio = (overEdgePx.coerceAtLeast(0f) / safeEdge).coerceIn(0f, 1.5f)
+
+    // Fine zone (0%..72% into the edge): preserves the exact gentle, controllable speed
+    // ideal for nudging a track a few positions up or down.
+    val fineLimit = 0.72f
+    val fineMin = 7.0f
+    val fineMax = 21.5f
+
+    return if (normalized <= fineLimit && overRatio <= 0f) {
+        val fineNorm = (normalized / fineLimit).coerceIn(0f, 1f)
+        val fineCurve = fineNorm * (0.45f + 0.55f * fineNorm)
+        val baseFine = fineMin + (fineMax - fineMin) * fineCurve
+        val fineHoldMult = 1f + (holdDurationMs.coerceAtLeast(0L) / 900f).coerceIn(0f, 0.35f)
+        (baseFine * fineHoldMult).coerceIn(fineMin, 28.0f)
+    } else {
+        // Turbo zone (top-most / bottom-most spot or dragged past viewport edge):
+        // ramps sharply upward so moving the bottom-most track to the top (or vice versa)
+        // is fast and effortless, while keeping the fine zone untouched.
+        val turboNorm = ((normalized - fineLimit) / (1f - fineLimit)).coerceIn(0f, 1f)
+        val turboCurve = turboNorm * turboNorm
+        val baseTurbo = fineMax + 52.0f * turboCurve + (overRatio * 28.0f)
+        val turboHoldMult = 1f + (holdDurationMs.coerceAtLeast(0L) / 650f).coerceIn(0f, 0.55f)
+        (baseTurbo * turboHoldMult).coerceIn(fineMax, 118.0f)
+    }
+}
+
 class ReorderableLazyListState(
     val listState: LazyListState,
     private val scope: CoroutineScope,
@@ -318,7 +352,7 @@ class ReorderableLazyListState(
         } else {
             dragOffsetY = newOffset
             syncDragOffsetWithMeasuredItem(minIndex, maxIndex)
-            val maxAllowedSwaps = 4
+            val maxAllowedSwaps = 12
             var swaps = 0
             while (checkAndPerformSwap(minIndex, maxIndex) && swaps < maxAllowedSwaps) {
                 swaps++
@@ -331,7 +365,7 @@ class ReorderableLazyListState(
     }
 
     private fun commitPendingReorderIfNeeded() {
-        val maxAllowedSwaps = 4
+        val maxAllowedSwaps = 12
         var swaps = 0
         while (checkAndPerformSwap(minItemIndex, maxItemIndex) && swaps < maxAllowedSwaps) {
             swaps++
@@ -454,43 +488,29 @@ class ReorderableLazyListState(
                             if (itemBottom > bottomEdgeStart && itemCenter >= viewportMid && canScrollDown) {
                                 currentDirection = AutoScrollDirection.DOWN
                                 val penetration = (itemBottom - bottomEdgeStart).coerceAtLeast(0f)
-                                val normalized = (penetration / edgeZoneSize).coerceIn(0f, 1f)
-                                val curve = normalized * (0.45f + 0.55f * normalized)
-                                val minVelocity = 7.0f
-                                val maxVelocity = 30.0f
-                                var speed = minVelocity + (maxVelocity - minVelocity) * curve
-
-                                if (itemBottom > viewportEnd) {
-                                    val overRatio = ((itemBottom - viewportEnd) / edgeZoneSize).coerceIn(0f, 1.5f)
-                                    speed += overRatio * 12.0f
-                                }
-
+                                val overEdge = (itemBottom - viewportEnd).coerceAtLeast(0f)
                                 val now = System.currentTimeMillis()
                                 if (edgeZoneHoldStartMs == 0L) edgeZoneHoldStartMs = now
-                                val holdMultiplier = 1f + ((now - edgeZoneHoldStartMs) / 800f).coerceIn(0f, 0.65f)
-
-                                speed = (speed * holdMultiplier).coerceIn(minVelocity, 40.0f)
+                                val speed = computeEdgeAutoScrollSpeedPx(
+                                    penetrationPx = penetration,
+                                    edgeZoneSizePx = edgeZoneSize,
+                                    overEdgePx = overEdge,
+                                    holdDurationMs = now - edgeZoneHoldStartMs
+                                )
                                 targetScrollDelta = speed * dtScale
                                 autoScrollVelocity = speed
                             } else if (itemTop < topEdgeEnd && itemCenter < viewportMid && canScrollUp) {
                                 currentDirection = AutoScrollDirection.UP
                                 val penetration = (topEdgeEnd - itemTop).coerceAtLeast(0f)
-                                val normalized = (penetration / edgeZoneSize).coerceIn(0f, 1f)
-                                val curve = normalized * (0.45f + 0.55f * normalized)
-                                val minVelocity = 7.0f
-                                val maxVelocity = 30.0f
-                                var speed = minVelocity + (maxVelocity - minVelocity) * curve
-
-                                if (itemTop < viewportStart) {
-                                    val overRatio = ((viewportStart - itemTop) / edgeZoneSize).coerceIn(0f, 1.5f)
-                                    speed += overRatio * 12.0f
-                                }
-
+                                val overEdge = (viewportStart - itemTop).coerceAtLeast(0f)
                                 val now = System.currentTimeMillis()
                                 if (edgeZoneHoldStartMs == 0L) edgeZoneHoldStartMs = now
-                                val holdMultiplier = 1f + ((now - edgeZoneHoldStartMs) / 800f).coerceIn(0f, 0.65f)
-
-                                speed = (speed * holdMultiplier).coerceIn(minVelocity, 40.0f)
+                                val speed = computeEdgeAutoScrollSpeedPx(
+                                    penetrationPx = penetration,
+                                    edgeZoneSizePx = edgeZoneSize,
+                                    overEdgePx = overEdge,
+                                    holdDurationMs = now - edgeZoneHoldStartMs
+                                )
                                 targetScrollDelta = -speed * dtScale
                                 autoScrollVelocity = speed
                             } else {
@@ -512,7 +532,7 @@ class ReorderableLazyListState(
                                     syncDragOffsetWithMeasuredItem(minItemIndex, maxItemIndex)
 
                                     var swaps = 0
-                                    while (checkAndPerformSwap(minItemIndex, maxItemIndex) && swaps < 4) {
+                                    while (checkAndPerformSwap(minItemIndex, maxItemIndex) && swaps < 12) {
                                         swaps++
                                     }
                                     syncDragOffsetWithMeasuredItem(minItemIndex, maxItemIndex)
@@ -520,7 +540,7 @@ class ReorderableLazyListState(
                                     // Even if LazyColumn hit the scroll limit (e.g. header reached top),
                                     // still allow remaining visible items above/below to swap!
                                     var swaps = 0
-                                    while (checkAndPerformSwap(minItemIndex, maxItemIndex) && swaps < 4) {
+                                    while (checkAndPerformSwap(minItemIndex, maxItemIndex) && swaps < 12) {
                                         swaps++
                                     }
                                     autoScrollVelocity = 0f

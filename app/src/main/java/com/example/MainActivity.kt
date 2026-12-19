@@ -1326,10 +1326,18 @@ class MainActivity : ComponentActivity() {
                                             android.widget.Toast.makeText(this@MainActivity, "No duplicate songs in queue", android.widget.Toast.LENGTH_SHORT).show()
                                         }
                                     },
+                                    onOpenPreviousQueues = {
+                                        viewModel.showNowPlaying.value = false
+                                        viewModel.openPreviousQueues()
+                                    },
                                     onJumpToQueueItem = { index ->
                                         viewModel.jumpToQueueIndex(index)
                                     },
                                     onPlayNext = { viewModel.playNext(it) },
+                                    onAddToQueue = { viewModel.addToQueue(it) },
+                                    onPlaySong = { viewModel.playSong(it) },
+                                    onToggleFavoriteForSong = { viewModel.toggleFavorite(it) },
+                                    librarySongs = allSongs,
                                     onAddToPlaylist = { songForAddToPlaylist = it },
                                     onGetPlaylistsContainingSong = { viewModel.getPlaylistsContainingSong(it) },
                                     onRemoveFromPlaylist = { playlistId, songId -> viewModel.removeSongFromPlaylist(playlistId, songId) },

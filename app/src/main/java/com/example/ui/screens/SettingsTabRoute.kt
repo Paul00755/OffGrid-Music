@@ -347,6 +347,10 @@ fun SettingsTabRoute(
             enabled = isDoubleToneGradient,
             onSetEnabled = viewModel::setDoubleToneGradient
         ),
+        LocalAutoFetchLyricsControl provides AutoFetchLyricsControl(
+            enabled = viewModel.autoFetchLyricsEnabled.collectAsState().value,
+            onSetEnabled = viewModel::setAutoFetchLyricsEnabled
+        ),
         LocalNormalizeAudioUiState provides NormalizeAudioUiState(
             enabled = audio.normalize,
             onSetEnabled = viewModel::setNormalizeAudio,

@@ -227,6 +227,7 @@ class UserPreferencesRepository(private val context: Context) {
 
         // Offline Caching Preferences (Separate Toggles for Offline Playback)
         val CACHE_LYRICS_ENABLED = booleanPreferencesKey("cache_lyrics_enabled")
+        val AUTO_FETCH_LYRICS_ENABLED = booleanPreferencesKey("auto_fetch_lyrics_enabled")
         val CACHE_ALBUM_ART_ENABLED = booleanPreferencesKey("cache_album_art_enabled")
         val CACHE_SONG_ART_WORK_ENABLED = booleanPreferencesKey("cache_song_art_work_enabled")
 
@@ -905,6 +906,11 @@ class UserPreferencesRepository(private val context: Context) {
         prefs[PreferenceKeys.CACHE_LYRICS_ENABLED] ?: readBoolCached("cache_lyrics_enabled", true)
     }
     fun getCacheLyricsEnabledSync(): Boolean = readBoolCached("cache_lyrics_enabled", true)
+
+    val autoFetchLyricsEnabled: Flow<Boolean> = safeData.map { prefs ->
+        prefs[PreferenceKeys.AUTO_FETCH_LYRICS_ENABLED] ?: readBoolCached("auto_fetch_lyrics_enabled", true)
+    }
+    fun getAutoFetchLyricsEnabledSync(): Boolean = readBoolCached("auto_fetch_lyrics_enabled", true)
 
     val cacheAlbumArtEnabled: Flow<Boolean> = safeData.map { prefs ->
         prefs[PreferenceKeys.CACHE_ALBUM_ART_ENABLED] ?: readBoolCached("cache_album_art_enabled", true)
@@ -2833,6 +2839,15 @@ class UserPreferencesRepository(private val context: Context) {
         }
     }
 
+    suspend fun setAutoFetchLyricsEnabled(enabled: Boolean) {
+        val now = System.currentTimeMillis()
+        writeBoolCached("auto_fetch_lyrics_enabled", enabled, now)
+        context.dataStore.edit { prefs ->
+            prefs[PreferenceKeys.AUTO_FETCH_LYRICS_ENABLED] = enabled
+            prefs[PreferenceKeys.SETTINGS_LAST_UPDATED_AT] = now
+        }
+    }
+
     suspend fun setCacheAlbumArtEnabled(enabled: Boolean) {
         val now = System.currentTimeMillis()
         cachedCacheAlbumArtEnabled = enabled
@@ -3340,6 +3355,7 @@ class UserPreferencesRepository(private val context: Context) {
                 .putBoolean("pref_fetch_online_artwork_high_res_explicit_v2", false)
                 .putBoolean("pref_fetch_online_artwork_high_res_explicit_v3", false)
                 .putBoolean("pref_cache_lyrics_enabled", true)
+                .putBoolean("pref_auto_fetch_lyrics_enabled", true)
                 .putBoolean("pref_cache_album_art_enabled", true)
                 .putBoolean("pref_cache_song_art_work_enabled", true)
                 .putBoolean("pref_transcribe_translate_enabled", false)
@@ -3443,6 +3459,7 @@ class UserPreferencesRepository(private val context: Context) {
             prefs[PreferenceKeys.NOTIFICATION_ENABLED] = true
             prefs[PreferenceKeys.FETCH_ONLINE_ARTWORK_HIGH_RES] = false
             prefs[PreferenceKeys.CACHE_LYRICS_ENABLED] = true
+            prefs[PreferenceKeys.AUTO_FETCH_LYRICS_ENABLED] = true
             prefs[PreferenceKeys.CACHE_ALBUM_ART_ENABLED] = true
             prefs[PreferenceKeys.CACHE_SONG_ART_WORK_ENABLED] = true
             // Turn off Transcribe/Translate toggle (default OFF) while keeping stored Gemini API key intact

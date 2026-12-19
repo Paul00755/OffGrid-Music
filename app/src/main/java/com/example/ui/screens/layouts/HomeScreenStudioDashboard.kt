@@ -211,7 +211,7 @@ fun HomeScreenStudioDashboard(
                                         .background(BentoPrimary)
                                 )
                                 Text(
-                                    text = "STUDIO DECK",
+                                    text = "Welcome",
                                     fontSize = 10.sp,
                                     fontWeight = FontWeight.Bold,
                                     color = BentoPrimary,
@@ -294,90 +294,6 @@ fun HomeScreenStudioDashboard(
                 }
             }
 
-            item(key = "studio_previous_queues_action", contentType = "previous_queues_action") {
-                Surface(
-                    onClick = onOpenPreviousQueues,
-                    shape = RoundedCornerShape(14.dp),
-                    color = BentoCardSurface.copy(alpha = 0.86f),
-                    border = BorderStroke(1.dp, BentoBorder.copy(alpha = 0.65f)),
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(horizontal = 16.dp)
-                        .testTag("home_studio_previous_queues_btn")
-                ) {
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .padding(horizontal = 14.dp, vertical = 12.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(12.dp)
-                    ) {
-                        Box(
-                            modifier = Modifier
-                                .size(38.dp)
-                                .clip(RoundedCornerShape(10.dp))
-                                .background(BentoPrimary.copy(alpha = 0.16f)),
-                            contentAlignment = Alignment.Center
-                        ) {
-                            Icon(
-                                imageVector = Icons.AutoMirrored.Filled.QueueMusic,
-                                contentDescription = "Previous Queues",
-                                tint = BentoPrimary,
-                                modifier = Modifier.size(20.dp)
-                            )
-                        }
-                        Column(modifier = Modifier.weight(1f)) {
-                            Text(
-                                text = "PREVIOUS QUEUES",
-                                style = MaterialTheme.typography.labelMedium,
-                                fontWeight = FontWeight.Bold,
-                                color = BentoPrimary,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis
-                            )
-                            Text(
-                                text = if (previousQueuesCount > 0) {
-                                    "Deck A–D • $previousQueuesCount active slot${if (previousQueuesCount == 1) "" else "s"}"
-                                } else {
-                                    "Deck A–D • Resume, playlist or M3U export"
-                                },
-                                style = MaterialTheme.typography.bodySmall,
-                                color = BentoTextSecondary,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis
-                            )
-                        }
-                        Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-                            listOf("A", "B", "C", "D").forEachIndexed { idx, slot ->
-                                val filled = idx < previousQueuesCount
-                                Surface(
-                                    shape = RoundedCornerShape(6.dp),
-                                    color = if (filled) BentoPrimary.copy(alpha = 0.22f) else BentoBackground.copy(alpha = 0.45f),
-                                    border = BorderStroke(
-                                        1.dp,
-                                        if (filled) BentoPrimary.copy(alpha = 0.55f) else BentoBorder.copy(alpha = 0.35f)
-                                    )
-                                ) {
-                                    Text(
-                                        text = slot,
-                                        style = MaterialTheme.typography.labelSmall,
-                                        fontWeight = FontWeight.Bold,
-                                        color = if (filled) BentoPrimary else BentoTextSecondary,
-                                        modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
-                                    )
-                                }
-                            }
-                        }
-                        Icon(
-                            imageVector = Icons.AutoMirrored.Filled.KeyboardArrowRight,
-                            contentDescription = null,
-                            tint = BentoTextSecondary,
-                            modifier = Modifier.size(18.dp)
-                        )
-                    }
-                }
-            }
-
             // 2. Dynamic Home Sections with Subtle Neon Studio Deck Styling
             renderHomeFeedSections(
                 homeSections = homeSections,
@@ -421,7 +337,9 @@ fun HomeScreenStudioDashboard(
                 onGoToAlbum = onGoToAlbum,
                 onGoToArtist = onGoToArtist,
                 onOpenAlbum = onOpenAlbum,
-                onOpenArtist = onOpenArtist
+                onOpenArtist = onOpenArtist,
+                onOpenPreviousQueues = onOpenPreviousQueues,
+                previousQueuesCount = previousQueuesCount
             )
         }
     }
