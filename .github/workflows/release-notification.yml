@@ -88,17 +88,28 @@ jobs:
             base64 -d debug.keystore.base64 > debug.keystore
           fi
           chmod +x gradlew
+          TOTAL_MEM_GB=$(awk '/MemTotal/ {print int($2/1024/1024)}' /proc/meminfo 2>/dev/null || echo 7)
+          if [ "$TOTAL_MEM_GB" -ge 12 ]; then
+            GRADLE_XMX="5g"
+            KOTLIN_XMX="5g"
+            MAX_WORKERS=4
+          else
+            GRADLE_XMX="3g"
+            KOTLIN_XMX="3584m"
+            MAX_WORKERS=2
+          fi
+          echo "Detected ${TOTAL_MEM_GB}GB RAM -> Gradle -Xmx${GRADLE_XMX}, Kotlin -Xmx${KOTLIN_XMX}, workers=${MAX_WORKERS}"
           ./gradlew assembleRelease \
             -PJAM_INVITE_HOST=offgrid-music.web.app \
             -Pkotlin.compiler.execution.strategy=daemon \
+            -Pkotlin.daemon.jvmargs="-Xmx${KOTLIN_XMX} -XX:MaxMetaspaceSize=1280m -XX:+UseG1GC -Djava.awt.headless=true" \
             -Pksp.useKSP2=true \
             -x lintVitalRelease \
             --build-cache \
             --parallel \
-            --max-workers=4 \
+            --max-workers="$MAX_WORKERS" \
             --no-configuration-cache \
-            -Dorg.gradle.jvmargs="-Xmx6g -XX:MaxMetaspaceSize=1536m -XX:+UseParallelGC -Djava.awt.headless=true" \
-            -Dkotlin.daemon.jvmargs="-Xmx3g -XX:MaxMetaspaceSize=1024m -XX:+UseParallelGC -Djava.awt.headless=true"
+            -Dorg.gradle.jvmargs="-Xmx${GRADLE_XMX} -XX:MaxMetaspaceSize=1280m -XX:+UseG1GC -Djava.awt.headless=true"
 
           COMPILED_APK=$(find app/build/outputs/apk/release -maxdepth 1 -name "*.apk" | head -n 1)
           if [ -n "$COMPILED_APK" ] && [ -f "$COMPILED_APK" ]; then
