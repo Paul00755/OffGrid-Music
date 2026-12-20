@@ -27,8 +27,8 @@ import urllib.error
 import urllib.request
 from typing import Callable, Dict, Iterable, List, Optional, Set, Tuple
 
-MAX_TOTAL_BULLETS = 18
-MAX_PER_SECTION = 8
+MAX_TOTAL_BULLETS = 28
+MAX_PER_SECTION = 13
 
 PRODUCTION_BRANCHES = {"main", "master"}
 
@@ -74,6 +74,71 @@ EXACT_NEW_FILE_FEATURES: Dict[str, Tuple[str, str, str]] = {
         "gemini_guide",
         "Highlights",
         "Added a step-by-step guide in Settings showing how to create and add your Gemini API key",
+    ),
+    "PreviousQueuesScreen.kt": (
+        "previous_queues",
+        "Highlights",
+        "Added Previous Queues (A–D) on Home and Up Next with dedicated sheets, Resume or Start from Beginning restore, Make Playlist, and M3U export",
+    ),
+    "CastDualVolume.kt": (
+        "cast_dual_volume",
+        "Highlights",
+        "Added Dual Cast Volume so hardware buttons and notifications let you control both TV cast volume and phone media volume while casting",
+    ),
+    "CastVolumeHudOverlay.kt": (
+        "cast_dual_volume",
+        "Highlights",
+        "Added Dual Cast Volume so hardware buttons and notifications let you control both TV cast volume and phone media volume while casting",
+    ),
+    "ExternalAudioPlayerActivity.kt": (
+        "external_audio",
+        "Highlights",
+        "Added an isolated External Audio Player with audio focus handoff, live elapsed/total time in the notification, and instant auto-dismiss when finished",
+    ),
+    "ExternalAudioPlaybackService.kt": (
+        "external_audio",
+        "Highlights",
+        "Added an isolated External Audio Player with audio focus handoff, live elapsed/total time in the notification, and instant auto-dismiss when finished",
+    ),
+    "ThemeScheduleHelper.kt": (
+        "theme_schedule",
+        "Highlights",
+        "Added an optional Dark/AMOLED Theme Schedule in Settings with an editable 12h/24h time picker",
+    ),
+    "OnboardingLaunchIntro.kt": (
+        "onboarding_intro",
+        "Highlights",
+        "Redesigned Onboarding with an open-canvas flow and a smooth 3.4-second animated launch intro",
+    ),
+    "ArtistUtils.kt": (
+        "artist_grouping",
+        "Improvements",
+        "Upgraded smart artist grouping with watermark cleaning (e.g., MassTamilan), acronym matching (e.g., SPB / S.P.B, A.R. Rahman), normalized local-sync saving, and dedicated Artist/Album pages",
+    ),
+    "ArtistAboutScreen.kt": (
+        "artist_grouping",
+        "Improvements",
+        "Upgraded smart artist grouping with watermark cleaning (e.g., MassTamilan), acronym matching (e.g., SPB / S.P.B, A.R. Rahman), normalized local-sync saving, and dedicated Artist/Album pages",
+    ),
+    "ArtistDetailScreen.kt": (
+        "artist_grouping",
+        "Improvements",
+        "Upgraded smart artist grouping with watermark cleaning (e.g., MassTamilan), acronym matching (e.g., SPB / S.P.B, A.R. Rahman), normalized local-sync saving, and dedicated Artist/Album pages",
+    ),
+    "AlbumDetailScreen.kt": (
+        "artist_grouping",
+        "Improvements",
+        "Upgraded smart artist grouping with watermark cleaning (e.g., MassTamilan), acronym matching (e.g., SPB / S.P.B, A.R. Rahman), normalized local-sync saving, and dedicated Artist/Album pages",
+    ),
+    "NormalizeAudioSettingsBlock.kt": (
+        "normalize_alerts",
+        "Improvements",
+        "Improved Normalize Audio with live status updates and in-app alert dialogs alongside inline notices when Equalizer or Voice Boost conflicts",
+    ),
+    "NowPlayingCurrentLyricBanner.kt": (
+        "now_playing_polish",
+        "Improvements",
+        "Refined all 4 Now Playing layouts with centered full-size artwork, single centered synced lyric line, volume-first split/floating window priority, idle icon scaling when extras are off, Vinyl Turntable light mode, clickable artist links, and Keep Screen Awake with Battery Saver guard",
     ),
 }
 
@@ -792,7 +857,7 @@ def synthesize_domain_notes(
     playback_files = find_files(summaries, "PlaybackManager.kt", "AudioNormalizerProcessor.kt", "QueueLoudnessAnalyzer.kt", "AudioRouteManager.kt", "VoiceBoostAudioProcessor.kt")
     cast_files = find_files(summaries, "CastManager.kt", "CastHlsStreamer.kt", "CastTvFrameRenderer.kt", "LocalCastMediaServer.kt", "OffGridCastOptionsProvider.kt")
     jam_files = find_files(summaries, "JamFeatureController.kt", "JamRepository.kt", "JamLibraryFingerprint.kt", "JamScreen.kt", "JamRoomComponents.kt")
-    sync_files = find_files(summaries, "SignInSyncDecision", "CloudSyncRepository.kt", "AutoBackupWorker.kt", "AuthManager.kt", "MainActivity.kt")
+    sync_files = find_files(summaries, "SignInSyncDecision", "CloudSyncRepository.kt", "AutoBackupWorker.kt", "AuthManager.kt")
     share_files = find_files(summaries, "ShareStatsCardDialog.kt", "StatsCardImageGenerator.kt", "InputLimits.kt")
     story_files = find_files(summaries, "WrappedStoryDialog.kt", "StorySlideImageGenerator.kt")
     stats_files = find_files(summaries, "ListeningStatsDetailScreen.kt", "DailyListeningBarChart.kt")
@@ -1061,7 +1126,11 @@ def synthesize_domain_notes(
             pl_extras.append("artwork metadata support")
         if "existingplaylistnames" in pl_blob or "existing playlist names" in commit_text_lower:
             pl_extras.append("duplicate-name checks")
-        pl_detail = ", ".join(pl_extras[:-1]) + f", and {pl_extras[-1]}" if len(pl_extras) > 1 else pl_extras[0]
+        pl_detail = (
+            pl_extras[0]
+            if len(pl_extras) == 1
+            else (f"{pl_extras[0]} and {pl_extras[1]}" if len(pl_extras) == 2 else ", ".join(pl_extras[:-1]) + f", and {pl_extras[-1]}")
+        )
         add_domain(
             75,
             "playlists",
@@ -1069,7 +1138,96 @@ def synthesize_domain_notes(
             f"Upgraded Playlists and Smart Playlists with {pl_detail}",
         )
 
+    # Playlist queue actions & Playlist Detail add-song position toggle
+    if is_net_added_marker("onPlayPlaylistNext", find_files(summaries, "PlaylistsScreen", "PlaylistDetailScreen.kt")) or is_net_added_marker(
+        "playlist_menu_add_song_position", find_files(summaries, "PlaylistDetailScreen.kt")
+    ):
+        add_domain(
+            79,
+            "playlist_actions",
+            "Highlights",
+            "Added Play Next and Add to Queue actions for playlists, plus a Top/Bottom add-song position toggle directly inside Playlist Detail",
+        )
+
+    # Sonic Studio & DNA Engine
+    sonic_files = find_files(summaries, "SonicStudioSheet.kt", "SonicStudioEngine.kt")
+    if sum_churn(sonic_files) >= 120 and sum_meaningful(sonic_files) >= 60:
+        add_domain(
+            90,
+            "sonic_studio",
+            "Improvements",
+            "Upgraded Sonic Studio & DNA with smoother open/close and drag handling, offline mood and vocal-texture song matching (no API key needed), refined A-B repeat, and Play Next / Add to Queue actions",
+        )
+
+    # Equalizer UI & dragging
+    eq_files = find_files(summaries, "EqualizerVisualizer.kt")
+    if sum_churn(eq_files) >= 100 and sum_meaningful(eq_files) >= 50:
+        add_domain(
+            82,
+            "equalizer_ui",
+            "Improvements",
+            "Upgraded the Equalizer UI with smoother curve dragging and clearer visibility in both Light and Dark modes",
+        )
+
+    # Live Lyrics Widget corner glow
+    if sum_churn(find_files(summaries, "WidgetBitmapRenderer.kt")) >= 60:
+        add_domain(
+            73,
+            "widgets",
+            "Improvements",
+            "Refined the Live Lyrics widget with subtle corner-only gradient glow and cleaner center legibility",
+        )
+
+    # Search lag fix & alias search
+    if sum_churn(find_files(summaries, "SearchScreen.kt")) >= 60:
+        add_domain(
+            88,
+            "search_perf",
+            "Fixes",
+            "Fixed keyboard lag when switching to the Artists filter in Search by precomputing artist, album, and folder indexes off the main thread with alias-aware matching",
+        )
+
+    # Tag Editor & Search Online Covers IME fix
+    if sum_churn(find_files(summaries, "TagEditorDialog.kt")) >= 10:
+        add_domain(
+            85,
+            "tag_editor",
+            "Fixes",
+            "Fixed the Search Online Covers dialog collapsing when the keyboard opens and ensured saving tags no longer interrupts active playback",
+        )
+
+    # Turbo drag-to-reorder
+    if sum_churn(find_files(summaries, "ReorderableLazyListState.kt")) >= 30:
+        add_domain(
+            76,
+            "drag_reorder",
+            "Improvements",
+            "Added accelerated edge scrolling when dragging songs to the top or bottom of long lists while keeping normal precision for short moves",
+        )
+
+    # Auto-Fetch Lyrics toggle & AI key gating
+    if sum_churn(find_files(summaries, "LyricsFetcher.kt")) >= 10 or is_net_added_marker(
+        "auto_fetch_lyrics_enabled", settings_files
+    ):
+        add_domain(
+            77,
+            "lyrics_controls",
+            "Improvements",
+            "Added an Auto-Fetch Lyrics toggle in Settings and gated Translate/Transcribe actions behind a verified Gemini API key with a clear setup guide when lyrics are missing",
+        )
+
+    # Updated default settings (non-destructive)
+    prefs_net = combined_net_blob(find_files(summaries, "UserPreferences.kt"))
+    if "KEEP_SCREEN_AWAKE] = true" in prefs_net or 'PLAYLIST_ADD_SONG_POSITION] = "TOP"' in prefs_net:
+        add_domain(
+            74,
+            "default_settings",
+            "Improvements",
+            "Updated default settings for new installs (Keep Screen Awake ON, Playlist Add Position TOP, Database Storage Tier Maximum, 30s-360s duration filter) without changing existing users' saved settings",
+        )
+
     # Onboarding & Adaptive Layout Scaling
+    has_onboarding_intro = any(f.is_new and f.basename == "OnboardingLaunchIntro.kt" for f in summaries.values())
     has_adaptive = any(f.is_new and f.basename == "AdaptiveLayoutMetrics.kt" for f in onboarding_files)
     has_onboarding_upgrade = sum_churn(find_files(summaries, "OnboardingScreen.kt")) >= 200
     if has_adaptive and has_onboarding_upgrade:
@@ -1086,7 +1244,7 @@ def synthesize_domain_notes(
             "Improvements",
             "Added adaptive layout scaling across dialogs, player controls, and navigation bars for better fit on all screen sizes",
         )
-    elif has_onboarding_upgrade:
+    elif has_onboarding_upgrade and not has_onboarding_intro:
         add_domain(
             71,
             "onboarding",
@@ -1127,7 +1285,14 @@ def synthesize_domain_notes(
     # Home Feed Visuals & Trend Polish (only on substantial actual changes, not old markers!)
     if sum_churn(home_files) >= 120 and sum_meaningful(home_files) >= 60:
         home_blob = combined_net_blob(home_files)
-        if "Trending" in home_blob or "heroAccent" in home_blob or "heroTitleColor" in home_blob:
+        if "resolveLightHeroWaveformAccent" in home_blob or "Welcome" in home_blob or "previous_queues" in home_blob.lower():
+            add_domain(
+                78,
+                "home_feed",
+                "Improvements",
+                "Refined Home screens with Welcome headers in Minimal Stream and Neon Studio Deck, light-mode Hero Spotlight theme-tinted waveform, sharper Recently Played artwork, sidebar Settings deep links, and a 4-section minimum",
+            )
+        elif "Trending" in home_blob or "heroAccent" in home_blob or "heroTitleColor" in home_blob:
             add_domain(
                 66,
                 "home_feed",
@@ -1217,6 +1382,22 @@ DOMAIN_COVERAGE_KEYWORDS: Dict[str, Tuple[str, ...]] = {
     "playback": ("crossfade", "playback manager", "playback engine", "loudness", "normaliz", "sonic", "stale uri"),
     "widgets": ("widget",),
     "update_dialog": ("update notes", "recent releases", "update dialog", "changelog"),
+    "previous_queues": ("previous queue", "queue a-d", "queues a-d"),
+    "cast_dual_volume": ("dual cast volume", "cast volume", "remote volume"),
+    "external_audio": ("external audio",),
+    "theme_schedule": ("theme schedule", "schedule picker", "12h/24h"),
+    "onboarding_intro": ("onboarding", "launch intro"),
+    "artist_grouping": ("artist grouping", "masstamilan", "acronym", "artist normalization", "local sync", "artist about"),
+    "normalize_alerts": ("normalize alert", "normalize audio"),
+    "now_playing_polish": ("now playing", "idle icon", "vinyl light mode", "keep-awake", "keep awake", "centered lyric", "single centered lyric", "space budget", "volume-first"),
+    "playlist_actions": ("play next", "add to queue", "add-song position"),
+    "sonic_studio": ("sonic studio", "dna", "a-b repeat"),
+    "equalizer_ui": ("equalizer", "eq ui"),
+    "search_perf": ("search", "keyboard lag", "artists filter"),
+    "tag_editor": ("tag editor", "online covers", "ime collapse"),
+    "drag_reorder": ("drag", "reorder", "turbo drag"),
+    "lyrics_controls": ("auto-fetch lyrics", "transcribe", "translate", "lyrics gating"),
+    "default_settings": ("default settings", "database storage tier", "ignore audio duration", "max song duration"),
 }
 
 
