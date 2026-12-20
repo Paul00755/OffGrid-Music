@@ -103,6 +103,8 @@ fun PlaylistDetailScreen(
     onReorderSongs: ((List<Song>) -> Unit)? = null,
     onPlayPlaylistNext: ((List<Song>) -> Unit)? = null,
     onAddPlaylistToQueue: ((List<Song>) -> Unit)? = null,
+    playlistAddSongPosition: String = "TOP",
+    onSetPlaylistAddSongPosition: ((String) -> Unit)? = null,
     modifier: Modifier = Modifier
 ) {
     val context = LocalContext.current
@@ -804,6 +806,49 @@ fun PlaylistDetailScreen(
                                     onClick = {
                                         showOptionsMenu = false
                                         onRemoveDuplicates()
+                                    }
+                                )
+                            }
+                            if (onSetPlaylistAddSongPosition != null) {
+                                val isAddAtTop = playlistAddSongPosition.equals("TOP", ignoreCase = true)
+                                val nextPosition = if (isAddAtTop) "BOTTOM" else "TOP"
+                                DropdownMenuItem(
+                                    text = {
+                                        Column(verticalArrangement = Arrangement.spacedBy(1.dp)) {
+                                            Text(
+                                                text = "Add New Songs: ${if (isAddAtTop) "Top" else "Bottom"}",
+                                                color = BentoTextPrimary,
+                                                fontSize = 14.sp,
+                                                fontWeight = FontWeight.Medium
+                                            )
+                                            Text(
+                                                text = "Tap to switch to ${if (isAddAtTop) "Bottom (End)" else "Top (Beginning)"}",
+                                                color = BentoTextSecondary,
+                                                fontSize = 11.5.sp
+                                            )
+                                        }
+                                    },
+                                    leadingIcon = {
+                                        Box(
+                                            modifier = Modifier
+                                                .size(32.dp)
+                                                .clip(RoundedCornerShape(10.dp))
+                                                .background(BentoPrimary.copy(alpha = 0.14f)),
+                                            contentAlignment = Alignment.Center
+                                        ) {
+                                            Icon(
+                                                imageVector = if (isAddAtTop) Icons.Default.VerticalAlignTop else Icons.Default.VerticalAlignBottom,
+                                                contentDescription = "Add new songs position",
+                                                tint = BentoPrimary,
+                                                modifier = Modifier.size(18.dp)
+                                            )
+                                        }
+                                    },
+                                    contentPadding = PaddingValues(horizontal = 14.dp, vertical = 6.dp),
+                                    modifier = Modifier.testTag("playlist_menu_add_song_position"),
+                                    onClick = {
+                                        showOptionsMenu = false
+                                        onSetPlaylistAddSongPosition(nextPosition)
                                     }
                                 )
                             }

@@ -527,8 +527,8 @@ class LibraryScanner(
             val isFullDeviceScan = prefs.fullDeviceScan.firstOrNull() ?: false
             val included = if (isFullDeviceScan) emptyList() else (folderDao?.getIncludedFoldersList() ?: emptyList())
             val excluded = folderDao?.getExcludedFoldersList() ?: emptyList()
-            val ignoreDurationSec = prefs.ignoreAudioDuration.firstOrNull() ?: 0
-            val maxDurationSec = prefs.maxSongDuration.firstOrNull() ?: 300
+            val ignoreDurationSec = prefs.ignoreAudioDuration.firstOrNull() ?: 30
+            val maxDurationSec = prefs.maxSongDuration.firstOrNull() ?: 360
             val ignoreDurationMs = ignoreDurationSec * 1000L
             val maxDurationMs = if (maxDurationSec >= 300) Long.MAX_VALUE else maxDurationSec * 1000L
 

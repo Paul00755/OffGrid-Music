@@ -100,7 +100,7 @@ fun OnboardingScreen(
     hasAllFilesAccess: Boolean = false,
     folders: List<FolderInfo> = emptyList(),
     ignoreDurationSec: Int = 0,
-    maxDurationSec: Int = 300,
+    maxDurationSec: Int = 360,
     fullDeviceScan: Boolean = false,
     selectedThemeMode: String = "DARK",
     isSystemDark: Boolean = true,

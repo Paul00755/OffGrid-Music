@@ -696,15 +696,15 @@ abstract class AppDatabase : RoomDatabase() {
                 val now = System.currentTimeMillis()
 
                 val tier = try {
-                    UserPreferencesRepository.getInstance(context).databaseStorageTier.firstOrNull() ?: "EXPANDED"
+                    UserPreferencesRepository.getInstance(context).databaseStorageTier.firstOrNull() ?: "MAXIMUM"
                 } catch (_: Exception) {
-                    "EXPANDED"
+                    "MAXIMUM"
                 }
 
                 val (historyLimit, playlistEventsLimit, searchLimit, lyricsLimit, unqualifiedDays) = when (tier) {
-                    "MAXIMUM" -> Tuple5(100000, 50000, 200, 50000, 90L)
+                    "EXPANDED" -> Tuple5(50000, 25000, 100, 15000, 60L)
                     "STANDARD" -> Tuple5(10000, 5000, 50, 3000, 30L)
-                    else -> Tuple5(50000, 25000, 100, 15000, 60L) // EXPANDED default
+                    else -> Tuple5(100000, 50000, 200, 50000, 90L) // MAXIMUM default
                 }
 
                 val cutoffTime = now - unqualifiedDays * 24 * 60 * 60 * 1000

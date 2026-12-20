@@ -64,9 +64,9 @@ object DatabaseStorageManager {
         val smartCount = try { db.smartPlaylistDao().getSmartPlaylistCountOnce() } catch (_: Exception) { 0 }
 
         val tier = try {
-            UserPreferencesRepository.getInstance(context).databaseStorageTier.firstOrNull() ?: "EXPANDED"
+            UserPreferencesRepository.getInstance(context).databaseStorageTier.firstOrNull() ?: "MAXIMUM"
         } catch (_: Exception) {
-            "EXPANDED"
+            "MAXIMUM"
         }
 
         val (quotaLimit, quotaRemaining, quotaUsagePercentage) = calculateQuotaUsage(historyCount, tier)

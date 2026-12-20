@@ -1920,7 +1920,7 @@ class MusicViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
     fun setIgnoreAudioDuration(sec: Int) {
-        val safeSec = sec.coerceIn(0, 300)
+        val safeSec = sec.coerceIn(0, 360)
         ignoreDurationJob?.cancel()
         ignoreDurationJob = viewModelScope.launch(Dispatchers.IO) {
             withContext(kotlinx.coroutines.NonCancellable) {
@@ -1936,7 +1936,7 @@ class MusicViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun setMaxSongDuration(sec: Int) {
-        val safeSec = sec.coerceIn(0, 300)
+        val safeSec = sec.coerceIn(0, 360)
         ignoreDurationJob?.cancel()
         ignoreDurationJob = viewModelScope.launch(Dispatchers.IO) {
             withContext(kotlinx.coroutines.NonCancellable) {

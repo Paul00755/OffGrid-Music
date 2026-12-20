@@ -139,7 +139,7 @@ fun NowPlayingScreen(
     onSeekBackward: () -> Unit = {},
     onSeekForward: () -> Unit = {},
     playbackPositionFlow: StateFlow<Long>? = null,
-    keepScreenAwake: Boolean = false,
+    keepScreenAwake: Boolean = true,
     gesturePlaybackEnabled: Boolean = true,
     lyricsAutoScroll: Boolean = true,
     onSaveLyricsOffset: ((Long, Long) -> Unit)? = null,

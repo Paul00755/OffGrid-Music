@@ -12,12 +12,15 @@ import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.test.onAllNodesWithTag
+import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.unit.dp
 import androidx.test.core.app.ApplicationProvider
+import com.example.data.local.UserPreferencesRepository
 import com.example.data.model.Lyrics
+import com.example.data.model.Playlist
 import com.example.data.model.Song
 import com.example.scanner.ScanProgress
 import com.example.service.ExternalAudioPlaybackService
@@ -30,6 +33,7 @@ import com.example.ui.screens.OnboardingScreen
 import com.example.ui.screens.resolveLightHeroWaveformAccent
 import com.example.ui.components.resolveNowPlayingSpaceBudget
 import com.example.ui.screens.NowPlayingScreen
+import com.example.ui.screens.PlaylistDetailScreen
 import com.example.ui.screens.layouts.NowPlayingMinimalGlass
 import com.example.ui.screens.layouts.NowPlayingNeonWaveform
 import com.example.ui.screens.layouts.NowPlayingVinylTurntable
@@ -697,5 +701,48 @@ class BatchFourFixesVerificationTest {
         assertEquals("0:21", ExternalAudioPlaybackService.formatExternalAudioTimeLabel(21_000L, 0L))
         assertEquals("1:01:05 / 1:02:00", ExternalAudioPlaybackService.formatExternalAudioTimeLabel(3_665_000L, 3_720_000L))
         assertEquals("0:00 / 0:10", ExternalAudioPlaybackService.formatExternalAudioTimeLabel(-500L, 10_000L))
+    }
+
+    @Test
+    fun updatedDefaultSettingsMatchRequestedValues() {
+        val prefs = UserPreferencesRepository.getInstance(context)
+        assertTrue(prefs.getKeepScreenAwakeSync())
+        assertEquals("TOP", prefs.getPlaylistAddSongPositionSync())
+        assertEquals("MAXIMUM", prefs.getDatabaseStorageTierSync())
+        assertEquals(30, prefs.getIgnoreAudioDurationSync())
+        assertEquals(360, prefs.getMaxSongDurationSync())
+    }
+
+    @Test
+    fun playlistDetailScreenExposesAndTogglesAddSongPosition() {
+        var selectedPosition: String? = null
+        val playlist = Playlist(id = 42L, name = "Road Trip", songCount = 1)
+        composeTestRule.setContent {
+            MyApplicationTheme(themeMode = "DARK") {
+                PlaylistDetailScreen(
+                    playlist = playlist,
+                    playlistSongs = listOf(sampleSong()),
+                    allPlaylists = listOf(playlist),
+                    playbackState = PlaybackState(),
+                    onBackClick = {},
+                    onSongClick = { _, _ -> },
+                    onFavoriteToggle = {},
+                    onRemoveSongFromPlaylist = { _, _ -> },
+                    onDeletePlaylist = {},
+                    onAddSongToPlaylist = { _, _ -> },
+                    onCreateNewPlaylist = {},
+                    playlistAddSongPosition = "TOP",
+                    onSetPlaylistAddSongPosition = { selectedPosition = it }
+                )
+            }
+        }
+        composeTestRule.waitForIdle()
+        composeTestRule.onNodeWithContentDescription("Playlist Options").performClick()
+        composeTestRule.waitForIdle()
+        composeTestRule.onNodeWithTag("playlist_menu_add_song_position").assertIsDisplayed()
+        composeTestRule.onNodeWithText("Add New Songs: Top").assertIsDisplayed()
+        composeTestRule.onNodeWithTag("playlist_menu_add_song_position").performClick()
+        composeTestRule.waitForIdle()
+        assertEquals("BOTTOM", selectedPosition)
     }
 }

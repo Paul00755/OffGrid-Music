@@ -202,7 +202,7 @@ class UserPreferencesRepository(private val context: Context) {
         val PAUSE_ON_ZERO_VOLUME = booleanPreferencesKey("pause_on_zero_volume")
         val AUTO_RESUME_ON_VOLUME_INCREASE = booleanPreferencesKey("auto_resume_on_volume_increase")
         val IGNORE_AUDIO_DURATION = intPreferencesKey("ignore_audio_duration") // Minimum duration in seconds
-        val MAX_SONG_DURATION = intPreferencesKey("max_song_duration_sec") // Maximum duration in seconds (default 300)
+        val MAX_SONG_DURATION = intPreferencesKey("max_song_duration_sec") // Maximum duration in seconds (default 360)
         val FULL_DEVICE_SCAN = booleanPreferencesKey("full_device_scan") // Whether to scan whole device or selected folders
         val STORE_INDEXED_SONGS_LOCALLY = booleanPreferencesKey("store_indexed_songs_locally") // Sync cleaned/indexed song names to local storage & filenames
         val FADE_IN_OUT_MS = intPreferencesKey("fade_in_out_ms") // 0..5000 ms (legacy)
@@ -520,7 +520,7 @@ class UserPreferencesRepository(private val context: Context) {
             fadeInMs = prefs[PreferenceKeys.FADE_IN_MS] ?: prefs[PreferenceKeys.FADE_IN_OUT_MS] ?: readIntCached("fade_in_ms", 1000),
             fadeOutMs = prefs[PreferenceKeys.FADE_OUT_MS] ?: prefs[PreferenceKeys.FADE_IN_OUT_MS] ?: readIntCached("fade_out_ms", 1000),
             shakeToSkip = prefs[PreferenceKeys.SHAKE_TO_SKIP] ?: readBoolCached("shake_to_skip", false),
-            keepScreenAwake = prefs[PreferenceKeys.KEEP_SCREEN_AWAKE] ?: readBoolCached("keep_screen_awake", false),
+            keepScreenAwake = prefs[PreferenceKeys.KEEP_SCREEN_AWAKE] ?: readBoolCached("keep_screen_awake", true),
             audioBalance = prefs[PreferenceKeys.AUDIO_BALANCE] ?: readFloatCached("audio_balance", 0f),
             equalizerPreset = prefs[PreferenceKeys.EQUALIZER_PRESET] ?: readStringCached("equalizer_preset", "NORMAL"),
             customEqBands = prefs[PreferenceKeys.CUSTOM_EQ_BANDS] ?: readStringCached("custom_eq_bands", "0.0,0.0,0.0,0.0,0.0"),
@@ -540,13 +540,13 @@ class UserPreferencesRepository(private val context: Context) {
             gesturePlaybackEnabled = prefs[PreferenceKeys.GESTURE_PLAYBACK_ENABLED] ?: readBoolCached("gesture_playback_enabled", true),
             highRefreshRate = prefs[PreferenceKeys.HIGH_REFRESH_RATE] ?: readBoolCached("high_refresh_rate", true),
             addToQueuePosition = prefs[PreferenceKeys.ADD_TO_QUEUE_POSITION] ?: readStringCached("add_to_queue_position", "BOTTOM"),
-            playlistAddSongPosition = prefs[PreferenceKeys.PLAYLIST_ADD_SONG_POSITION] ?: readStringCached("playlist_add_song_position", "BOTTOM"),
+            playlistAddSongPosition = prefs[PreferenceKeys.PLAYLIST_ADD_SONG_POSITION] ?: readStringCached("playlist_add_song_position", "TOP"),
             playlistViewMode = prefs[PreferenceKeys.PLAYLIST_VIEW_MODE] ?: readStringCached("playlist_view_mode", "GRID"),
             homeSections = prefs[PreferenceKeys.HOME_SECTIONS] ?: readStringCached("home_sections", defaultHomeSectionsRaw),
-            databaseStorageTier = prefs[PreferenceKeys.DATABASE_STORAGE_TIER] ?: readStringCached("database_storage_tier", "EXPANDED"),
+            databaseStorageTier = prefs[PreferenceKeys.DATABASE_STORAGE_TIER] ?: readStringCached("database_storage_tier", "MAXIMUM"),
             customDisplayName = prefs[PreferenceKeys.CUSTOM_DISPLAY_NAME],
             customAvatarUri = prefs[PreferenceKeys.CUSTOM_AVATAR_URI],
-            ignoreAudioDuration = prefs[PreferenceKeys.IGNORE_AUDIO_DURATION] ?: readIntCached("ignore_audio_duration", 0),
+            ignoreAudioDuration = prefs[PreferenceKeys.IGNORE_AUDIO_DURATION] ?: readIntCached("ignore_audio_duration", 30),
             librarySortOption = prefs[PreferenceKeys.LIBRARY_SORT_OPTION] ?: readStringCached("library_sort_option", "RECENTLY_ADDED"),
             librarySortAscending = prefs[PreferenceKeys.LIBRARY_SORT_ASCENDING] ?: readBoolCached("library_sort_ascending", true),
             sleepTimerMode = prefs[PreferenceKeys.SLEEP_TIMER_MODE] ?: readStringCached("sleep_timer_mode", "TIME"),
@@ -889,9 +889,9 @@ class UserPreferencesRepository(private val context: Context) {
     }
 
     val databaseStorageTier: Flow<String> = safeData.map { prefs ->
-        prefs[PreferenceKeys.DATABASE_STORAGE_TIER] ?: readStringCached("database_storage_tier", "EXPANDED")
+        prefs[PreferenceKeys.DATABASE_STORAGE_TIER] ?: readStringCached("database_storage_tier", "MAXIMUM")
     }
-    fun getDatabaseStorageTierSync(): String = readStringCached("database_storage_tier", "EXPANDED")
+    fun getDatabaseStorageTierSync(): String = readStringCached("database_storage_tier", "MAXIMUM")
 
     suspend fun setDatabaseStorageTier(tier: String) {
         val now = System.currentTimeMillis()
@@ -1568,15 +1568,15 @@ class UserPreferencesRepository(private val context: Context) {
     val playlistAddSongPosition: Flow<String> = safeData.map { prefs ->
         val explicitLocal = bootCachePrefs.getBoolean("pref_playlist_add_song_position_explicit_v1", false)
         val raw = if (explicitLocal) {
-            readStringCached("playlist_add_song_position", "BOTTOM")
+            readStringCached("playlist_add_song_position", "TOP")
         } else {
-            prefs[PreferenceKeys.PLAYLIST_ADD_SONG_POSITION] ?: readStringCached("playlist_add_song_position", "BOTTOM")
+            prefs[PreferenceKeys.PLAYLIST_ADD_SONG_POSITION] ?: readStringCached("playlist_add_song_position", "TOP")
         }
-        if (raw.equals("TOP", ignoreCase = true)) "TOP" else "BOTTOM"
+        if (raw.equals("BOTTOM", ignoreCase = true)) "BOTTOM" else "TOP"
     }
     fun getPlaylistAddSongPositionSync(): String {
-        val raw = readStringCached("playlist_add_song_position", "BOTTOM")
-        return if (raw.equals("TOP", ignoreCase = true)) "TOP" else "BOTTOM"
+        val raw = readStringCached("playlist_add_song_position", "TOP")
+        return if (raw.equals("BOTTOM", ignoreCase = true)) "BOTTOM" else "TOP"
     }
 
     val playlistViewMode: Flow<String> = safeData.map { prefs ->
@@ -1745,14 +1745,14 @@ class UserPreferencesRepository(private val context: Context) {
     fun getAutoResumeOnVolumeIncreaseSync(): Boolean = readBoolCached("auto_resume_on_volume_increase", true)
 
     val ignoreAudioDuration: Flow<Int> = safeData.map { prefs ->
-        prefs[PreferenceKeys.IGNORE_AUDIO_DURATION] ?: readIntCached("ignore_audio_duration", 0)
+        prefs[PreferenceKeys.IGNORE_AUDIO_DURATION] ?: readIntCached("ignore_audio_duration", 30)
     }
-    fun getIgnoreAudioDurationSync(): Int = readIntCached("ignore_audio_duration", 0)
+    fun getIgnoreAudioDurationSync(): Int = readIntCached("ignore_audio_duration", 30)
 
     val maxSongDuration: Flow<Int> = safeData.map { prefs ->
-        prefs[PreferenceKeys.MAX_SONG_DURATION] ?: readIntCached("max_song_duration_sec", 300)
+        prefs[PreferenceKeys.MAX_SONG_DURATION] ?: readIntCached("max_song_duration_sec", 360)
     }
-    fun getMaxSongDurationSync(): Int = readIntCached("max_song_duration_sec", 300)
+    fun getMaxSongDurationSync(): Int = readIntCached("max_song_duration_sec", 360)
 
     val fullDeviceScan: Flow<Boolean> = safeData.map { prefs ->
         prefs[PreferenceKeys.FULL_DEVICE_SCAN] ?: readBoolCached("full_device_scan", false)
@@ -1780,9 +1780,9 @@ class UserPreferencesRepository(private val context: Context) {
     fun getShakeToSkipSync(): Boolean = readBoolCached("shake_to_skip", false)
 
     val keepScreenAwake: Flow<Boolean> = safeData.map { prefs ->
-        prefs[PreferenceKeys.KEEP_SCREEN_AWAKE] ?: readBoolCached("keep_screen_awake", false)
+        prefs[PreferenceKeys.KEEP_SCREEN_AWAKE] ?: readBoolCached("keep_screen_awake", true)
     }
-    fun getKeepScreenAwakeSync(): Boolean = readBoolCached("keep_screen_awake", false)
+    fun getKeepScreenAwakeSync(): Boolean = readBoolCached("keep_screen_awake", true)
 
     val audioBalance: Flow<Float> = safeData.map { prefs ->
         prefs[PreferenceKeys.AUDIO_BALANCE] ?: readFloatCached("audio_balance", 0f)
@@ -3317,7 +3317,7 @@ class UserPreferencesRepository(private val context: Context) {
                 .putInt("pref_fade_in_ms", 1000)
                 .putInt("pref_fade_out_ms", 1000)
                 .putBoolean("pref_shake_to_skip", false)
-                .putBoolean("pref_keep_screen_awake", false)
+                .putBoolean("pref_keep_screen_awake", true)
                 .putFloat("pref_audio_balance", 0f)
                 .putString("pref_equalizer_preset", "NORMAL")
                 .putString("pref_custom_eq_bands", "0.0,0.0,0.0,0.0,0.0")
@@ -3337,15 +3337,15 @@ class UserPreferencesRepository(private val context: Context) {
                 .putBoolean("pref_high_refresh_rate", true)
                 .putString("pref_add_to_queue_position", "BOTTOM")
                 .putBoolean("pref_add_to_queue_position_explicit_v1", false)
-                .putString("pref_playlist_add_song_position", "BOTTOM")
+                .putString("pref_playlist_add_song_position", "TOP")
                 .putBoolean("pref_playlist_add_song_position_explicit_v1", false)
                 .putString("pref_playlist_view_mode", "GRID")
                 .putString("pref_home_sections", defaultHomeSectionsRaw)
                 .putString("pref_bottom_nav_order", DEFAULT_BOTTOM_NAV_ORDER_RAW)
                 .putBoolean("pref_auto_open_search_keyboard", true)
-                .putString("pref_database_storage_tier", "EXPANDED")
-                .putInt("pref_ignore_audio_duration", 0)
-                .putInt("pref_max_song_duration_sec", 300)
+                .putString("pref_database_storage_tier", "MAXIMUM")
+                .putInt("pref_ignore_audio_duration", 30)
+                .putInt("pref_max_song_duration_sec", 360)
                 .putBoolean("pref_full_device_scan", false)
                 .putBoolean("pref_store_indexed_songs_locally", false)
                 .putString("pref_library_sort_option", "RECENTLY_ADDED")
@@ -3425,7 +3425,7 @@ class UserPreferencesRepository(private val context: Context) {
             prefs[PreferenceKeys.FADE_IN_MS] = 1000
             prefs[PreferenceKeys.FADE_OUT_MS] = 1000
             prefs[PreferenceKeys.SHAKE_TO_SKIP] = false
-            prefs[PreferenceKeys.KEEP_SCREEN_AWAKE] = false
+            prefs[PreferenceKeys.KEEP_SCREEN_AWAKE] = true
             prefs[PreferenceKeys.AUDIO_BALANCE] = 0f
             prefs[PreferenceKeys.EQUALIZER_PRESET] = "NORMAL"
             prefs[PreferenceKeys.CUSTOM_EQ_BANDS] = "0.0,0.0,0.0,0.0,0.0"
@@ -3444,14 +3444,14 @@ class UserPreferencesRepository(private val context: Context) {
             prefs[PreferenceKeys.GESTURE_PLAYBACK_ENABLED] = true
             prefs[PreferenceKeys.HIGH_REFRESH_RATE] = true
             prefs[PreferenceKeys.ADD_TO_QUEUE_POSITION] = "BOTTOM"
-            prefs[PreferenceKeys.PLAYLIST_ADD_SONG_POSITION] = "BOTTOM"
+            prefs[PreferenceKeys.PLAYLIST_ADD_SONG_POSITION] = "TOP"
             prefs[PreferenceKeys.PLAYLIST_VIEW_MODE] = "GRID"
             prefs[PreferenceKeys.HOME_SECTIONS] = defaultHomeSectionsRaw
             prefs[PreferenceKeys.BOTTOM_NAV_ORDER] = DEFAULT_BOTTOM_NAV_ORDER_RAW
             prefs[PreferenceKeys.AUTO_OPEN_SEARCH_KEYBOARD] = true
-            prefs[PreferenceKeys.DATABASE_STORAGE_TIER] = "EXPANDED"
-            prefs[PreferenceKeys.IGNORE_AUDIO_DURATION] = 0
-            prefs[PreferenceKeys.MAX_SONG_DURATION] = 300
+            prefs[PreferenceKeys.DATABASE_STORAGE_TIER] = "MAXIMUM"
+            prefs[PreferenceKeys.IGNORE_AUDIO_DURATION] = 30
+            prefs[PreferenceKeys.MAX_SONG_DURATION] = 360
             prefs[PreferenceKeys.FULL_DEVICE_SCAN] = false
             prefs[PreferenceKeys.STORE_INDEXED_SONGS_LOCALLY] = false
             prefs[PreferenceKeys.LIBRARY_SORT_OPTION] = "RECENTLY_ADDED"

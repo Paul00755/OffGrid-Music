@@ -860,6 +860,12 @@ class MainActivity : ComponentActivity() {
                                                     viewModel.recordPlaylistPlay(currentPlaylist.id)
                                                     viewModel.playbackManager.addToQueue(songs)
                                                 }
+                                            },
+                                            playlistAddSongPosition = viewModel.playlistAddSongPosition.collectAsState().value,
+                                            onSetPlaylistAddSongPosition = { pos ->
+                                                viewModel.setPlaylistAddSongPosition(pos)
+                                                val label = if (pos.equals("TOP", ignoreCase = true)) "Top (Beginning)" else "Bottom (End)"
+                                                android.widget.Toast.makeText(this@MainActivity, "New songs will be added to $label", android.widget.Toast.LENGTH_SHORT).show()
                                             }
                                         )
                                     } else if (currentSmartPlaylist != null) {
