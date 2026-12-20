@@ -70,6 +70,8 @@ class ExternalAudioPlaybackService : Service() {
     private var metadataJob: Job? = null
     @Volatile
     private var isShuttingDown: Boolean = false
+    private var lastNotifiedSecond: Long = -1L
+    private var lastNotifiedDurationSec: Long = -1L
 
     private val audioManager by lazy {
         getSystemService(Context.AUDIO_SERVICE) as? AudioManager
@@ -258,6 +260,7 @@ class ExternalAudioPlaybackService : Service() {
                     val clamped = if (exo.duration > 0L) targetMs.coerceIn(0L, exo.duration) else targetMs
                     exo.seekTo(clamped)
                     _uiState.value = _uiState.value.copy(currentPositionMs = clamped)
+                    updateForegroundNotification()
                 }
             }
             ACTION_SEEK_BY -> {
@@ -267,6 +270,7 @@ class ExternalAudioPlaybackService : Service() {
                     val target = (exo.currentPosition + deltaMs).coerceIn(0L, dur)
                     exo.seekTo(target)
                     _uiState.value = _uiState.value.copy(currentPositionMs = target)
+                    updateForegroundNotification()
                 }
             }
             ACTION_STOP -> {
@@ -282,6 +286,8 @@ class ExternalAudioPlaybackService : Service() {
         val parsedUri = runCatching { Uri.parse(uriStr) }.getOrNull() ?: return
 
         isShuttingDown = false
+        lastNotifiedSecond = -1L
+        lastNotifiedDurationSec = -1L
         playerListener?.let { listener ->
             exo.removeListener(listener)
             exo.addListener(listener)
@@ -359,6 +365,14 @@ class ExternalAudioPlaybackService : Service() {
                                 isPrepared = true
                             )
                         }
+                        val posSec = pos / 1000L
+                        val durSec = dur.coerceAtLeast(0L) / 1000L
+                        if ((exo.isPlaying && posSec != lastNotifiedSecond) ||
+                            lastNotifiedSecond < 0L ||
+                            durSec != lastNotifiedDurationSec
+                        ) {
+                            updateForegroundNotification()
+                        }
                     }
                 }
                 delay(250L)
@@ -399,6 +413,9 @@ class ExternalAudioPlaybackService : Service() {
 
     private fun buildNotification(): Notification {
         val state = _uiState.value
+        val timeLabel = formatExternalAudioTimeLabel(state.currentPositionMs, state.durationMs)
+        lastNotifiedSecond = state.currentPositionMs.coerceAtLeast(0L) / 1000L
+        lastNotifiedDurationSec = state.durationMs.coerceAtLeast(0L) / 1000L
 
         val openOverlayIntent = Intent(this, ExternalAudioPlayerActivity::class.java).apply {
             flags = Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_NEW_TASK
@@ -435,6 +452,7 @@ class ExternalAudioPlaybackService : Service() {
             .setSmallIcon(R.drawable.ic_notification)
             .setContentTitle(state.title)
             .setContentText(state.subtitle)
+            .setSubText(timeLabel)
             .setLargeIcon(state.artworkBitmap)
             .setContentIntent(contentPendingIntent)
             .setOngoing(state.isPlaying)
@@ -474,6 +492,8 @@ class ExternalAudioPlaybackService : Service() {
             return
         }
         isShuttingDown = true
+        lastNotifiedSecond = -1L
+        lastNotifiedDurationSec = -1L
         metadataJob?.cancel()
         metadataJob = null
         positionJob?.cancel()
@@ -518,6 +538,8 @@ class ExternalAudioPlaybackService : Service() {
 
     override fun onDestroy() {
         isShuttingDown = true
+        lastNotifiedSecond = -1L
+        lastNotifiedDurationSec = -1L
         positionJob?.cancel()
         metadataJob?.cancel()
         abandonTransientAudioFocus()
@@ -602,6 +624,28 @@ class ExternalAudioPlaybackService : Service() {
                     action = ACTION_STOP
                 }
             )
+        }
+
+        internal fun formatExternalAudioTimeLabel(posMs: Long, durMs: Long): String {
+            val safePosSec = posMs.coerceAtLeast(0L) / 1000L
+            val posStr = formatSecondsClock(safePosSec)
+            return if (durMs > 0L) {
+                val safeDurSec = (durMs / 1000L).coerceAtLeast(safePosSec)
+                "$posStr / ${formatSecondsClock(safeDurSec)}"
+            } else {
+                posStr
+            }
+        }
+
+        private fun formatSecondsClock(totalSeconds: Long): String {
+            val hours = totalSeconds / 3600L
+            val minutes = (totalSeconds % 3600L) / 60L
+            val seconds = totalSeconds % 60L
+            return if (hours > 0L) {
+                String.format(java.util.Locale.US, "%d:%02d:%02d", hours, minutes, seconds)
+            } else {
+                String.format(java.util.Locale.US, "%d:%02d", minutes, seconds)
+            }
         }
 
         internal fun resolveFileDisplayName(context: Context, uri: Uri): String {

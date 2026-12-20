@@ -203,7 +203,11 @@ fun LazyListScope.renderHomeFeedSections(
                                 val heroAlbumColor = if (isDarkSurface) Color.White.copy(alpha = 0.76f) else BentoTextSecondary
                                 val glassIconBg = if (isDarkSurface) Color.White.copy(alpha = 0.15f) else Color.White.copy(alpha = 0.72f)
                                 val glassIconBorder = if (isDarkSurface) Color.White.copy(alpha = 0.22f) else pillAccent.copy(alpha = 0.28f)
-                                val waveformAccent = Color.White
+                                val waveformAccent = if (isDarkSurface) {
+                                    Color.White
+                                } else {
+                                    resolveLightHeroWaveformAccent(pillAccent)
+                                }
                                 val shuffleBg = if (isDarkSurface) {
                                     Color(0xFF14151C).copy(alpha = 0.72f)
                                 } else {
@@ -3617,6 +3621,24 @@ private fun SuggestionsNewMusicMixSection(
                 }
             }
         }
+    }
+}
+
+internal fun resolveLightHeroWaveformAccent(accent: Color): Color {
+    val whiteMix = when {
+        accent.luminance() < 0.08f -> 0.44f
+        accent.luminance() < 0.25f -> 0.30f
+        else -> 0.24f
+    }
+    val lightened = androidx.compose.ui.graphics.lerp(accent, Color.White, whiteMix)
+    return if (lightened.luminance() > 0.72f) {
+        androidx.compose.ui.graphics.lerp(lightened, Color(0xFF2D2530), 0.18f)
+    } else if (lightened == accent) {
+        // Guarantee the returned color differs from BentoPrimary so NowPlayingWaveformVisualizer
+        // renders this light theme tint instead of falling back to dark #141622 ink.
+        androidx.compose.ui.graphics.lerp(accent, Color(0xFFEDE8EC), 0.22f)
+    } else {
+        lightened
     }
 }
 

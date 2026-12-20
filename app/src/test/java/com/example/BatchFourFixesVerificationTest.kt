@@ -7,6 +7,8 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Headphones
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.test.onAllNodesWithTag
@@ -18,9 +20,14 @@ import androidx.test.core.app.ApplicationProvider
 import com.example.data.model.Lyrics
 import com.example.data.model.Song
 import com.example.scanner.ScanProgress
+import com.example.service.ExternalAudioPlaybackService
+import com.example.service.NormalizationModeState
+import com.example.service.NormalizationRuntimeStatus
 import com.example.service.PlaybackState
+import com.example.ui.components.NormalizeAudioSettingsBlock
 import com.example.ui.components.OnboardingLaunchIntro
 import com.example.ui.screens.OnboardingScreen
+import com.example.ui.screens.resolveLightHeroWaveformAccent
 import com.example.ui.components.resolveNowPlayingSpaceBudget
 import com.example.ui.screens.NowPlayingScreen
 import com.example.ui.screens.layouts.NowPlayingMinimalGlass
@@ -568,5 +575,127 @@ class BatchFourFixesVerificationTest {
         composeTestRule.onNodeWithTag("onboarding_launch_intro").performClick()
         composeTestRule.waitForIdle()
         assertEquals(1, completedCount)
+    }
+
+    @Test
+    fun neonWaveformRendersSingleLyricBannerOnFullScreen() {
+        composeTestRule.setContent {
+            MyApplicationTheme(themeMode = "DARK") {
+                Box(modifier = Modifier.size(411.dp, 860.dp)) {
+                    ProvideAdaptiveLayoutMetrics {
+                        NowPlayingNeonWaveform(
+                            playbackState = PlaybackState(currentSong = sampleSong(), isPlaying = false, positionMs = 12_000L, durationMs = 193_000L),
+                            currentLyrics = sampleLyrics(),
+                            audioRouteInfo = sampleRoute(),
+                            onDismiss = {},
+                            onTogglePlayPause = {},
+                            onSkipNext = {},
+                            onSkipPrevious = {},
+                            onSeekTo = {},
+                            onFavoriteToggle = {},
+                            onToggleShuffle = {},
+                            onToggleRepeat = {},
+                            onOpenAudioOutputSwitcher = {},
+                            onOpenQueueSheet = {},
+                            onOpenLyricsSheet = {},
+                            onOpenSleepTimer = {},
+                            showVolumeBar = true,
+                            showAdvancedSongInfo = true,
+                            audioTechnicalInfo = sampleTechInfo(),
+                            showSeekButtons = false,
+                            showCurrentLyricLineInNowPlaying = true
+                        )
+                    }
+                }
+            }
+        }
+        composeTestRule.waitForIdle()
+        assertEquals(1, composeTestRule.onAllNodesWithTag("now_playing_current_lyric_banner").fetchSemanticsNodes().size)
+    }
+
+    @Test
+    fun minimalGlassRendersSingleLyricBannerOnFullScreen() {
+        composeTestRule.setContent {
+            MyApplicationTheme(themeMode = "DARK") {
+                Box(modifier = Modifier.size(411.dp, 860.dp)) {
+                    ProvideAdaptiveLayoutMetrics {
+                        NowPlayingMinimalGlass(
+                            playbackState = PlaybackState(currentSong = sampleSong(), isPlaying = false, positionMs = 12_000L, durationMs = 193_000L),
+                            currentLyrics = sampleLyrics(),
+                            audioRouteInfo = sampleRoute(),
+                            onDismiss = {},
+                            onTogglePlayPause = {},
+                            onSkipNext = {},
+                            onSkipPrevious = {},
+                            onSeekTo = {},
+                            onFavoriteToggle = {},
+                            onToggleShuffle = {},
+                            onToggleRepeat = {},
+                            onOpenAudioOutputSwitcher = {},
+                            onOpenQueueSheet = {},
+                            onOpenLyricsSheet = {},
+                            onOpenSleepTimer = {},
+                            showVolumeBar = true,
+                            showAdvancedSongInfo = true,
+                            audioTechnicalInfo = sampleTechInfo(),
+                            showSeekButtons = false,
+                            showCurrentLyricLineInNowPlaying = true
+                        )
+                    }
+                }
+            }
+        }
+        composeTestRule.waitForIdle()
+        assertEquals(1, composeTestRule.onAllNodesWithTag("now_playing_current_lyric_banner").fetchSemanticsNodes().size)
+    }
+
+    @Test
+    fun heroSpotlightLightWaveformUsesLightThemeTintNotWhiteOrBlack() {
+        val accents = listOf(
+            Color(0xFF9C575F), // Dusty rose
+            Color(0xFF00BFA5), // Teal
+            Color(0xFF101828), // Deep navy
+            Color(0xFFF2E49B)  // Pastel yellow
+        )
+        accents.forEach { accent ->
+            val tinted = resolveLightHeroWaveformAccent(accent)
+            assertNotEquals("Must not fall back to pure white for $accent", Color.White, tinted)
+            assertNotEquals("Must differ from BentoPrimary so visualizer uses tint for $accent", accent, tinted)
+            val lum = tinted.luminance()
+            assertTrue("Luminance $lum should stay light/visible for $accent", lum in 0.08f..0.75f)
+        }
+    }
+
+    @Test
+    fun normalizeAudioConflictShowsInlineBannerAndInAppAlertDialog() {
+        composeTestRule.setContent {
+            MyApplicationTheme(themeMode = "LIGHT") {
+                NormalizeAudioSettingsBlock(
+                    normalizeAudio = true,
+                    onSetNormalizeAudio = {},
+                    normalizationStatus = NormalizationRuntimeStatus(mode = NormalizationModeState.SUSPENDED_BY_EQUALIZER),
+                    isEqualizerActive = true,
+                    voiceBoostAutoDisabledMessage = null,
+                    onDismissVoiceBoostAutoDisabledMessage = {}
+                )
+            }
+        }
+        composeTestRule.waitForIdle()
+        composeTestRule.onNodeWithTag("normalize_eq_suspended_notice").assertIsDisplayed()
+        composeTestRule.onNodeWithTag("normalize_eq_suspended_alert_dialog").assertIsDisplayed()
+
+        // Dismissing the in-app alert dialog leaves the inline banner visible
+        composeTestRule.onNodeWithText("Got it").performClick()
+        composeTestRule.waitForIdle()
+        assertEquals(0, composeTestRule.onAllNodesWithTag("normalize_eq_suspended_alert_dialog").fetchSemanticsNodes().size)
+        composeTestRule.onNodeWithTag("normalize_eq_suspended_notice").assertIsDisplayed()
+    }
+
+    @Test
+    fun externalAudioNotificationTimeLabelFormatsCleanly() {
+        assertEquals("0:21 / 0:32", ExternalAudioPlaybackService.formatExternalAudioTimeLabel(21_000L, 32_000L))
+        assertEquals("0:21", ExternalAudioPlaybackService.formatExternalAudioTimeLabel(21_000L, 0L))
+        assertEquals("1:01:05 / 1:02:00", ExternalAudioPlaybackService.formatExternalAudioTimeLabel(3_665_000L, 3_720_000L))
+        assertEquals("0:00 / 0:10", ExternalAudioPlaybackService.formatExternalAudioTimeLabel(-500L, 10_000L))
     }
 }

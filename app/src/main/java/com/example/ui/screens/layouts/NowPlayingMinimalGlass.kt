@@ -213,48 +213,55 @@ fun NowPlayingMinimalGlass(
                 }
             }
 
-            // Glass Frosted Card Artwork (stays centered and full-size; centers lyric in bottom slack when uncongested)
-            var lyricRenderedInsideArtSlack = false
+            // Glass Frosted Card Artwork (stays centered and full-size; renders at most one lyric banner)
             BoxWithConstraints(
                 modifier = Modifier
                     .fillMaxWidth()
                     .weight(1f),
                 contentAlignment = Alignment.Center
             ) {
-                val cardSize = minOf(maxHeight * 0.96f, maxWidth * 0.90f, 324.dp).coerceAtLeast(116.dp)
-                val bottomSlack = ((maxHeight - cardSize) * 0.5f).coerceAtLeast(0.dp)
+                val baseCardSize = minOf(maxHeight * 0.96f, maxWidth * 0.90f, 324.dp).coerceAtLeast(116.dp)
+                val bottomSlack = ((maxHeight - baseCardSize) * 0.5f).coerceAtLeast(0.dp)
                 val centerLyricInSlack = spaceBudget.showCurrentLyric && bottomSlack >= 40.dp
-                lyricRenderedInsideArtSlack = centerLyricInSlack
+                val showFallbackLyric = !centerLyricInSlack && spaceBudget.showCurrentLyric
+                val cardSize = if (showFallbackLyric) {
+                    minOf((maxHeight - 28.dp).coerceAtLeast(116.dp) * 0.96f, maxWidth * 0.90f, 324.dp).coerceAtLeast(116.dp)
+                } else {
+                    baseCardSize
+                }
 
-                com.example.ui.components.AlbumArtGestureBox(
-                    enabled = gesturePlaybackEnabled,
-                    isPlaying = playbackState.isPlaying,
-                    onTogglePlayPause = onTogglePlayPause,
-                    onSkipPrevious = onSkipPrevious,
-                    onSkipNext = onSkipNext
-                ) {
-                    Surface(
-                        shape = RoundedCornerShape(28.dp),
-                        color = BentoCardSurface.copy(alpha = 0.7f),
-                        border = androidx.compose.foundation.BorderStroke(1.dp, BentoBorder.copy(alpha = 0.4f)),
-                        modifier = Modifier
-                            .size(cardSize)
-                            .padding(if (isCompactGlass) 4.dp else 6.dp)
+                val artCard: @Composable () -> Unit = {
+                    com.example.ui.components.AlbumArtGestureBox(
+                        enabled = gesturePlaybackEnabled,
+                        isPlaying = playbackState.isPlaying,
+                        onTogglePlayPause = onTogglePlayPause,
+                        onSkipPrevious = onSkipPrevious,
+                        onSkipNext = onSkipNext
                     ) {
-                        Box(contentAlignment = Alignment.Center, modifier = Modifier.padding(if (isCompactGlass) 10.dp else 14.dp)) {
-                            AlbumArtView(
-                                song = song,
-                                modifier = Modifier
-                                    .fillMaxSize()
-                                    .clip(RoundedCornerShape(20.dp)),
-                                cornerRadius = 20,
-                                forceHighResOnline = true
-                            )
+                        Surface(
+                            shape = RoundedCornerShape(28.dp),
+                            color = BentoCardSurface.copy(alpha = 0.7f),
+                            border = androidx.compose.foundation.BorderStroke(1.dp, BentoBorder.copy(alpha = 0.4f)),
+                            modifier = Modifier
+                                .size(cardSize)
+                                .padding(if (isCompactGlass) 4.dp else 6.dp)
+                        ) {
+                            Box(contentAlignment = Alignment.Center, modifier = Modifier.padding(if (isCompactGlass) 10.dp else 14.dp)) {
+                                AlbumArtView(
+                                    song = song,
+                                    modifier = Modifier
+                                        .fillMaxSize()
+                                        .clip(RoundedCornerShape(20.dp)),
+                                    cornerRadius = 20,
+                                    forceHighResOnline = true
+                                )
+                            }
                         }
                     }
                 }
 
                 if (centerLyricInSlack) {
+                    artCard()
                     Box(
                         modifier = Modifier
                             .fillMaxWidth()
@@ -283,31 +290,43 @@ fun NowPlayingMinimalGlass(
                                 .padding(start = 10.dp, end = 4.dp)
                         )
                     }
+                } else {
+                    Column(
+                        modifier = Modifier.fillMaxSize(),
+                        horizontalAlignment = Alignment.CenterHorizontally
+                    ) {
+                        Box(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .weight(1f),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            artCard()
+                        }
+                        if (showFallbackLyric) {
+                            com.example.ui.components.NowPlayingCurrentLyricBanner(
+                                enabled = showCurrentLyricLineInNowPlaying,
+                                hasSufficientSpace = true,
+                                currentLyrics = currentLyrics,
+                                positionMs = positionMs,
+                                playbackPositionFlow = playbackPositionFlow,
+                                lyricsSyncOffsetMs = lyricsSyncOffsetMs,
+                                onClick = {
+                                    HapticUtils.performClickHaptic(context)
+                                    onOpenLyricsSheet()
+                                },
+                                inkColor = BentoTextPrimary,
+                                accentColor = BentoPrimary,
+                                containerColor = Color.Transparent,
+                                style = com.example.ui.components.NowPlayingLyricBannerStyle.CAST_ACCENT_BAR,
+                                emphasizedSingleLine = true,
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(start = 10.dp, end = 4.dp, bottom = if (isCompactGlass) 0.dp else 2.dp)
+                            )
+                        }
+                    }
                 }
-            }
-
-            // Fallback congested-space slot right above Title & Artist when slack wasn't tall enough to center it
-            if (!lyricRenderedInsideArtSlack) {
-                com.example.ui.components.NowPlayingCurrentLyricBanner(
-                    enabled = showCurrentLyricLineInNowPlaying,
-                    hasSufficientSpace = spaceBudget.showCurrentLyric,
-                    currentLyrics = currentLyrics,
-                    positionMs = positionMs,
-                    playbackPositionFlow = playbackPositionFlow,
-                    lyricsSyncOffsetMs = lyricsSyncOffsetMs,
-                    onClick = {
-                        HapticUtils.performClickHaptic(context)
-                        onOpenLyricsSheet()
-                    },
-                    inkColor = BentoTextPrimary,
-                    accentColor = BentoPrimary,
-                    containerColor = Color.Transparent,
-                    style = com.example.ui.components.NowPlayingLyricBannerStyle.CAST_ACCENT_BAR,
-                    emphasizedSingleLine = true,
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(start = 10.dp, end = 4.dp, bottom = if (isCompactGlass) 0.dp else 2.dp)
-                )
             }
 
             // Title & Artist

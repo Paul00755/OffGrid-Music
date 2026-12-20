@@ -4855,7 +4855,7 @@ fun SettingsScreen(
                                         subtitle = if (smartQueueEnabled) {
                                             "Smart Shuffle active — analyzes playback history & genre preferences to dynamically reorder shuffled queues"
                                         } else {
-                                            "Default OFF — enable Smart Shuffle to analyze playback history & genre preferences when shuffling"
+                                            "Enable Smart Shuffle to analyze playback history & genre preferences when shuffling"
                                         },
                                         checked = smartQueueEnabled,
                                         onCheckedChange = onSetSmartQueueEnabled,

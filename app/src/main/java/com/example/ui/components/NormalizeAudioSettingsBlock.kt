@@ -21,12 +21,19 @@ import androidx.compose.material.icons.filled.Info
 import androidx.compose.material.icons.filled.PauseCircle
 import androidx.compose.material.icons.filled.RecordVoiceOver
 import androidx.compose.material.icons.filled.Tune
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -63,6 +70,105 @@ fun NormalizeAudioSettingsBlock(
     onDismissVoiceBoostAutoDisabledMessage: () -> Unit,
     modifier: Modifier = Modifier
 ) {
+    val isEqSuspending = normalizeAudio &&
+        (isEqualizerActive || normalizationStatus.mode == NormalizationModeState.SUSPENDED_BY_EQUALIZER)
+
+    // In-app alert dialog state (fires once per conflict transition; inline banners stay visible too)
+    var activeVoiceBoostAlertMessage by remember { mutableStateOf<String?>(null) }
+    var lastAlertedVoiceBoostMessage by remember { mutableStateOf<String?>(null) }
+    LaunchedEffect(voiceBoostAutoDisabledMessage) {
+        val current = voiceBoostAutoDisabledMessage?.takeIf { it.isNotBlank() }
+        if (current != null && current != lastAlertedVoiceBoostMessage) {
+            lastAlertedVoiceBoostMessage = current
+            activeVoiceBoostAlertMessage = current
+        } else if (current == null) {
+            lastAlertedVoiceBoostMessage = null
+            activeVoiceBoostAlertMessage = null
+        }
+    }
+
+    var showEqSuspendedAlert by remember { mutableStateOf(false) }
+    var hasAlertedEqSuspended by remember { mutableStateOf(false) }
+    LaunchedEffect(isEqSuspending) {
+        if (isEqSuspending && !hasAlertedEqSuspended) {
+            hasAlertedEqSuspended = true
+            showEqSuspendedAlert = true
+        } else if (!isEqSuspending) {
+            hasAlertedEqSuspended = false
+            showEqSuspendedAlert = false
+        }
+    }
+
+    if (activeVoiceBoostAlertMessage != null) {
+        val accentColor = MaterialTheme.colorScheme.tertiary
+        AlertDialog(
+            onDismissRequest = { activeVoiceBoostAlertMessage = null },
+            containerColor = BentoCardPurple,
+            icon = {
+                Icon(
+                    imageVector = Icons.Default.RecordVoiceOver,
+                    contentDescription = "Voice Boost turned off",
+                    tint = accentColor
+                )
+            },
+            title = {
+                Text(
+                    text = "Voice Boost Turned Off",
+                    fontWeight = FontWeight.Bold,
+                    color = BentoTextPrimary
+                )
+            },
+            text = {
+                Text(
+                    text = activeVoiceBoostAlertMessage.orEmpty(),
+                    fontSize = 13.sp,
+                    lineHeight = 19.sp,
+                    color = BentoTextSecondary
+                )
+            },
+            confirmButton = {
+                TextButton(onClick = { activeVoiceBoostAlertMessage = null }) {
+                    Text("Got it", fontWeight = FontWeight.SemiBold, color = BentoPrimary)
+                }
+            },
+            modifier = Modifier.testTag("voice_boost_disabled_alert_dialog")
+        )
+    } else if (showEqSuspendedAlert) {
+        val warningColor = MaterialTheme.colorScheme.secondary
+        AlertDialog(
+            onDismissRequest = { showEqSuspendedAlert = false },
+            containerColor = BentoCardPurple,
+            icon = {
+                Icon(
+                    imageVector = Icons.Default.Equalizer,
+                    contentDescription = "Equalizer active",
+                    tint = warningColor
+                )
+            },
+            title = {
+                Text(
+                    text = "Normalize Audio Paused",
+                    fontWeight = FontWeight.Bold,
+                    color = BentoTextPrimary
+                )
+            },
+            text = {
+                Text(
+                    text = "Normalize Audio is temporarily inactive while the Equalizer is enabled. Disable the Equalizer to use audio normalization.",
+                    fontSize = 13.sp,
+                    lineHeight = 19.sp,
+                    color = BentoTextSecondary
+                )
+            },
+            confirmButton = {
+                TextButton(onClick = { showEqSuspendedAlert = false }) {
+                    Text("Got it", fontWeight = FontWeight.SemiBold, color = BentoPrimary)
+                }
+            },
+            modifier = Modifier.testTag("normalize_eq_suspended_alert_dialog")
+        )
+    }
+
     Column(
         modifier = modifier
             .fillMaxWidth()
@@ -127,8 +233,6 @@ fun NormalizeAudioSettingsBlock(
         }
 
         // Equalizer interaction notice when custom/non-flat Equalizer temporarily suspends normalization
-        val isEqSuspending = normalizeAudio &&
-            (isEqualizerActive || normalizationStatus.mode == NormalizationModeState.SUSPENDED_BY_EQUALIZER)
         AnimatedVisibility(
             visible = isEqSuspending,
             enter = fadeIn() + expandVertically(),

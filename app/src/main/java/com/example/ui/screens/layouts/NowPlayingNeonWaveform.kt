@@ -309,42 +309,49 @@ fun NowPlayingNeonWaveform(
                 }
             }
 
-            // Large Centered Rounded-Square Album Art (stays centered and unreduced; centers lyric in bottom slack when uncongested)
-            var lyricRenderedInsideArtSlack = false
+            // Large Centered Rounded-Square Album Art (stays centered and unreduced; renders at most one lyric banner)
             BoxWithConstraints(
                 modifier = Modifier
                     .fillMaxWidth()
                     .weight(1f),
                 contentAlignment = Alignment.Center
             ) {
-                val maxArtSize = minOf(maxWidth * 0.94f, maxHeight * 0.96f, 340.dp).coerceAtLeast(120.dp)
-                val bottomSlack = ((maxHeight - maxArtSize) * 0.5f).coerceAtLeast(0.dp)
+                val baseArtSize = minOf(maxWidth * 0.94f, maxHeight * 0.96f, 340.dp).coerceAtLeast(120.dp)
+                val bottomSlack = ((maxHeight - baseArtSize) * 0.5f).coerceAtLeast(0.dp)
                 val centerLyricInSlack = spaceBudget.showCurrentLyric && bottomSlack >= 40.dp
-                lyricRenderedInsideArtSlack = centerLyricInSlack
+                val showFallbackLyric = !centerLyricInSlack && spaceBudget.showCurrentLyric
+                val maxArtSize = if (showFallbackLyric) {
+                    minOf(maxWidth * 0.94f, (maxHeight - 28.dp).coerceAtLeast(120.dp) * 0.96f, 340.dp).coerceAtLeast(120.dp)
+                } else {
+                    baseArtSize
+                }
 
-                com.example.ui.components.AlbumArtGestureBox(
-                    enabled = gesturePlaybackEnabled,
-                    isPlaying = playbackState.isPlaying,
-                    onTogglePlayPause = onTogglePlayPause,
-                    onSkipPrevious = onSkipPrevious,
-                    onSkipNext = onSkipNext
-                ) {
-                    Box(
-                        modifier = Modifier
-                            .size(maxArtSize)
-                            .shadow(elevation = 24.dp, shape = RoundedCornerShape(16.dp), clip = false)
-                            .clip(RoundedCornerShape(16.dp))
+                val artView: @Composable () -> Unit = {
+                    com.example.ui.components.AlbumArtGestureBox(
+                        enabled = gesturePlaybackEnabled,
+                        isPlaying = playbackState.isPlaying,
+                        onTogglePlayPause = onTogglePlayPause,
+                        onSkipPrevious = onSkipPrevious,
+                        onSkipNext = onSkipNext
                     ) {
-                        AlbumArtView(
-                            song = song,
-                            modifier = Modifier.fillMaxSize(),
-                            cornerRadius = 16,
-                            forceHighResOnline = true
-                        )
+                        Box(
+                            modifier = Modifier
+                                .size(maxArtSize)
+                                .shadow(elevation = 24.dp, shape = RoundedCornerShape(16.dp), clip = false)
+                                .clip(RoundedCornerShape(16.dp))
+                        ) {
+                            AlbumArtView(
+                                song = song,
+                                modifier = Modifier.fillMaxSize(),
+                                cornerRadius = 16,
+                                forceHighResOnline = true
+                            )
+                        }
                     }
                 }
 
                 if (centerLyricInSlack) {
+                    artView()
                     Box(
                         modifier = Modifier
                             .fillMaxWidth()
@@ -373,31 +380,43 @@ fun NowPlayingNeonWaveform(
                                 .padding(start = 6.dp, end = 4.dp)
                         )
                     }
+                } else {
+                    Column(
+                        modifier = Modifier.fillMaxSize(),
+                        horizontalAlignment = Alignment.CenterHorizontally
+                    ) {
+                        Box(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .weight(1f),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            artView()
+                        }
+                        if (showFallbackLyric) {
+                            com.example.ui.components.NowPlayingCurrentLyricBanner(
+                                enabled = showCurrentLyricLineInNowPlaying,
+                                hasSufficientSpace = true,
+                                currentLyrics = currentLyrics,
+                                positionMs = livePositionMs,
+                                playbackPositionFlow = playbackPositionFlow,
+                                lyricsSyncOffsetMs = lyricsSyncOffsetMs,
+                                onClick = {
+                                    HapticUtils.performClickHaptic(context)
+                                    onOpenLyricsSheet()
+                                },
+                                inkColor = primaryInk,
+                                accentColor = harmonizedTopAccent,
+                                containerColor = Color.Transparent,
+                                style = com.example.ui.components.NowPlayingLyricBannerStyle.CAST_ACCENT_BAR,
+                                emphasizedSingleLine = true,
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(start = 6.dp, end = 4.dp)
+                            )
+                        }
+                    }
                 }
-            }
-
-            // Fallback congested-space slot right above Seekbar/Details when slack isn't tall enough to center it
-            if (!lyricRenderedInsideArtSlack) {
-                com.example.ui.components.NowPlayingCurrentLyricBanner(
-                    enabled = showCurrentLyricLineInNowPlaying,
-                    hasSufficientSpace = spaceBudget.showCurrentLyric,
-                    currentLyrics = currentLyrics,
-                    positionMs = livePositionMs,
-                    playbackPositionFlow = playbackPositionFlow,
-                    lyricsSyncOffsetMs = lyricsSyncOffsetMs,
-                    onClick = {
-                        HapticUtils.performClickHaptic(context)
-                        onOpenLyricsSheet()
-                    },
-                    inkColor = primaryInk,
-                    accentColor = harmonizedTopAccent,
-                    containerColor = Color.Transparent,
-                    style = com.example.ui.components.NowPlayingLyricBannerStyle.CAST_ACCENT_BAR,
-                    emphasizedSingleLine = true,
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(start = 6.dp, end = 4.dp)
-                )
             }
 
             // Seek / Waveform Visualizer & Elapsed / Remaining Timestamps directly below Album Art/Lyric
