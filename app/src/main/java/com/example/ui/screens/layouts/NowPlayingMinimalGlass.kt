@@ -129,6 +129,12 @@ fun NowPlayingMinimalGlass(
                 currentLyricHeightDp = 32f
             )
             val isCompactGlass = containerMaxHeight < 640.dp || adaptiveMetrics.isShortScreen
+            val idleScale = com.example.ui.components.resolveNowPlayingIdleScale(
+                availableHeightDp = containerMaxHeight.value,
+                baseRequiredHeightDp = 505f,
+                budget = spaceBudget
+            )
+            val idleT = if (isCompactGlass) 0f else ((idleScale - 1f) / 0.18f).coerceIn(0f, 1f)
             Column(
                 modifier = Modifier
                     .align(Alignment.Center)
@@ -136,9 +142,9 @@ fun NowPlayingMinimalGlass(
                     .fillMaxSize()
                     .statusBarsPadding()
                     .navigationBarsPadding()
-                    .padding(horizontal = glassHorizontalPad, vertical = if (isCompactGlass) 6.dp else 10.dp),
+                    .padding(horizontal = glassHorizontalPad, vertical = if (isCompactGlass) 6.dp else (10f + 4f * idleT).dp),
                 horizontalAlignment = Alignment.CenterHorizontally,
-                verticalArrangement = Arrangement.spacedBy(if (isCompactGlass) 5.dp else 8.dp)
+                verticalArrangement = Arrangement.spacedBy(if (isCompactGlass) 5.dp else (8f + 8f * idleT).dp)
             ) {
             val effectiveCasting = isCastingToTv || audioRouteInfo.type == com.example.util.AudioDeviceType.TV_CAST
             // Header
@@ -336,7 +342,7 @@ fun NowPlayingMinimalGlass(
             ) {
                 Text(
                     text = song.displayTitle,
-                    fontSize = if (isCompactGlass) 20.sp else 22.sp,
+                    fontSize = if (isCompactGlass) 20.sp else (22f + 2f * idleT).sp,
                     fontWeight = FontWeight.Bold,
                     color = BentoTextPrimary,
                     textAlign = TextAlign.Center,
@@ -345,7 +351,7 @@ fun NowPlayingMinimalGlass(
                 )
                 Text(
                     text = song.displayArtist,
-                    fontSize = if (isCompactGlass) 13.sp else 14.sp,
+                    fontSize = if (isCompactGlass) 13.sp else (14f + 1f * idleT).sp,
                     color = BentoTextSecondary,
                     textAlign = TextAlign.Center,
                     maxLines = 1,
@@ -379,7 +385,7 @@ fun NowPlayingMinimalGlass(
                     playbackPositionFlow = playbackPositionFlow,
                     modifier = Modifier
                         .fillMaxWidth()
-                        .height(if (isCompactGlass) 34.dp else 40.dp)
+                        .height(if (isCompactGlass) 34.dp else (40f + 6f * idleT).dp)
                 )
                 Row(
                     modifier = Modifier.fillMaxWidth(),
@@ -409,21 +415,21 @@ fun NowPlayingMinimalGlass(
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .padding(horizontal = 16.dp, vertical = 8.dp),
+                        .padding(horizontal = 16.dp, vertical = (8f + 4f * idleT).dp),
                     horizontalArrangement = Arrangement.SpaceEvenly,
                     verticalAlignment = Alignment.CenterVertically
                 ) {
                     val isShuffleActive = playbackState.isShuffleEnabled
-                    IconButton(onClick = onToggleShuffle, modifier = Modifier.size(38.dp)) {
+                    IconButton(onClick = onToggleShuffle, modifier = Modifier.size((38f + 6f * idleT).dp)) {
                         Icon(
                             if (isShuffleActive) Icons.Default.Shuffle else Icons.Outlined.Shuffle,
                             contentDescription = if (isShuffleActive) "Shuffle on" else "Shuffle off",
                             tint = BentoTextPrimary,
-                            modifier = Modifier.size(if (isShuffleActive) 25.dp else 21.dp)
+                            modifier = Modifier.size(((if (isShuffleActive) 25f else 21f) + 4f * idleT).dp)
                         )
                     }
-                    IconButton(onClick = onSkipPrevious, modifier = Modifier.size(44.dp)) {
-                        Icon(Icons.Default.SkipPrevious, contentDescription = "Prev", tint = BentoTextPrimary, modifier = Modifier.size(28.dp))
+                    IconButton(onClick = onSkipPrevious, modifier = Modifier.size((44f + 6f * idleT).dp)) {
+                        Icon(Icons.Default.SkipPrevious, contentDescription = "Prev", tint = BentoTextPrimary, modifier = Modifier.size((28f + 5f * idleT).dp))
                     }
                     IconButton(
                         onClick = {
@@ -431,26 +437,27 @@ fun NowPlayingMinimalGlass(
                             onTogglePlayPause()
                         },
                         modifier = Modifier
-                            .size(56.dp)
+                            .size((56f + 10f * idleT).dp)
                             .clip(CircleShape)
                             .background(BentoPrimary)
+                            .testTag("glass_play_pause_button")
                     ) {
                         Icon(
                             imageVector = if (playbackState.isPlaying) Icons.Default.Pause else Icons.Default.PlayArrow,
                             contentDescription = "Play/Pause",
                             tint = BentoOnPrimary,
-                            modifier = Modifier.size(30.dp)
+                            modifier = Modifier.size((30f + 6f * idleT).dp)
                         )
                     }
-                    IconButton(onClick = onSkipNext, modifier = Modifier.size(44.dp)) {
-                        Icon(Icons.Default.SkipNext, contentDescription = "Next", tint = BentoTextPrimary, modifier = Modifier.size(28.dp))
+                    IconButton(onClick = onSkipNext, modifier = Modifier.size((44f + 6f * idleT).dp)) {
+                        Icon(Icons.Default.SkipNext, contentDescription = "Next", tint = BentoTextPrimary, modifier = Modifier.size((28f + 5f * idleT).dp))
                     }
-                    IconButton(onClick = onToggleRepeat, modifier = Modifier.size(36.dp)) {
+                    IconButton(onClick = onToggleRepeat, modifier = Modifier.size((36f + 6f * idleT).dp)) {
                         Icon(
                             imageVector = if (playbackState.repeatMode == androidx.media3.common.Player.REPEAT_MODE_ONE) Icons.Default.RepeatOne else Icons.Default.Repeat,
                             contentDescription = "Repeat",
                             tint = if (playbackState.repeatMode != androidx.media3.common.Player.REPEAT_MODE_OFF) BentoPrimary else BentoTextSecondary,
-                            modifier = Modifier.size(20.dp)
+                            modifier = Modifier.size((20f + 4f * idleT).dp)
                         )
                     }
                 }
@@ -507,11 +514,11 @@ fun NowPlayingMinimalGlass(
                     imageVector = if (effectiveCasting) Icons.Default.Tv else audioRouteInfo.icon,
                     contentDescription = if (effectiveCasting) "Playing in TV" else "Audio Output",
                     tint = if (effectiveCasting) BentoPrimary else BentoTextSecondary,
-                    modifier = Modifier.size(13.dp)
+                    modifier = Modifier.size((13f + 2f * idleT).dp)
                 )
                 Text(
                     text = if (effectiveCasting) "Playing in TV" else audioRouteInfo.name,
-                    fontSize = 11.5.sp,
+                    fontSize = (11.5f + 1f * idleT).sp,
                     fontWeight = if (effectiveCasting) FontWeight.SemiBold else FontWeight.Medium,
                     color = if (effectiveCasting) BentoPrimary else BentoTextSecondary,
                     maxLines = 1,
@@ -533,24 +540,24 @@ fun NowPlayingMinimalGlass(
                 horizontalArrangement = Arrangement.SpaceAround,
                 verticalAlignment = Alignment.CenterVertically
             ) {
-                IconButton(onClick = onFavoriteToggle, modifier = Modifier.size(36.dp)) {
+                IconButton(onClick = onFavoriteToggle, modifier = Modifier.size((36f + 8f * idleT).dp)) {
                     com.example.ui.components.AnimatedFavoriteIcon(
                         isFavorite = song.isFavorite,
                         activeTint = BentoAccentPinkText,
                         inactiveTint = BentoTextSecondary,
-                        size = 20.dp,
+                        size = (20f + 4f * idleT).dp,
                         contentDescription = "Favorite",
                         animationKey = song.id
                     )
                 }
-                IconButton(onClick = onOpenSleepTimer, modifier = Modifier.size(36.dp)) {
-                    Icon(Icons.Default.Bedtime, contentDescription = "Sleep Timer", tint = BentoTextSecondary, modifier = Modifier.size(20.dp))
+                IconButton(onClick = onOpenSleepTimer, modifier = Modifier.size((36f + 8f * idleT).dp)) {
+                    Icon(Icons.Default.Bedtime, contentDescription = "Sleep Timer", tint = BentoTextSecondary, modifier = Modifier.size((20f + 4f * idleT).dp))
                 }
-                IconButton(onClick = onOpenQueueSheet, modifier = Modifier.size(36.dp)) {
-                    Icon(Icons.Default.QueueMusic, contentDescription = "Up-Next Queue", tint = BentoPrimary, modifier = Modifier.size(20.dp))
+                IconButton(onClick = onOpenQueueSheet, modifier = Modifier.size((36f + 8f * idleT).dp)) {
+                    Icon(Icons.Default.QueueMusic, contentDescription = "Up-Next Queue", tint = BentoPrimary, modifier = Modifier.size((20f + 4f * idleT).dp))
                 }
-                IconButton(onClick = onOpenLyricsSheet, modifier = Modifier.size(36.dp)) {
-                    Icon(Icons.Default.Lyrics, contentDescription = "Lyrics", tint = BentoTextSecondary, modifier = Modifier.size(20.dp))
+                IconButton(onClick = onOpenLyricsSheet, modifier = Modifier.size((36f + 8f * idleT).dp)) {
+                    Icon(Icons.Default.Lyrics, contentDescription = "Lyrics", tint = BentoTextSecondary, modifier = Modifier.size((20f + 4f * idleT).dp))
                 }
             }
         }

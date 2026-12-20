@@ -839,7 +839,8 @@ object AudioTagWriter {
         val updated: Boolean,
         val newTitle: String,
         val newPath: String,
-        val newContentUriString: String = ""
+        val newContentUriString: String = "",
+        val newArtist: String = ""
     )
 
     /**
@@ -930,10 +931,10 @@ object AudioTagWriter {
     }
 
     /**
-     * Reads embedded ID3v2 TIT2 (or ID3v1 title) directly from the header of an MP3 file in ~1ms
-     * so we can detect dirty embedded tags on disk even when Room DB already holds the cleaned title.
+     * Reads embedded ID3v2 text frame (or ID3v1 tail field) directly from the header of an MP3 file
+     * in ~1ms so we can detect dirty embedded tags on disk even when Room DB already holds cleaned tags.
      */
-    private fun readMp3EmbeddedTitleFast(file: File): String? {
+    private fun readMp3EmbeddedTextFrameFast(file: File, targetFrameId: String, id3v1Offset: Int): String? {
         if (!file.exists() || !file.canRead() || !file.extension.equals("mp3", ignoreCase = true)) return null
         val fileLen = file.length()
         if (fileLen < 128) return null
@@ -977,25 +978,31 @@ object AudioTagWriter {
                                     (data[offset + 7].toInt() and 0xFF)
                             }
                             if (frameSize <= 0 || offset + 10 + frameSize > data.size) break
-                            if (frameId == "TIT2") {
+                            if (frameId == targetFrameId) {
                                 return decodeId3TextFrame(data, offset + 10, frameSize)?.trim()
                             }
                             offset += 10 + frameSize
                         }
                     }
                 }
-                // Fallback to ID3v1 title at tail
+                // Fallback to ID3v1 tag at tail
                 raf.seek(fileLen - 128)
-                val v1 = ByteArray(33)
+                val v1 = ByteArray(128)
                 raf.readFully(v1)
                 if (v1[0] == 'T'.code.toByte() && v1[1] == 'A'.code.toByte() && v1[2] == 'G'.code.toByte()) {
-                    String(v1, 3, 30, StandardCharsets.ISO_8859_1).trim('\u0000', ' ')
+                    String(v1, id3v1Offset, 30, StandardCharsets.ISO_8859_1).trim('\u0000', ' ')
                 } else null
             }
         } catch (_: Exception) {
             null
         }
     }
+
+    private fun readMp3EmbeddedTitleFast(file: File): String? =
+        readMp3EmbeddedTextFrameFast(file, "TIT2", 3)
+
+    private fun readMp3EmbeddedArtistFast(file: File): String? =
+        readMp3EmbeddedTextFrameFast(file, "TPE1", 33)
 
     private fun decodeId3TextFrame(data: ByteArray, start: Int, length: Int): String? {
         if (length <= 1 || start + length > data.size) return null
@@ -1022,7 +1029,11 @@ object AudioTagWriter {
      * Uses a positive verified-synced signature cache so already-synced tracks return false in O(1)
      * without permanently skipping tracks whose files still have raw/uncleaned filenames or ID3 tags.
      */
-    fun needsLocalSongNameSync(song: com.example.data.model.Song, context: Context? = null): Boolean {
+    fun needsLocalSongNameSync(
+        song: com.example.data.model.Song,
+        context: Context? = null,
+        targetArtistOverride: String? = null
+    ): Boolean {
         ensureSyncedCacheLoaded(context)
         if (song.path.isBlank() || song.path.startsWith("sample://") || song.path.startsWith("http")) {
             return false
@@ -1031,23 +1042,25 @@ object AudioTagWriter {
         if (targetTitle.isBlank() || targetTitle.equals("Unknown Title", ignoreCase = true)) {
             return false
         }
-        val targetArtist = song.displayArtist.trim()
+        val targetArtist = targetArtistOverride?.trim()?.takeIf { it.isNotBlank() } ?: song.displayArtist.trim()
+        val hasRealTargetArtist = targetArtist.isNotBlank() && !targetArtist.equals("Unknown Artist", ignoreCase = true)
         val targetAlbum = song.displayAlbum.trim()
         val titleMatchesDb = song.title.trim() == targetTitle
+        val artistMatchesDb = !hasRealTargetArtist || song.artist.trim() == targetArtist
         val desiredFileBase = sanitizeFileName(targetTitle)
-        if (desiredFileBase.isBlank()) return !titleMatchesDb
+        if (desiredFileBase.isBlank()) return !titleMatchesDb || !artistMatchesDb
 
         val currentFile = File(song.path)
-        if (!currentFile.exists()) return !titleMatchesDb
+        if (!currentFile.exists()) return !titleMatchesDb || !artistMatchesDb
 
         val sig = buildVerifiedSyncSignature(song.path, currentFile, targetTitle, targetArtist, targetAlbum)
-        if (titleMatchesDb && verifiedSyncedSignatures.contains(sig)) {
+        if (titleMatchesDb && artistMatchesDb && verifiedSyncedSignatures.contains(sig)) {
             return false
         }
 
         // Skip repeating failed physical renames within the same app session only
         val sessionKey = "${song.path.lowercase()}|$desiredFileBase"
-        if (titleMatchesDb && sessionUnrenamablePaths.contains(sessionKey)) {
+        if (titleMatchesDb && artistMatchesDb && sessionUnrenamablePaths.contains(sessionKey)) {
             return false
         }
 
@@ -1068,15 +1081,21 @@ object AudioTagWriter {
             }
         }
 
-        if (!fileNameMatches || !titleMatchesDb) {
+        if (!fileNameMatches || !titleMatchesDb || !artistMatchesDb) {
             return true
         }
 
-        // Even when filename and Room title match, verify embedded MP3 TIT2 tag on disk is actually clean
+        // Even when filename and Room tags match, verify embedded MP3 TIT2 and TPE1 tags on disk are clean
         if (currentFile.extension.equals("mp3", ignoreCase = true)) {
             val embeddedTitle = readMp3EmbeddedTitleFast(currentFile)
             if (embeddedTitle != null && embeddedTitle != targetTitle) {
                 return true
+            }
+            if (hasRealTargetArtist) {
+                val embeddedArtist = readMp3EmbeddedArtistFast(currentFile)
+                if (embeddedArtist != null && embeddedArtist != targetArtist) {
+                    return true
+                }
             }
         }
 
@@ -1098,19 +1117,27 @@ object AudioTagWriter {
     fun syncIndexedSongNameLocally(
         context: Context,
         song: com.example.data.model.Song,
-        triggerMediaScanner: Boolean = false
+        triggerMediaScanner: Boolean = false,
+        targetArtistOverride: String? = null
     ): LocalSongSyncResult {
         ensureSyncedCacheLoaded(context)
         val targetTitle = song.displayTitle.trim()
-        val targetArtist = song.displayArtist.trim()
+        val targetArtist = targetArtistOverride?.trim()?.takeIf { it.isNotBlank() } ?: song.displayArtist.trim()
+        val hasRealTargetArtist = targetArtist.isNotBlank() && !targetArtist.equals("Unknown Artist", ignoreCase = true)
         val targetAlbum = song.displayAlbum.trim()
-        if (!needsLocalSongNameSync(song, context)) {
-            return LocalSongSyncResult(updated = false, newTitle = song.title, newPath = song.path)
+        if (!needsLocalSongNameSync(song, context, targetArtistOverride = targetArtistOverride)) {
+            return LocalSongSyncResult(
+                updated = false,
+                newTitle = song.title,
+                newPath = song.path,
+                newArtist = song.artist
+            )
         }
 
         var currentFile = File(song.path)
         var finalPath = song.path
         val titleNeededDbUpdate = song.title.trim() != targetTitle
+        val artistNeededDbUpdate = hasRealTargetArtist && song.artist.trim() != targetArtist
         var embeddedTagUpdated = false
         var mediaStoreUpdated = false
 
@@ -1135,6 +1162,10 @@ object AudioTagWriter {
         val embeddedTitleMismatch = currentFile.exists() &&
             currentFile.extension.equals("mp3", ignoreCase = true) &&
             (readMp3EmbeddedTitleFast(currentFile)?.let { it != targetTitle } ?: true)
+        val embeddedArtistMismatch = hasRealTargetArtist &&
+            currentFile.exists() &&
+            currentFile.extension.equals("mp3", ignoreCase = true) &&
+            (readMp3EmbeddedArtistFast(currentFile)?.let { it != targetArtist } ?: true)
 
         val existingEmbeddedLyrics = if (currentFile.exists() && currentFile.extension.equals("mp3", ignoreCase = true)) {
             readMp3EmbeddedLyricsFast(currentFile)
@@ -1142,11 +1173,12 @@ object AudioTagWriter {
 
         try {
             if (currentFile.exists() && currentFile.canWrite()) {
-                // 1. Update embedded MP3 tags whenever on-disk embedded title differs from cleaned indexed title
-                if ((titleNeededDbUpdate || embeddedTitleMismatch) &&
+                // 1. Update embedded MP3 tags whenever on-disk embedded title or artist differs from normalized indexed metadata
+                val needsArtistWrite = artistNeededDbUpdate || embeddedArtistMismatch
+                if ((titleNeededDbUpdate || embeddedTitleMismatch || needsArtistWrite) &&
                     currentFile.extension.equals("mp3", ignoreCase = true)
                 ) {
-                    val patchedInPlace = tryUpdateMp3TitleInPlace(currentFile, targetTitle)
+                    val patchedInPlace = !needsArtistWrite && tryUpdateMp3TitleInPlace(currentFile, targetTitle)
                     if (patchedInPlace) {
                         embeddedTagUpdated = true
                     } else if (currentFile.length() in 1..(40L * 1024L * 1024L)) {
@@ -1257,7 +1289,7 @@ object AudioTagWriter {
             markSongVerifiedSynced(context, verifiedSig)
         }
 
-        val actuallyUpdated = titleNeededDbUpdate || embeddedTagUpdated || mediaStoreUpdated || finalPath != song.path
+        val actuallyUpdated = titleNeededDbUpdate || artistNeededDbUpdate || embeddedTagUpdated || mediaStoreUpdated || finalPath != song.path
         if (triggerMediaScanner && finalPath.isNotBlank() && actuallyUpdated) {
             try {
                 val pathsToScan = if (finalPath != song.path) arrayOf(song.path, finalPath) else arrayOf(finalPath)
@@ -1276,7 +1308,8 @@ object AudioTagWriter {
             updated = actuallyUpdated || finalContentUri != song.contentUriString,
             newTitle = targetTitle,
             newPath = finalPath,
-            newContentUriString = finalContentUri
+            newContentUriString = finalContentUri,
+            newArtist = if (hasRealTargetArtist) targetArtist else song.artist
         )
     }
 

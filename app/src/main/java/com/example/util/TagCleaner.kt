@@ -264,24 +264,52 @@ object TagCleaner {
         synchronized(cleanArtistCache) {
             cleanArtistCache.get(trimmed)?.let { return it }
         }
-        // If plain string without brackets, domains, or channel tags, fast return
-        if (!trimmed.contains('[') && !trimmed.contains('(') && !trimmed.contains('.') &&
-            !trimmed.contains("www", ignoreCase = true) && !trimmed.contains("topic", ignoreCase = true) &&
-            !trimmed.contains("vevo", ignoreCase = true) && !trimmed.contains("official", ignoreCase = true) &&
-            !trimmed.contains("records", ignoreCase = true) && !trimmed.contains("channel", ignoreCase = true)
-        ) {
+        // Clean each collaborator segment while preserving commas separating multiple artists
+        // and meaningful dots inside initials (e.g. "A.R. Rahman", "S.P. Balasubrahmanyam").
+        val hasNoiseHints = trimmed.contains('[') || trimmed.contains('(') ||
+            trimmed.contains('-') || trimmed.contains('–') || trimmed.contains('—') ||
+            trimmed.contains('_') || trimmed.contains('|') || trimmed.contains('~') ||
+            trimmed.contains("www", ignoreCase = true) || trimmed.contains("http", ignoreCase = true) ||
+            trimmed.contains("topic", ignoreCase = true) || trimmed.contains("vevo", ignoreCase = true) ||
+            trimmed.contains("official", ignoreCase = true) || trimmed.contains("records", ignoreCase = true) ||
+            trimmed.contains("channel", ignoreCase = true) ||
+            WEBSITE_KEYWORDS_REGEX.containsMatchIn(trimmed) ||
+            STANDALONE_DOMAINS_REGEX.containsMatchIn(trimmed) ||
+            KBPS_REGEX.containsMatchIn(trimmed)
+
+        if (!hasNoiseHints) {
             val clean = trimmed.trim('-', '_', ' ', '|', '~', ':', '–', '—', '/', '\\')
-            val res = if (clean.isBlank()) "Unknown Artist" else clean
+            val res = if (clean.isBlank() || clean.equals("unknown", ignoreCase = true)) "Unknown Artist" else clean
             synchronized(cleanArtistCache) { cleanArtistCache.put(trimmed, res) }
             return res
         }
-        var text = cleanTitle(trimmed, "")
-        text = text.replace(Regex("(?i)\\s*[-/|~]\\s*(?:Topic|Vevo|Records|Channel)\\b"), " ")
-        text = text.replace(Regex("(?i)\\b(?:Topic|Vevo|Records|Channel)\\b"), " ")
-        text = text.replace(WEBSITE_KEYWORDS_REGEX, " ")
-        text = text.replace(EDGE_PUNCT_REGEX, "")
-        text = text.trim('-', '_', ' ', '|', '~', ':', '–', '—', '/', '\\')
-        val result = if (text.isBlank() || text.equals("unknown", ignoreCase = true)) "Unknown Artist" else text
+
+        val cleanedSegments = trimmed.split(Regex("""\s*[,;]\s*""")).mapNotNull { part ->
+            var text = part.trim()
+            if (text.isBlank()) return@mapNotNull null
+            text = text.replace(WWW_REGEX, "")
+            text = text.replace(BRACKETED_SOURCES_REGEX, "")
+            text = text.replace(BRACKETED_LABELS_REGEX, "")
+            text = stripUnwantedReleaseSuffixes(text)
+            text = text.replace(Regex("(?i)\\s*[-–—/|~]\\s*(?:Topic|Vevo|Records|Channel)\\b"), " ")
+            text = text.replace(Regex("(?i)\\b(?:Topic|Vevo|Records|Channel)\\b"), " ")
+            text = text.replace(WEBSITE_KEYWORDS_REGEX, " ")
+            text = text.replace(STANDALONE_DOMAINS_REGEX, " ")
+            text = text.replace(MASSTAMILAN_EXT_REGEX, "")
+            text = text.replace(KBPS_REGEX, "")
+            text = stripUnwantedReleaseSuffixes(text)
+            text = text.replace(EMPTY_BRACKETS_REGEX, "")
+            text = text.replace(MULTI_SPACE_REGEX, " ")
+            text = text.replace(EDGE_PUNCT_REGEX, "")
+            text = text.trim('-', '_', ' ', '|', '~', ':', '–', '—', '/', '\\')
+            if (text.isBlank() || text.equals("unknown", ignoreCase = true) || text.equals("<unknown>", ignoreCase = true)) {
+                null
+            } else {
+                text
+            }
+        }
+
+        val result = if (cleanedSegments.isEmpty()) "Unknown Artist" else cleanedSegments.joinToString(", ")
         synchronized(cleanArtistCache) {
             cleanArtistCache.put(trimmed, result)
         }

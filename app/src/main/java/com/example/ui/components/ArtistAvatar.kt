@@ -43,6 +43,7 @@ fun ArtistAvatar(
 
     if (needsNetworkFetch) {
         LaunchedEffect(artistName) {
+            kotlinx.coroutines.delay(180L)
             val fetched = OnlineArtistImageFetcher.getArtistImageUrl(context, artistName)
             if (!fetched.isNullOrBlank() && imageUrl != fetched) {
                 imageUrl = fetched

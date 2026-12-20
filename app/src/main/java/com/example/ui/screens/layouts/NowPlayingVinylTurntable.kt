@@ -254,6 +254,12 @@ fun NowPlayingVinylTurntable(
                 currentLyricHeightDp = 36f
             )
             val effectiveDenseVinyl = containerMaxHeight < 640.dp || adaptiveMetrics.isShortScreen
+            val idleScale = com.example.ui.components.resolveNowPlayingIdleScale(
+                availableHeightDp = containerMaxHeight.value,
+                baseRequiredHeightDp = 535f,
+                budget = spaceBudget
+            )
+            val idleT = if (effectiveDenseVinyl) 0f else ((idleScale - 1f) / 0.18f).coerceIn(0f, 1f)
             Column(
                 modifier = Modifier
                     .align(Alignment.Center)
@@ -261,9 +267,9 @@ fun NowPlayingVinylTurntable(
                     .fillMaxSize()
                     .statusBarsPadding()
                     .navigationBarsPadding()
-                    .padding(horizontal = vinylHorizontalPad, vertical = if (effectiveDenseVinyl) 5.dp else 9.dp),
+                    .padding(horizontal = vinylHorizontalPad, vertical = if (effectiveDenseVinyl) 5.dp else (9f + 4f * idleT).dp),
                 horizontalAlignment = Alignment.CenterHorizontally,
-                verticalArrangement = Arrangement.spacedBy(if (effectiveDenseVinyl) 5.dp else 8.dp)
+                verticalArrangement = Arrangement.spacedBy(if (effectiveDenseVinyl) 5.dp else (8f + 6f * idleT).dp)
             ) {
             // 1. Minimal Audiophile Header
             Row(
@@ -920,7 +926,7 @@ fun NowPlayingVinylTurntable(
                         playbackPositionFlow = playbackPositionFlow,
                         modifier = Modifier
                             .fillMaxWidth()
-                            .height(if (isDenseLayout) 30.dp else 36.dp)
+                            .height(if (isDenseLayout) 30.dp else (36f + 6f * idleT).dp)
                             .testTag("vinyl_waveform_visualizer")
                     )
 
@@ -963,14 +969,14 @@ fun NowPlayingVinylTurntable(
                         onToggleShuffle()
                     },
                     modifier = Modifier
-                        .size(48.dp)
+                        .size((48f + 4f * idleT).dp)
                         .testTag("vinyl_shuffle_button")
                 ) {
                     Icon(
                         imageVector = if (isShuffleActive) Icons.Default.Shuffle else Icons.Outlined.Shuffle,
                         contentDescription = if (isShuffleActive) "Shuffle on" else "Shuffle off",
                         tint = if (isShuffleActive) luminousAccent else inkSecondary,
-                        modifier = Modifier.size(22.dp)
+                        modifier = Modifier.size((22f + 4f * idleT).dp)
                     )
                 }
 
@@ -980,14 +986,14 @@ fun NowPlayingVinylTurntable(
                         onSkipPrevious()
                     },
                     modifier = Modifier
-                        .size(52.dp)
+                        .size((52f + 6f * idleT).dp)
                         .testTag("vinyl_previous_button")
                 ) {
                     Icon(
                         imageVector = Icons.Default.SkipPrevious,
                         contentDescription = "Previous",
                         tint = inkPrimary,
-                        modifier = Modifier.size(34.dp)
+                        modifier = Modifier.size((34f + 6f * idleT).dp)
                     )
                 }
 
@@ -1001,7 +1007,7 @@ fun NowPlayingVinylTurntable(
                     color = luminousAccent,
                     shadowElevation = 12.dp,
                     modifier = Modifier
-                        .size(if (isDenseLayout) 62.dp else 68.dp)
+                        .size(if (isDenseLayout) 62.dp else (68f + 10f * idleT).dp)
                         .testTag("vinyl_play_pause_button")
                 ) {
                     Box(contentAlignment = Alignment.Center) {
@@ -1009,7 +1015,7 @@ fun NowPlayingVinylTurntable(
                             imageVector = if (playbackState.isPlaying) Icons.Default.Pause else Icons.Default.PlayArrow,
                             contentDescription = "Play/Pause",
                             tint = playButtonContentColor,
-                            modifier = Modifier.size(if (isDenseLayout) 32.dp else 36.dp)
+                            modifier = Modifier.size(if (isDenseLayout) 32.dp else (36f + 6f * idleT).dp)
                         )
                     }
                 }
@@ -1020,14 +1026,14 @@ fun NowPlayingVinylTurntable(
                         onSkipNext()
                     },
                     modifier = Modifier
-                        .size(52.dp)
+                        .size((52f + 6f * idleT).dp)
                         .testTag("vinyl_next_button")
                 ) {
                     Icon(
                         imageVector = Icons.Default.SkipNext,
                         contentDescription = "Next",
                         tint = inkPrimary,
-                        modifier = Modifier.size(34.dp)
+                        modifier = Modifier.size((34f + 6f * idleT).dp)
                     )
                 }
 
@@ -1037,14 +1043,14 @@ fun NowPlayingVinylTurntable(
                         onToggleRepeat()
                     },
                     modifier = Modifier
-                        .size(48.dp)
+                        .size((48f + 4f * idleT).dp)
                         .testTag("vinyl_repeat_button")
                 ) {
                     Icon(
                         imageVector = if (playbackState.repeatMode == Player.REPEAT_MODE_ONE) Icons.Default.RepeatOne else Icons.Default.Repeat,
                         contentDescription = "Repeat",
                         tint = if (playbackState.repeatMode != Player.REPEAT_MODE_OFF) luminousAccent else inkSecondary,
-                        modifier = Modifier.size(22.dp)
+                        modifier = Modifier.size((22f + 4f * idleT).dp)
                     )
                 }
             }
@@ -1096,7 +1102,7 @@ fun NowPlayingVinylTurntable(
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .padding(horizontal = 6.dp, vertical = 4.dp),
+                        .padding(horizontal = 6.dp, vertical = (4f + 4f * idleT).dp),
                     horizontalArrangement = Arrangement.SpaceEvenly,
                     verticalAlignment = Alignment.CenterVertically
                 ) {

@@ -10,6 +10,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.test.assertIsDisplayed
+import androidx.compose.ui.test.getUnclippedBoundsInRoot
 import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.test.onAllNodesWithTag
 import androidx.compose.ui.test.onNodeWithContentDescription
@@ -31,6 +32,7 @@ import com.example.ui.components.NormalizeAudioSettingsBlock
 import com.example.ui.components.OnboardingLaunchIntro
 import com.example.ui.screens.OnboardingScreen
 import com.example.ui.screens.resolveLightHeroWaveformAccent
+import com.example.ui.components.resolveNowPlayingIdleScale
 import com.example.ui.components.resolveNowPlayingSpaceBudget
 import com.example.ui.screens.NowPlayingScreen
 import com.example.ui.screens.PlaylistDetailScreen
@@ -744,5 +746,135 @@ class BatchFourFixesVerificationTest {
         composeTestRule.onNodeWithTag("playlist_menu_add_song_position").performClick()
         composeTestRule.waitForIdle()
         assertEquals("BOTTOM", selectedPosition)
+    }
+
+    @Test
+    fun nowPlayingIdleScaleExpandsOnlyWhenZeroExtrasAndSpareSpaceAvailable() {
+        val noneBudget = resolveNowPlayingSpaceBudget(
+            availableHeightDp = 860f,
+            baseRequiredHeightDp = 520f,
+            wantSeekButtons = false,
+            wantVolumeBar = false,
+            wantAdvancedInfo = false,
+            wantCurrentLyric = false
+        )
+        assertEquals(1.18f, resolveNowPlayingIdleScale(860f, 520f, noneBudget), 0.001f)
+
+        // Turning on even 1 extra (e.g. volume bar) returns scale to 1.0f
+        val oneExtraBudget = resolveNowPlayingSpaceBudget(
+            availableHeightDp = 860f,
+            baseRequiredHeightDp = 520f,
+            wantSeekButtons = false,
+            wantVolumeBar = true,
+            wantAdvancedInfo = false,
+            wantCurrentLyric = false
+        )
+        assertEquals(1.0f, resolveNowPlayingIdleScale(860f, 520f, oneExtraBudget), 0.001f)
+
+        // Compact/split-screen window stays at 1.0f even with zero extras
+        val splitBudget = resolveNowPlayingSpaceBudget(
+            availableHeightDp = 560f,
+            baseRequiredHeightDp = 520f,
+            wantSeekButtons = false,
+            wantVolumeBar = false,
+            wantAdvancedInfo = false,
+            wantCurrentLyric = false
+        )
+        assertEquals(1.0f, resolveNowPlayingIdleScale(560f, 520f, splitBudget), 0.001f)
+
+        // Intermediate spare height (190dp spare = midpoint between 120dp and 260dp) ramps smoothly
+        val midBudget = resolveNowPlayingSpaceBudget(
+            availableHeightDp = 710f,
+            baseRequiredHeightDp = 520f,
+            wantSeekButtons = false,
+            wantVolumeBar = false,
+            wantAdvancedInfo = false,
+            wantCurrentLyric = false
+        )
+        assertEquals(1.09f, resolveNowPlayingIdleScale(710f, 520f, midBudget), 0.005f)
+    }
+
+    @Test
+    fun neonWaveformPlayButtonExpandsWhenExtrasOffAndShrinksBackWithOneExtra() {
+        val showVol = androidx.compose.runtime.mutableStateOf(false)
+        composeTestRule.setContent {
+            MyApplicationTheme(themeMode = "DARK") {
+                Box(modifier = Modifier.size(411.dp, 860.dp)) {
+                    ProvideAdaptiveLayoutMetrics {
+                        NowPlayingNeonWaveform(
+                            playbackState = PlaybackState(currentSong = sampleSong(), isPlaying = false, positionMs = 12_000L, durationMs = 193_000L),
+                            currentLyrics = null,
+                            audioRouteInfo = sampleRoute(),
+                            onDismiss = {},
+                            onTogglePlayPause = {},
+                            onSkipNext = {},
+                            onSkipPrevious = {},
+                            onSeekTo = {},
+                            onFavoriteToggle = {},
+                            onToggleShuffle = {},
+                            onToggleRepeat = {},
+                            onOpenAudioOutputSwitcher = {},
+                            onOpenQueueSheet = {},
+                            onOpenLyricsSheet = {},
+                            onOpenSleepTimer = {},
+                            showVolumeBar = showVol.value,
+                            showAdvancedSongInfo = false,
+                            showSeekButtons = false,
+                            showCurrentLyricLineInNowPlaying = false
+                        )
+                    }
+                }
+            }
+        }
+        composeTestRule.waitForIdle()
+        val idleBounds = composeTestRule.onNodeWithTag("neon_play_pause_button").getUnclippedBoundsInRoot()
+        assertEquals(78f, (idleBounds.bottom - idleBounds.top).value, 1.5f)
+
+        composeTestRule.runOnIdle { showVol.value = true }
+        composeTestRule.waitForIdle()
+        val withExtraBounds = composeTestRule.onNodeWithTag("neon_play_pause_button").getUnclippedBoundsInRoot()
+        assertEquals(68f, (withExtraBounds.bottom - withExtraBounds.top).value, 1.5f)
+    }
+
+    @Test
+    fun minimalGlassPlayButtonExpandsWhenExtrasOffAndShrinksBackWithOneExtra() {
+        val showVol = androidx.compose.runtime.mutableStateOf(false)
+        composeTestRule.setContent {
+            MyApplicationTheme(themeMode = "DARK") {
+                Box(modifier = Modifier.size(411.dp, 860.dp)) {
+                    ProvideAdaptiveLayoutMetrics {
+                        NowPlayingMinimalGlass(
+                            playbackState = PlaybackState(currentSong = sampleSong(), isPlaying = false, positionMs = 12_000L, durationMs = 193_000L),
+                            currentLyrics = null,
+                            audioRouteInfo = sampleRoute(),
+                            onDismiss = {},
+                            onTogglePlayPause = {},
+                            onSkipNext = {},
+                            onSkipPrevious = {},
+                            onSeekTo = {},
+                            onFavoriteToggle = {},
+                            onToggleShuffle = {},
+                            onToggleRepeat = {},
+                            onOpenAudioOutputSwitcher = {},
+                            onOpenQueueSheet = {},
+                            onOpenLyricsSheet = {},
+                            onOpenSleepTimer = {},
+                            showVolumeBar = showVol.value,
+                            showAdvancedSongInfo = false,
+                            showSeekButtons = false,
+                            showCurrentLyricLineInNowPlaying = false
+                        )
+                    }
+                }
+            }
+        }
+        composeTestRule.waitForIdle()
+        val idleBounds = composeTestRule.onNodeWithTag("glass_play_pause_button").getUnclippedBoundsInRoot()
+        assertEquals(66f, (idleBounds.bottom - idleBounds.top).value, 1.5f)
+
+        composeTestRule.runOnIdle { showVol.value = true }
+        composeTestRule.waitForIdle()
+        val withExtraBounds = composeTestRule.onNodeWithTag("glass_play_pause_button").getUnclippedBoundsInRoot()
+        assertEquals(56f, (withExtraBounds.bottom - withExtraBounds.top).value, 1.5f)
     }
 }

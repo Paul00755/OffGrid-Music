@@ -1427,14 +1427,35 @@ class MusicRepository(
                 return@withContext
             }
 
+            // Build canonical artist alias index ONCE across the library so normalized/canonical
+            // artist names (e.g. "Anirudh Ravichander -Masstamilan" -> "Anirudh Ravichander",
+            // "SPB" -> "S.P. Balasubrahmanyam", "AR Rahman" -> "A.R. Rahman") sync alongside titles.
+            val artistGrouping = com.example.util.ArtistUtils.groupSongsWithAliases(allOrderedSongs)
+            fun resolveSyncArtist(song: Song): String? {
+                if (song.isManuallyEdited) return null
+                val candidate = com.example.util.ArtistUtils.resolveCanonicalArtistTag(
+                    rawArtist = song.artist,
+                    aliasMap = artistGrouping.aliasToCanonical,
+                    canonicalDisplayMap = artistGrouping.canonicalDisplayByKey
+                )
+                return candidate.takeIf { it.isNotBlank() && !it.equals("Unknown Artist", ignoreCase = true) }
+            }
+
             // Fast pre-check: if no song in the library actually needs local syncing, complete immediately
             // without emitting intermediate states or touching SQLite/MediaScanner.
             val anyNeedsSync = allOrderedSongs.any { song ->
+                val targetArtist = resolveSyncArtist(song)
                 if (skipPlayingSongId != null && song.id == skipPlayingSongId) {
                     val targetTitle = song.displayTitle.trim()
-                    targetTitle.isNotBlank() && !targetTitle.equals("Unknown Title", ignoreCase = true) && song.title != targetTitle
+                    val titleChanged = targetTitle.isNotBlank() && !targetTitle.equals("Unknown Title", ignoreCase = true) && song.title != targetTitle
+                    val artistChanged = targetArtist != null && song.artist.trim() != targetArtist
+                    titleChanged || artistChanged
                 } else {
-                    com.example.util.AudioTagWriter.needsLocalSongNameSync(song, context)
+                    com.example.util.AudioTagWriter.needsLocalSongNameSync(
+                        song = song,
+                        context = context,
+                        targetArtistOverride = targetArtist
+                    )
                 }
             }
             if (!anyNeedsSync) {
@@ -1477,10 +1498,15 @@ class MusicRepository(
                     yield()
                 }
 
+                val targetArtist = resolveSyncArtist(song)
                 if (skipPlayingSongId != null && song.id == skipPlayingSongId) {
-                    // If currently playing, only update title/URI in DB if needed without renaming the active file descriptor
+                    // If currently playing, only update title/artist/URI in DB if needed without renaming the active file descriptor
                     val targetTitle = song.displayTitle.trim()
-                    if (targetTitle.isNotBlank() && !targetTitle.equals("Unknown Title", ignoreCase = true) && song.title != targetTitle) {
+                    val validTargetTitle = targetTitle.takeIf { it.isNotBlank() && !it.equals("Unknown Title", ignoreCase = true) } ?: song.title
+                    val titleChanged = validTargetTitle != song.title
+                    val artistChanged = targetArtist != null && song.artist.trim() != targetArtist
+                    if (titleChanged || artistChanged) {
+                        val resolvedArtist = if (artistChanged) targetArtist!! else song.artist
                         val playableUri = com.example.util.AudioTagWriter.resolvePlayableContentUri(
                             context = context,
                             songId = song.id,
@@ -1490,29 +1516,33 @@ class MusicRepository(
                         pendingDbUpdates.add(
                             com.example.data.local.SongLocalSyncUpdate(
                                 songId = song.id,
-                                newTitle = targetTitle,
+                                newTitle = validTargetTitle,
                                 newPath = song.path,
-                                newContentUriString = playableUri
+                                newContentUriString = playableUri,
+                                newArtist = if (artistChanged) resolvedArtist else null
                             )
                         )
                         com.example.data.sync.SongIdentityHelper.invalidate(song.id)
-                        onSongUpdated?.invoke(song.copy(title = targetTitle, contentUriString = playableUri))
+                        onSongUpdated?.invoke(song.copy(title = validTargetTitle, artist = resolvedArtist, contentUriString = playableUri))
                         updatedCount++
                     }
-                } else if (com.example.util.AudioTagWriter.needsLocalSongNameSync(song, context)) {
+                } else if (com.example.util.AudioTagWriter.needsLocalSongNameSync(song, context, targetArtistOverride = targetArtist)) {
                     val syncResult = com.example.util.AudioTagWriter.syncIndexedSongNameLocally(
                         context = context,
                         song = song,
-                        triggerMediaScanner = false
+                        triggerMediaScanner = false,
+                        targetArtistOverride = targetArtist
                     )
                     if (syncResult.updated) {
                         val resolvedUri = syncResult.newContentUriString.ifBlank { song.contentUriString }
+                        val resolvedArtist = syncResult.newArtist.takeIf { it.isNotBlank() && !it.equals("Unknown Artist", ignoreCase = true) } ?: song.artist
                         pendingDbUpdates.add(
                             com.example.data.local.SongLocalSyncUpdate(
                                 songId = song.id,
                                 newTitle = syncResult.newTitle,
                                 newPath = syncResult.newPath,
-                                newContentUriString = resolvedUri
+                                newContentUriString = resolvedUri,
+                                newArtist = resolvedArtist.takeIf { it != song.artist }
                             )
                         )
                         com.example.data.sync.SongIdentityHelper.invalidate(song.id)
@@ -1543,6 +1573,7 @@ class MusicRepository(
                         onSongUpdated?.invoke(
                             song.copy(
                                 title = syncResult.newTitle,
+                                artist = resolvedArtist,
                                 path = syncResult.newPath,
                                 contentUriString = resolvedUri
                             )

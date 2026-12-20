@@ -86,6 +86,30 @@ internal fun resolveNowPlayingSpaceBudget(
     )
 }
 
+internal fun NowPlayingSpaceBudget.activeOptionalCount(): Int =
+    (if (showSeekButtons) 1 else 0) +
+        (if (showVolumeBar) 1 else 0) +
+        (if (showAdvancedInfo) 1 else 0) +
+        (if (showCurrentLyric) 1 else 0)
+
+/**
+ * Computes a gentle idle scale factor (`1.0f..1.18f`) when zero optional Now Playing extras
+ * are visible and the viewport has spare vertical space, letting controls and icons expand
+ * tastefully to fill the empty gap. Returns `1.0f` immediately as soon as 1+ extras are
+ * active or the window is compact/split-screen/floating.
+ */
+internal fun resolveNowPlayingIdleScale(
+    availableHeightDp: Float,
+    baseRequiredHeightDp: Float,
+    budget: NowPlayingSpaceBudget
+): Float {
+    if (budget.activeOptionalCount() > 0) return 1f
+    val spareDp = (availableHeightDp - baseRequiredHeightDp).coerceAtLeast(0f)
+    if (spareDp < 120f) return 1f
+    val fraction = ((spareDp - 120f) / 140f).coerceIn(0f, 1f)
+    return 1f + 0.18f * fraction
+}
+
 /**
  * Sleek hardware-synced media volume seekbar for all 4 Now Playing screens.
  * Uses local drag state and only invokes AudioManager.setStreamVolume when

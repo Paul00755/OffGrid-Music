@@ -7,7 +7,8 @@ data class SongLocalSyncUpdate(
     val songId: Long,
     val newTitle: String,
     val newPath: String,
-    val newContentUriString: String
+    val newContentUriString: String,
+    val newArtist: String? = null
 )
 
 @Dao
@@ -111,6 +112,12 @@ interface SongDao {
     @Query("UPDATE songs SET title = :title, path = :path, contentUriString = :contentUriString WHERE id = :songId")
     suspend fun updateSongTitlePathAndUri(songId: Long, title: String, path: String, contentUriString: String)
 
+    @Query("UPDATE songs SET title = :title, artist = :artist, path = :path, contentUriString = :contentUriString WHERE id = :songId")
+    suspend fun updateSongTitleArtistPathAndUri(songId: Long, title: String, artist: String, path: String, contentUriString: String)
+
+    @Query("UPDATE songs SET title = :title, artist = :artist WHERE id = :songId")
+    suspend fun updateSongTitleAndArtistOnly(songId: Long, title: String, artist: String)
+
     @Transaction
     suspend fun updateSongsTitleAndPathBatch(updates: List<Triple<Long, String, String>>) {
         for ((songId, newTitle, newPath) in updates) {
@@ -130,10 +137,18 @@ interface SongDao {
         for (item in updates) {
             try {
                 deleteConflictingSongAtPath(item.newPath, item.songId)
-                updateSongTitlePathAndUri(item.songId, item.newTitle, item.newPath, item.newContentUriString)
+                if (!item.newArtist.isNullOrBlank()) {
+                    updateSongTitleArtistPathAndUri(item.songId, item.newTitle, item.newArtist, item.newPath, item.newContentUriString)
+                } else {
+                    updateSongTitlePathAndUri(item.songId, item.newTitle, item.newPath, item.newContentUriString)
+                }
             } catch (_: Exception) {
                 try {
-                    updateSongTitleOnly(item.songId, item.newTitle)
+                    if (!item.newArtist.isNullOrBlank()) {
+                        updateSongTitleAndArtistOnly(item.songId, item.newTitle, item.newArtist)
+                    } else {
+                        updateSongTitleOnly(item.songId, item.newTitle)
+                    }
                 } catch (_: Exception) {}
             }
         }

@@ -54,7 +54,13 @@ data class Song(
     }
 
     val displayArtist: String by lazy(LazyThreadSafetyMode.PUBLICATION) {
-        if (artist.isBlank() || artist.contains("unknown", ignoreCase = true)) "Unknown Artist" else artist
+        if (artist.isBlank() || artist.contains("unknown", ignoreCase = true)) {
+            "Unknown Artist"
+        } else if (isManuallyEdited) {
+            artist
+        } else {
+            com.example.util.TagCleaner.cleanArtist(artist)
+        }
     }
 
     val displayAlbum: String by lazy(LazyThreadSafetyMode.PUBLICATION) {

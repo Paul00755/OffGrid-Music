@@ -232,15 +232,21 @@ fun NowPlayingNeonWaveform(
                 currentLyricHeightDp = 32f
             )
             val isCompactNeon = containerMaxHeight < 640.dp || adaptiveMetrics.isShortScreen
+            val idleScale = com.example.ui.components.resolveNowPlayingIdleScale(
+                availableHeightDp = containerMaxHeight.value,
+                baseRequiredHeightDp = 520f,
+                budget = spaceBudget
+            )
+            val idleT = if (isCompactNeon) 0f else ((idleScale - 1f) / 0.18f).coerceIn(0f, 1f)
             Column(
                 modifier = Modifier
                     .fillMaxSize()
                     .widthIn(max = adaptiveMetrics.playerContentMaxWidth)
                     .statusBarsPadding()
                     .navigationBarsPadding()
-                    .padding(horizontal = neonHorizontalPad, vertical = if (isCompactNeon) 5.dp else 9.dp),
+                    .padding(horizontal = neonHorizontalPad, vertical = if (isCompactNeon) 5.dp else (9f + 4f * idleT).dp),
                 horizontalAlignment = Alignment.CenterHorizontally,
-                verticalArrangement = Arrangement.spacedBy(if (isCompactNeon) 4.dp else 7.dp)
+                verticalArrangement = Arrangement.spacedBy(if (isCompactNeon) 4.dp else (7f + 8f * idleT).dp)
             ) {
             val effectiveCasting = isCastingToTv || audioRouteInfo.type == com.example.util.AudioDeviceType.TV_CAST
             // Subtle Top Handle & Collapse Affordance (+ Playing in TV status pill when casting)
@@ -437,7 +443,7 @@ fun NowPlayingNeonWaveform(
                     playbackPositionFlow = playbackPositionFlow,
                     modifier = Modifier
                         .fillMaxWidth()
-                        .height(if (isCompactNeon) 30.dp else 34.dp)
+                        .height(if (isCompactNeon) 30.dp else (34f + 6f * idleT).dp)
                         .testTag("neon_studio_waveform_visualizer")
                 )
 
@@ -476,7 +482,7 @@ fun NowPlayingNeonWaveform(
             ) {
                 Text(
                     text = song.displayTitle,
-                    fontSize = if (isCompactNeon) 20.sp else 23.sp,
+                    fontSize = if (isCompactNeon) 20.sp else (23f + 2f * idleT).sp,
                     fontWeight = FontWeight.Bold,
                     color = primaryInk,
                     textAlign = TextAlign.Center,
@@ -486,7 +492,7 @@ fun NowPlayingNeonWaveform(
                 )
                 Text(
                     text = song.displayArtist,
-                    fontSize = if (isCompactNeon) 14.sp else 15.sp,
+                    fontSize = if (isCompactNeon) 14.sp else (15f + 1f * idleT).sp,
                     fontWeight = FontWeight.Normal,
                     color = secondaryInk,
                     textAlign = TextAlign.Center,
@@ -522,13 +528,13 @@ fun NowPlayingNeonWaveform(
                         HapticUtils.performClickHaptic(context)
                         onToggleShuffle()
                     },
-                    modifier = Modifier.size(48.dp)
+                    modifier = Modifier.size((48f + 4f * idleT).dp)
                 ) {
                     Icon(
                         imageVector = if (isShuffleActive) Icons.Default.Shuffle else Icons.Outlined.Shuffle,
                         contentDescription = if (isShuffleActive) "Shuffle on" else "Shuffle off",
                         tint = if (isShuffleActive) harmonizedTopAccent else primaryInk.copy(alpha = 0.48f),
-                        modifier = Modifier.size(22.dp)
+                        modifier = Modifier.size((22f + 4f * idleT).dp)
                     )
                 }
 
@@ -537,13 +543,13 @@ fun NowPlayingNeonWaveform(
                         HapticUtils.performClickHaptic(context)
                         onSkipPrevious()
                     },
-                    modifier = Modifier.size(54.dp)
+                    modifier = Modifier.size((54f + 6f * idleT).dp)
                 ) {
                     Icon(
                         imageVector = Icons.Default.FastRewind,
                         contentDescription = "Previous",
                         tint = primaryInk,
-                        modifier = Modifier.size(36.dp)
+                        modifier = Modifier.size((36f + 7f * idleT).dp)
                     )
                 }
 
@@ -552,13 +558,15 @@ fun NowPlayingNeonWaveform(
                         HapticUtils.performClickHaptic(context)
                         onTogglePlayPause()
                     },
-                    modifier = Modifier.size(68.dp)
+                    modifier = Modifier
+                        .size((68f + 10f * idleT).dp)
+                        .testTag("neon_play_pause_button")
                 ) {
                     Icon(
                         imageVector = if (playbackState.isPlaying) Icons.Default.Pause else Icons.Default.PlayArrow,
                         contentDescription = "Play/Pause",
                         tint = primaryInk,
-                        modifier = Modifier.size(52.dp)
+                        modifier = Modifier.size((52f + 10f * idleT).dp)
                     )
                 }
 
@@ -567,13 +575,13 @@ fun NowPlayingNeonWaveform(
                         HapticUtils.performClickHaptic(context)
                         onSkipNext()
                     },
-                    modifier = Modifier.size(54.dp)
+                    modifier = Modifier.size((54f + 6f * idleT).dp)
                 ) {
                     Icon(
                         imageVector = Icons.Default.FastForward,
                         contentDescription = "Next",
                         tint = primaryInk,
-                        modifier = Modifier.size(36.dp)
+                        modifier = Modifier.size((36f + 7f * idleT).dp)
                     )
                 }
 
@@ -582,13 +590,13 @@ fun NowPlayingNeonWaveform(
                         HapticUtils.performClickHaptic(context)
                         onFavoriteToggle()
                     },
-                    modifier = Modifier.size(48.dp)
+                    modifier = Modifier.size((48f + 4f * idleT).dp)
                 ) {
                     com.example.ui.components.AnimatedFavoriteIcon(
                         isFavorite = song.isFavorite,
                         activeTint = Color.White,
                         inactiveTint = Color.White.copy(alpha = 0.90f),
-                        size = 23.dp,
+                        size = (23f + 4f * idleT).dp,
                         contentDescription = "Favorite",
                         animationKey = song.id
                     )
@@ -644,13 +652,13 @@ fun NowPlayingNeonWaveform(
                         HapticUtils.performClickHaptic(context)
                         onOpenOptionsMenu()
                     },
-                    modifier = Modifier.size(48.dp)
+                    modifier = Modifier.size((48f + 4f * idleT).dp)
                 ) {
                     Icon(
                         imageVector = Icons.Default.MoreHoriz,
                         contentDescription = "More options",
                         tint = primaryInk,
-                        modifier = Modifier.size(24.dp)
+                        modifier = Modifier.size((24f + 4f * idleT).dp)
                     )
                 }
 
@@ -660,9 +668,9 @@ fun NowPlayingNeonWaveform(
                     color = Color.White.copy(alpha = 0.16f)
                 ) {
                     Row(
-                        modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp),
+                        modifier = Modifier.padding(horizontal = (6f + 4f * idleT).dp, vertical = (2f + 2f * idleT).dp),
                         verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(2.dp)
+                        horizontalArrangement = Arrangement.spacedBy((2f + 2f * idleT).dp)
                     ) {
                         IconButton(
                             onClick = {
@@ -673,7 +681,7 @@ fun NowPlayingNeonWaveform(
                             },
                             enabled = !effectiveCasting,
                             modifier = Modifier
-                                .size(38.dp)
+                                .size((38f + 6f * idleT).dp)
                                 .testTag("audio_output_route_button")
                         ) {
                             Icon(
@@ -685,7 +693,7 @@ fun NowPlayingNeonWaveform(
                                 },
                                 contentDescription = if (effectiveCasting) "Playing in TV (Output locked)" else "Audio Output Device",
                                 tint = primaryInk.copy(alpha = if (effectiveCasting) 0.56f else 0.92f),
-                                modifier = Modifier.size(18.dp)
+                                modifier = Modifier.size((18f + 3f * idleT).dp)
                             )
                         }
 
@@ -695,13 +703,13 @@ fun NowPlayingNeonWaveform(
                                 HapticUtils.performClickHaptic(context)
                                 onToggleRepeat()
                             },
-                            modifier = Modifier.size(38.dp)
+                            modifier = Modifier.size((38f + 6f * idleT).dp)
                         ) {
                             Icon(
                                 imageVector = if (playbackState.repeatMode == androidx.media3.common.Player.REPEAT_MODE_ONE) Icons.Default.RepeatOne else Icons.Default.Repeat,
                                 contentDescription = "Repeat",
                                 tint = if (isRepeatActive) harmonizedTopAccent else primaryInk.copy(alpha = 0.55f),
-                                modifier = Modifier.size(18.dp)
+                                modifier = Modifier.size((18f + 3f * idleT).dp)
                             )
                         }
 
@@ -710,13 +718,13 @@ fun NowPlayingNeonWaveform(
                                 HapticUtils.performClickHaptic(context)
                                 onOpenSleepTimer()
                             },
-                            modifier = Modifier.size(38.dp)
+                            modifier = Modifier.size((38f + 6f * idleT).dp)
                         ) {
                             Icon(
                                 imageVector = Icons.Default.Bedtime,
                                 contentDescription = "Sleep Timer",
                                 tint = primaryInk.copy(alpha = 0.92f),
-                                modifier = Modifier.size(17.dp)
+                                modifier = Modifier.size((17f + 3f * idleT).dp)
                             )
                         }
 
@@ -725,13 +733,13 @@ fun NowPlayingNeonWaveform(
                                 HapticUtils.performClickHaptic(context)
                                 onOpenQueueSheet()
                             },
-                            modifier = Modifier.size(38.dp)
+                            modifier = Modifier.size((38f + 6f * idleT).dp)
                         ) {
                             Icon(
                                 imageVector = Icons.Default.QueueMusic,
                                 contentDescription = "Up Next Queue",
                                 tint = primaryInk.copy(alpha = 0.92f),
-                                modifier = Modifier.size(18.dp)
+                                modifier = Modifier.size((18f + 3f * idleT).dp)
                             )
                         }
                     }
@@ -742,13 +750,13 @@ fun NowPlayingNeonWaveform(
                         HapticUtils.performClickHaptic(context)
                         onOpenLyricsSheet()
                     },
-                    modifier = Modifier.size(48.dp)
+                    modifier = Modifier.size((48f + 4f * idleT).dp)
                 ) {
                     Icon(
                         imageVector = Icons.Default.Lyrics,
                         contentDescription = "Lyrics",
                         tint = primaryInk,
-                        modifier = Modifier.size(22.dp)
+                        modifier = Modifier.size((22f + 4f * idleT).dp)
                     )
                 }
             }

@@ -117,7 +117,9 @@ object ArtistUtils {
     fun normalizeArtistKey(rawArtist: String): String = normalizeArtistTokens(rawArtist).joinToString(" ")
 
     internal fun normalizeArtistTokens(rawArtist: String): List<String> {
-        val stripped = rawArtist
+        val cleanedArtist = TagCleaner.cleanArtist(rawArtist)
+        val source = if (cleanedArtist.equals("Unknown Artist", ignoreCase = true)) rawArtist else cleanedArtist
+        val stripped = source
             .replace('\u00A0', ' ')
             .replace(ZERO_WIDTH_REGEX, "")
             .replace(APOSTROPHE_REGEX, "")
@@ -174,6 +176,34 @@ object ArtistUtils {
 
     private fun isSingleAsciiLetter(token: String): Boolean =
         token.length == 1 && token[0] in 'a'..'z'
+
+    /**
+     * Derives an initialism acronym for multi-token names that begin with collapsed initials
+     * (e.g. ["sp", "balasubrahmanyam"] -> "spb", ["ar", "rahman"] -> "arr").
+     * Returns null when the name does not start with an initials prefix so normal artist words
+     * cannot accidentally collide with unrelated 3-letter names.
+     */
+    private fun extractInitialAcronym(tokens: List<String>, rawDisplay: String): String? {
+        if (tokens.size < 2) return null
+        val first = tokens[0]
+        if (first.length !in 2..3 || !first.all { it in 'a'..'z' }) return null
+        val trimmedRaw = rawDisplay.trim()
+        // Confirm the first token truly originated as initials (either dotted like "S.P."/"A.R."
+        // or space-separated single letters or an all-caps short prefix like "SP Balasubrahmanyam").
+        val rawFirstPart = trimmedRaw.split(Regex("""\s+""")).firstOrNull().orEmpty()
+        val hasDottedInitials = rawFirstPart.contains('.') || Regex("""^(?:[A-Za-z]\s+){1,2}[A-Za-z]\b""").containsMatchIn(trimmedRaw)
+        val hasAllCapsPrefix = rawFirstPart.length in 2..3 && rawFirstPart.all { it in 'A'..'Z' }
+        if (!hasDottedInitials && !hasAllCapsPrefix) return null
+        val sb = StringBuilder(first)
+        for (i in 1 until tokens.size) {
+            val tok = tokens[i]
+            if (tok.isNotEmpty() && tok[0] in 'a'..'z') {
+                sb.append(tok[0])
+            }
+        }
+        val acronym = sb.toString()
+        return acronym.takeIf { it.length in 3..5 }
+    }
 
     internal fun damerauLevenshteinDistance(a: String, b: String): Int {
         val n = a.length
@@ -591,8 +621,9 @@ object ArtistUtils {
             }
         }
 
-        // Phase C: Unambiguous single-token -> fuller multi-token merging
+        // Phase C: Unambiguous single-token -> fuller multi-token merging (including initialisms like SPB / S.P.B)
         val fullerClustersByFirstToken = HashMap<String, MutableSet<Int>>()
+        val fullerClustersByAcronym = HashMap<String, MutableSet<Int>>()
         for (idx in clusters.indices) {
             val root = find(idx)
             if (root != idx) continue
@@ -601,6 +632,10 @@ object ArtistUtils {
                 for (bucket in cluster.buckets) {
                     val firstTok = bucket.tokens.firstOrNull() ?: continue
                     fullerClustersByFirstToken.getOrPut(firstTok) { LinkedHashSet() }.add(root)
+                    val acronym = extractInitialAcronym(bucket.tokens, bucket.rawDisplay)
+                    if (acronym != null) {
+                        fullerClustersByAcronym.getOrPut(acronym) { LinkedHashSet() }.add(root)
+                    }
                 }
             }
         }
@@ -611,8 +646,11 @@ object ArtistUtils {
             val cluster = clusters[root]
             if (cluster.representativeTokens.size == 1) {
                 val singleToken = cluster.representativeTokens[0]
-                if (singleToken.length < 4 || singleToken in NON_MERGEABLE_SINGLE_TOKENS) continue
-                val matchingFuller = fullerClustersByFirstToken[singleToken]
+                if (singleToken in NON_MERGEABLE_SINGLE_TOKENS) continue
+                val matchingFuller = when {
+                    singleToken.length >= 4 -> fullerClustersByFirstToken[singleToken]
+                    else -> null
+                } ?: if (singleToken.length in 3..5) fullerClustersByAcronym[singleToken] else null
                 if (matchingFuller != null && matchingFuller.size == 1) {
                     val targetRoot = matchingFuller.first()
                     if (targetRoot != root) {
@@ -695,6 +733,40 @@ object ArtistUtils {
             canonicalDisplayByKey = result.canonicalDisplayByKey
         )
         return result.groupedSongs
+    }
+
+    /**
+     * Cleans site/watermark noise from [rawArtist] and maps each collaborator through the
+     * unambiguous canonical artist alias map so local file sync saves clean, consistent
+     * normalized artist names (e.g. "Anirudh Ravichander -Masstamilan" -> "Anirudh Ravichander",
+     * "SPB" -> "S.P. Balasubrahmanyam", "AR Rahman" -> "A.R. Rahman").
+     */
+    fun resolveCanonicalArtistTag(
+        rawArtist: String,
+        aliasMap: Map<String, String> = aliasIndexSnapshot.aliasToCanonical,
+        canonicalDisplayMap: Map<String, String> = aliasIndexSnapshot.canonicalDisplayByKey
+    ): String {
+        val cleaned = TagCleaner.cleanArtist(rawArtist)
+        if (cleaned.isBlank() || cleaned.equals("Unknown Artist", ignoreCase = true)) {
+            return "Unknown Artist"
+        }
+        val parts = splitArtists(cleaned)
+        if (parts.isEmpty()) return cleaned
+
+        val seenNorm = LinkedHashSet<String>()
+        val resolved = ArrayList<String>(parts.size)
+        for (part in parts) {
+            val normKey = normalizeArtistKey(part)
+            val canonKey = aliasMap[normKey]
+                ?: aliasMap[part.lowercase(Locale.ROOT)]
+                ?: normKey
+            val display = canonicalDisplayMap[canonKey]?.takeIf { it.isNotBlank() } ?: part
+            val dedupeKey = canonKey.ifBlank { display.lowercase(Locale.ROOT) }
+            if (seenNorm.add(dedupeKey)) {
+                resolved.add(display)
+            }
+        }
+        return if (resolved.isEmpty()) cleaned else resolved.joinToString(", ")
     }
 
     /**

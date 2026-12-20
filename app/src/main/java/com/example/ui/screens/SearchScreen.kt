@@ -168,31 +168,109 @@ fun SearchScreen(
 
     val query = searchQuery.trim()
 
+    data class ArtistSearchItem(
+        val name: String,
+        val songs: List<Song>,
+        val firstArtworkUri: String?
+    )
+
+    data class AlbumSearchItem(
+        val name: String,
+        val songs: List<Song>,
+        val firstSongWithArt: Song?
+    )
+
+    data class FolderSearchItem(
+        val path: String,
+        val songs: List<Song>
+    )
+
+    data class PrecomputedSearchIndex(
+        val artistsByName: Map<String, ArtistSearchItem> = emptyMap(),
+        val artistSearchKeysByName: Map<String, Set<String>> = emptyMap(),
+        val albumsByName: Map<String, AlbumSearchItem> = emptyMap(),
+        val foldersByPath: Map<String, FolderSearchItem> = emptyMap()
+    )
+
     data class SearchComputedResults(
         val songs: List<Song> = emptyList(),
-        val artists: List<String> = emptyList(),
-        val albums: List<String> = emptyList(),
-        val folders: List<String> = emptyList(),
+        val artists: List<ArtistSearchItem> = emptyList(),
+        val albums: List<AlbumSearchItem> = emptyList(),
+        val folders: List<FolderSearchItem> = emptyList(),
         val playlists: List<Playlist> = emptyList()
     )
 
-    // Precompute canonical artist index ONCE per library update (never on every search keystroke!)
-    val cachedArtistNames by produceState(
-        initialValue = emptyList<String>(),
+    // Precompute canonical artist, album, and folder indexes ONCE per library update on Dispatchers.Default
+    // so tapping the Artists chip or typing in the search bar never filters allSongs on the main UI thread.
+    val searchIndex by produceState(
+        initialValue = PrecomputedSearchIndex(),
         key1 = allSongs
     ) {
         value = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.Default) {
-            com.example.util.ArtistUtils.groupSongsByIndividualArtist(allSongs).keys.toList()
+            val grouping = com.example.util.ArtistUtils.groupSongsWithAliases(allSongs)
+            val artistsMap = LinkedHashMap<String, ArtistSearchItem>(grouping.groupedSongs.size)
+            val aliasKeysByDisplay = HashMap<String, MutableSet<String>>(grouping.groupedSongs.size)
+            for ((artistName, artistSongs) in grouping.groupedSongs) {
+                val artUri = artistSongs.firstOrNull { !it.artworkUri.isNullOrBlank() }?.artworkUri
+                    ?: artistSongs.firstOrNull()?.artworkUri
+                artistsMap[artistName] = ArtistSearchItem(
+                    name = artistName,
+                    songs = artistSongs,
+                    firstArtworkUri = artUri
+                )
+                val keys = LinkedHashSet<String>()
+                keys.add(artistName.lowercase(java.util.Locale.ROOT))
+                keys.add(com.example.util.ArtistUtils.normalizeArtistKey(artistName))
+                aliasKeysByDisplay[artistName] = keys
+            }
+            // Attach every known alias (e.g. "spb", "anirudh", "ar rahman") to its canonical display name
+            // so typing an alias immediately surfaces the grouped artist in search results.
+            for ((alias, canonicalNorm) in grouping.aliasToCanonical) {
+                val display = grouping.canonicalDisplayByKey[canonicalNorm] ?: continue
+                aliasKeysByDisplay[display]?.add(alias)
+            }
+
+            val albumsGrouped = LinkedHashMap<String, MutableList<Song>>()
+            val foldersGrouped = LinkedHashMap<String, MutableList<Song>>()
+            for (song in allSongs) {
+                val alb = song.displayAlbum
+                albumsGrouped.getOrPut(alb) { ArrayList() }.add(song)
+                val parent = java.io.File(song.path).parent
+                if (!parent.isNullOrBlank()) {
+                    foldersGrouped.getOrPut(parent) { ArrayList() }.add(song)
+                }
+            }
+            val albumsMap = LinkedHashMap<String, AlbumSearchItem>(albumsGrouped.size)
+            for ((albName, albSongs) in albumsGrouped) {
+                albumsMap[albName] = AlbumSearchItem(
+                    name = albName,
+                    songs = albSongs,
+                    firstSongWithArt = albSongs.firstOrNull { !it.artworkUri.isNullOrBlank() } ?: albSongs.firstOrNull()
+                )
+            }
+            val foldersMap = LinkedHashMap<String, FolderSearchItem>(foldersGrouped.size)
+            for ((folderPath, fSongs) in foldersGrouped) {
+                foldersMap[folderPath] = FolderSearchItem(path = folderPath, songs = fSongs)
+            }
+
+            PrecomputedSearchIndex(
+                artistsByName = artistsMap,
+                artistSearchKeysByName = aliasKeysByDisplay,
+                albumsByName = albumsMap,
+                foldersByPath = foldersMap
+            )
         }
     }
 
     fun computeSearchResults(
         songsSource: List<Song>,
         playlistsSource: List<Playlist>,
-        artistNamesSource: List<String>,
+        index: PrecomputedSearchIndex,
         q: String
     ): SearchComputedResults {
         if (q.isBlank()) return SearchComputedResults()
+        val qLower = q.lowercase(java.util.Locale.ROOT)
+        val qNorm = com.example.util.ArtistUtils.normalizeArtistKey(q)
         val matchedSongs = songsSource.filter {
             it.title.contains(q, ignoreCase = true) ||
                 it.displayTitle.contains(q, ignoreCase = true) ||
@@ -202,11 +280,15 @@ fun SearchScreen(
                 it.displayAlbum.contains(q, ignoreCase = true) ||
                 it.path.contains(q, ignoreCase = true)
         }
-        val matchedArtists = artistNamesSource.filter { it.contains(q, ignoreCase = true) }
-        val matchedAlbums = songsSource.asSequence().map { it.displayAlbum }.distinct()
-            .filter { it.contains(q, ignoreCase = true) }.toList()
-        val matchedFolders = songsSource.asSequence().map { java.io.File(it.path).parent ?: "" }.distinct()
-            .filter { it.isNotBlank() && it.contains(q, ignoreCase = true) }.toList()
+        val matchedArtists = index.artistsByName.values.filter { item ->
+            val keys = index.artistSearchKeysByName[item.name]
+            item.name.contains(q, ignoreCase = true) ||
+                (keys != null && keys.any { key ->
+                    key.contains(qLower) || (qNorm.isNotBlank() && key.contains(qNorm))
+                })
+        }
+        val matchedAlbums = index.albumsByName.values.filter { it.name.contains(q, ignoreCase = true) }
+        val matchedFolders = index.foldersByPath.values.filter { it.path.contains(q, ignoreCase = true) }
         val matchedPlaylists = playlistsSource.filter { it.name.contains(q, ignoreCase = true) }
         return SearchComputedResults(
             songs = matchedSongs,
@@ -220,7 +302,7 @@ fun SearchScreen(
     val searchComputed by produceState(
         initialValue = SearchComputedResults(),
         key1 = allSongs,
-        key2 = Pair(playlists, cachedArtistNames),
+        key2 = Pair(playlists, searchIndex),
         key3 = query
     ) {
         if (query.isBlank()) {
@@ -228,12 +310,7 @@ fun SearchScreen(
         } else {
             kotlinx.coroutines.delay(90L)
             val computed = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.Default) {
-                val artistsIndex = if (cachedArtistNames.isNotEmpty() || allSongs.isEmpty()) {
-                    cachedArtistNames
-                } else {
-                    com.example.util.ArtistUtils.groupSongsByIndividualArtist(allSongs).keys.toList()
-                }
-                computeSearchResults(allSongs, playlists, artistsIndex, query)
+                computeSearchResults(allSongs, playlists, searchIndex, query)
             }
             value = computed
         }
@@ -735,11 +812,10 @@ fun SearchScreen(
                                     color = BentoTextPrimary
                                 )
                             }
-                            items(matchingArtists) { artist ->
-                                val artistSongs = allSongs.filter {
-                                    com.example.util.ArtistUtils.songMatchesArtist(it.displayArtist, artist)
-                                }
-                                val firstArtistArt = artistSongs.firstOrNull { !it.artworkUri.isNullOrBlank() }?.artworkUri ?: artistSongs.firstOrNull()?.artworkUri
+                            items(matchingArtists, key = { it.name }) { artistItem ->
+                                val artist = artistItem.name
+                                val artistSongs = artistItem.songs
+                                val firstArtistArt = artistItem.firstArtworkUri
                                 BentoCard(
                                     modifier = Modifier
                                         .fillMaxWidth()
@@ -785,9 +861,10 @@ fun SearchScreen(
                                         color = BentoTextPrimary
                                     )
                                 }
-                                items(matchingAlbums) { album ->
-                                    val albumSongs = allSongs.filter { it.displayAlbum.equals(album, ignoreCase = true) }
-                                    val firstSongWithArt = albumSongs.firstOrNull { !it.artworkUri.isNullOrBlank() } ?: albumSongs.firstOrNull()
+                                items(matchingAlbums, key = { it.name }) { albumItem ->
+                                    val album = albumItem.name
+                                    val albumSongs = albumItem.songs
+                                    val firstSongWithArt = albumItem.firstSongWithArt
                                     BentoCard(
                                         modifier = Modifier
                                             .fillMaxWidth()
@@ -842,8 +919,9 @@ fun SearchScreen(
                                         color = BentoTextPrimary
                                     )
                                 }
-                                items(matchingFolders) { folderPath ->
-                                    val folderSongs = allSongs.filter { java.io.File(it.path).parent == folderPath }
+                                items(matchingFolders, key = { it.path }) { folderItem ->
+                                    val folderPath = folderItem.path
+                                    val folderSongs = folderItem.songs
                                     BentoCard(
                                         modifier = Modifier
                                             .fillMaxWidth()
@@ -894,7 +972,7 @@ fun SearchScreen(
                                         color = BentoTextPrimary
                                     )
                                 }
-                                items(matchingPlaylists) { playlist ->
+                                items(matchingPlaylists, key = { it.id }) { playlist ->
                                     BentoCard(
                                         modifier = Modifier
                                             .fillMaxWidth()

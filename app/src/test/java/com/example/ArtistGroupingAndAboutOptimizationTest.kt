@@ -12,7 +12,9 @@ import com.example.data.model.Song
 import com.example.ui.screens.ArtistAboutScreen
 import com.example.ui.theme.MyApplicationTheme
 import com.example.util.ArtistUtils
+import com.example.util.AudioTagWriter
 import com.example.util.OnlineArtistImageFetcher
+import com.example.util.TagCleaner
 import com.sun.net.httpserver.HttpExchange
 import com.sun.net.httpserver.HttpServer
 import kotlinx.coroutines.async
@@ -653,4 +655,82 @@ class ArtistGroupingAndAboutOptimizationTest {
             )
         )
     }
+
+    @Test
+    fun testTagCleanerAndDisplayArtistStripMasstamilanWithoutBracketsOrDots() {
+        assertEquals("Anirudh Ravichander", TagCleaner.cleanArtist("Anirudh Ravichander -Masstamilan"))
+        assertEquals("Anirudh Ravichander", TagCleaner.cleanArtist("Anirudh Ravichander - MassTamilan"))
+        assertEquals(
+            "Anirudh Ravichander, Jonita Gandhi",
+            TagCleaner.cleanArtist("Anirudh Ravichander -Masstamilan, Jonita Gandhi - StarMusiQ")
+        )
+        assertEquals("A.R. Rahman", TagCleaner.cleanArtist("A.R. Rahman - MassTamilan"))
+        assertEquals("S.P. Balasubrahmanyam", TagCleaner.cleanArtist("S.P. Balasubrahmanyam"))
+
+        val autoSong = songWith(1L, "Hukum", "Anirudh Ravichander -Masstamilan")
+        assertEquals("Anirudh Ravichander", autoSong.displayArtist)
+
+        val manualSong = autoSong.copy(isManuallyEdited = true)
+        assertEquals("Anirudh Ravichander -Masstamilan", manualSong.displayArtist)
+    }
+
+    @Test
+    fun testGroupingMergesMasstamilanAndSpbAcronymsAndArrVariants() {
+        val songs = listOf(
+            songWith(1L, "Track 1", "Anirudh"),
+            songWith(2L, "Track 2", "Anirudh Ravichander"),
+            songWith(3L, "Track 3", "Anirudh Ravichander -Masstamilan"),
+            songWith(4L, "Track 4", "S.P.B"),
+            songWith(5L, "Track 5", "SPB"),
+            songWith(6L, "Track 6", "S.P. Balasubramaniyan"),
+            songWith(7L, "Track 7", "S.P. Balasubrahmanyam"),
+            songWith(8L, "Track 8", "A.R Rahman"),
+            songWith(9L, "Track 9", "AR Rahman"),
+            songWith(10L, "Track 10", "A.R. Rahman - MassTamilan")
+        )
+        val result = ArtistUtils.groupSongsWithAliases(songs)
+        assertEquals("Expected exactly 3 canonical artist clusters, got ${result.groupedSongs.keys}", 3, result.groupedSongs.size)
+
+        val anirudhEntry = result.groupedSongs.entries.first { it.key.contains("Anirudh", ignoreCase = true) }
+        assertEquals("Anirudh Ravichander", anirudhEntry.key)
+        assertEquals(3, anirudhEntry.value.size)
+
+        val spbEntry = result.groupedSongs.entries.first { it.key.contains("Balasubra", ignoreCase = true) }
+        assertEquals(4, spbEntry.value.size)
+
+        val arrEntry = result.groupedSongs.entries.first { it.key.contains("Rahman", ignoreCase = true) }
+        assertEquals(3, arrEntry.value.size)
+
+        // Multi-artist tag normalization saves clean canonical names
+        val resolvedCollab = ArtistUtils.resolveCanonicalArtistTag(
+            rawArtist = "SPB, Anirudh Ravichander -Masstamilan",
+            aliasMap = result.aliasToCanonical,
+            canonicalDisplayMap = result.canonicalDisplayByKey
+        )
+        assertTrue(resolvedCollab.contains("Balasubra", ignoreCase = true))
+        assertTrue(resolvedCollab.contains("Anirudh Ravichander", ignoreCase = true))
+        assertFalse(resolvedCollab.contains("Masstamilan", ignoreCase = true))
+    }
+
+    @Test
+    fun testNeedsLocalSongNameSyncDetectsDirtyOrNonCanonicalArtist() {
+        val song = songWith(11L, "Munbe Vaa", "AR Rahman -Masstamilan")
+        assertTrue(
+            AudioTagWriter.needsLocalSongNameSync(
+                song = song,
+                context = context,
+                targetArtistOverride = "A.R. Rahman"
+            )
+        )
+    }
+
+    private fun songWith(id: Long, title: String, artist: String): Song = Song(
+        id = id,
+        title = title,
+        artist = artist,
+        album = "Test Album",
+        durationMs = 180_000L,
+        path = "/music/$title.mp3",
+        contentUriString = "file:///music/$title.mp3"
+    )
 }

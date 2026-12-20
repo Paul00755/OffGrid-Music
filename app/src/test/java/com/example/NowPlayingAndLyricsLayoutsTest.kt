@@ -260,6 +260,7 @@ class NowPlayingAndLyricsLayoutsTest {
     }
 
     @Test
+    @Config(qualifiers = "w411dp-h891dp")
     fun testVolumeBarAndSelectedWaveformApplyAcrossAllFourNowPlayingLayoutsIncludingNeonStudio() {
         val layouts = listOf(
             NowPlayingLayout.MODERN_BENTO.id,
@@ -278,7 +279,7 @@ class NowPlayingAndLyricsLayoutsTest {
                 NowPlayingScreen(
                     playbackState = PlaybackState(
                         currentSong = song,
-                        isPlaying = true,
+                        isPlaying = false,
                         positionMs = 2000L,
                         durationMs = 219000L,
                         queue = listOf(song)

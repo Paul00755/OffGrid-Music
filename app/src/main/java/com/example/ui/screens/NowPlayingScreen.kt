@@ -1758,6 +1758,16 @@ fun NowPlayingScreen(
                             advancedInfoHeightDp = 22f,
                             currentLyricHeightDp = 32f
                         )
+                        val bentoIdleScale = com.example.ui.components.resolveNowPlayingIdleScale(
+                            availableHeightDp = bentoContainerMaxHeight.value,
+                            baseRequiredHeightDp = 500f,
+                            budget = bentoSpaceBudget
+                        )
+                        val bentoIdleT = if (bentoContainerMaxHeight < 640.dp || adaptiveMetrics.isShortScreen) {
+                            0f
+                        } else {
+                            ((bentoIdleScale - 1f) / 0.18f).coerceIn(0f, 1f)
+                        }
                         // 1. Upper Full-Bleed Edge-to-Edge Artwork with Gesture Support
                         Box(
                             modifier = Modifier
@@ -2067,7 +2077,7 @@ fun NowPlayingScreen(
                                     playbackPositionFlow = playbackPositionFlow,
                                     modifier = Modifier
                                         .fillMaxWidth()
-                                        .height(if (isDenseClassicOverlay) 30.dp else 34.dp)
+                                        .height(if (isDenseClassicOverlay) 30.dp else (34f + 6f * bentoIdleT).dp)
                                 )
 
                                 Spacer(modifier = Modifier.height(4.dp))
@@ -2101,7 +2111,7 @@ fun NowPlayingScreen(
                             Row(
                                 modifier = Modifier
                                     .fillMaxWidth()
-                                    .padding(vertical = if (isDenseClassicOverlay) 3.dp else 6.dp),
+                                    .padding(vertical = if (isDenseClassicOverlay) 3.dp else (6f + 6f * bentoIdleT).dp),
                                 horizontalArrangement = if (bentoSpaceBudget.showSeekButtons) Arrangement.SpaceBetween else Arrangement.SpaceEvenly,
                                 verticalAlignment = Alignment.CenterVertically
                             ) {
@@ -2121,13 +2131,13 @@ fun NowPlayingScreen(
                                         HapticUtils.performClickHaptic(context)
                                         onSkipPrevious()
                                     },
-                                    modifier = Modifier.size(48.dp)
+                                    modifier = Modifier.size((48f + 6f * bentoIdleT).dp)
                                 ) {
                                     Icon(
                                         imageVector = Icons.Default.FastRewind,
                                         contentDescription = "Previous",
                                         tint = bentoInk,
-                                        modifier = Modifier.size(30.dp)
+                                        modifier = Modifier.size((30f + 6f * bentoIdleT).dp)
                                     )
                                 }
 
@@ -2136,13 +2146,13 @@ fun NowPlayingScreen(
                                         HapticUtils.performClickHaptic(context)
                                         onTogglePlayPause()
                                     },
-                                    modifier = Modifier.size(58.dp)
+                                    modifier = Modifier.size((58f + 10f * bentoIdleT).dp)
                                 ) {
                                     Icon(
                                         imageVector = if (playbackState.isPlaying) Icons.Default.Pause else Icons.Default.PlayArrow,
                                         contentDescription = "Play/Pause",
                                         tint = bentoInk,
-                                        modifier = Modifier.size(38.dp)
+                                        modifier = Modifier.size((38f + 8f * bentoIdleT).dp)
                                     )
                                 }
 
@@ -2151,13 +2161,13 @@ fun NowPlayingScreen(
                                         HapticUtils.performClickHaptic(context)
                                         onSkipNext()
                                     },
-                                    modifier = Modifier.size(48.dp)
+                                    modifier = Modifier.size((48f + 6f * bentoIdleT).dp)
                                 ) {
                                     Icon(
                                         imageVector = Icons.Default.FastForward,
                                         contentDescription = "Next",
                                         tint = bentoInk,
-                                        modifier = Modifier.size(30.dp)
+                                        modifier = Modifier.size((30f + 6f * bentoIdleT).dp)
                                     )
                                 }
 
@@ -2242,13 +2252,13 @@ fun NowPlayingScreen(
                                             HapticUtils.performClickHaptic(context)
                                             showQueueSheet = true
                                         },
-                                        modifier = Modifier.size(38.dp)
+                                        modifier = Modifier.size((38f + 6f * bentoIdleT).dp)
                                     ) {
                                         Icon(
                                             imageVector = Icons.AutoMirrored.Filled.FormatListBulleted,
                                             contentDescription = "Up Next Queue",
                                             tint = bentoInk.copy(alpha = 0.88f),
-                                            modifier = Modifier.size(19.dp)
+                                            modifier = Modifier.size((19f + 3f * bentoIdleT).dp)
                                         )
                                     }
 
@@ -2258,13 +2268,13 @@ fun NowPlayingScreen(
                                             HapticUtils.performClickHaptic(context)
                                             onToggleShuffle()
                                         },
-                                        modifier = Modifier.size(38.dp)
+                                        modifier = Modifier.size((38f + 6f * bentoIdleT).dp)
                                     ) {
                                         Icon(
                                             imageVector = if (isShuffleActive) Icons.Default.Shuffle else Icons.Outlined.Shuffle,
                                             contentDescription = if (isShuffleActive) "Shuffle on" else "Shuffle off",
                                             tint = if (isShuffleActive) bentoInk else bentoInk.copy(alpha = 0.56f),
-                                            modifier = Modifier.size(if (isShuffleActive) 23.dp else 18.dp)
+                                            modifier = Modifier.size(((if (isShuffleActive) 23f else 18f) + 3f * bentoIdleT).dp)
                                         )
                                     }
                                 }
@@ -2339,13 +2349,13 @@ fun NowPlayingScreen(
                                             HapticUtils.performClickHaptic(context)
                                             onToggleRepeat()
                                         },
-                                        modifier = Modifier.size(38.dp)
+                                        modifier = Modifier.size((38f + 6f * bentoIdleT).dp)
                                     ) {
                                         Icon(
                                             imageVector = if (playbackState.repeatMode == Player.REPEAT_MODE_ONE) Icons.Default.RepeatOne else Icons.Default.Repeat,
                                             contentDescription = "Repeat",
                                             tint = if (isRepeatActive) bentoInk else bentoInk.copy(alpha = 0.58f),
-                                            modifier = Modifier.size(18.dp)
+                                            modifier = Modifier.size((18f + 3f * bentoIdleT).dp)
                                         )
                                     }
 
@@ -2354,13 +2364,13 @@ fun NowPlayingScreen(
                                             HapticUtils.performClickHaptic(context)
                                             showLyricsView = !showLyricsView
                                         },
-                                        modifier = Modifier.size(38.dp)
+                                        modifier = Modifier.size((38f + 6f * bentoIdleT).dp)
                                     ) {
                                         Icon(
                                             imageVector = Icons.Default.ChatBubbleOutline,
                                             contentDescription = "Lyrics",
                                             tint = if (showLyricsView) bentoInk else bentoInk.copy(alpha = 0.88f),
-                                            modifier = Modifier.size(19.dp)
+                                            modifier = Modifier.size((19f + 3f * bentoIdleT).dp)
                                         )
                                     }
                                 }
