@@ -239,10 +239,43 @@ fun NowPlayingScreen(
     val adaptiveMetrics = LocalAdaptiveMetrics.current
     val isLandscape = adaptiveMetrics.isLandscape
 
-    // Keep screen awake when lyrics are displayed on screen (in portrait overlay or landscape split view)
-    val lyricsVisibleOnScreen = showLyricsView || isLandscape
-    DisposableEffect(keepScreenAwake, lyricsVisibleOnScreen) {
-        if (keepScreenAwake && lyricsVisibleOnScreen && activity != null) {
+    // Keep screen awake whenever Now Playing or Lyrics screen is visible,
+    // except while device Battery Saver / Power Save Mode is active.
+    val powerManager = remember(context) {
+        context.applicationContext.getSystemService(android.content.Context.POWER_SERVICE) as? android.os.PowerManager
+    }
+    var isPowerSaveMode by remember(powerManager) {
+        mutableStateOf(powerManager?.isPowerSaveMode == true)
+    }
+    DisposableEffect(context, powerManager) {
+        if (powerManager == null) {
+            onDispose {}
+        } else {
+            isPowerSaveMode = powerManager.isPowerSaveMode
+            val receiver = object : android.content.BroadcastReceiver() {
+                override fun onReceive(ctx: android.content.Context?, intent: android.content.Intent?) {
+                    if (intent?.action == android.os.PowerManager.ACTION_POWER_SAVE_MODE_CHANGED) {
+                        isPowerSaveMode = powerManager.isPowerSaveMode
+                    }
+                }
+            }
+            val filter = android.content.IntentFilter(android.os.PowerManager.ACTION_POWER_SAVE_MODE_CHANGED)
+            runCatching {
+                androidx.core.content.ContextCompat.registerReceiver(
+                    context,
+                    receiver,
+                    filter,
+                    androidx.core.content.ContextCompat.RECEIVER_NOT_EXPORTED
+                )
+            }
+            onDispose {
+                runCatching { context.unregisterReceiver(receiver) }
+            }
+        }
+    }
+    val shouldKeepScreenAwake = keepScreenAwake && !isPowerSaveMode
+    DisposableEffect(shouldKeepScreenAwake, activity) {
+        if (shouldKeepScreenAwake && activity != null) {
             activity.window.addFlags(android.view.WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
         } else if (activity != null) {
             activity.window.clearFlags(android.view.WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)

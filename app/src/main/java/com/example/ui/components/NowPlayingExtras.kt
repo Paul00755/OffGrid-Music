@@ -63,18 +63,21 @@ internal fun resolveNowPlayingSpaceBudget(
     advancedInfoHeightDp: Float = 22f,
     currentLyricHeightDp: Float = 32f
 ): NowPlayingSpaceBudget {
+    val hasBaseRoom = availableHeightDp >= baseRequiredHeightDp
     var remaining = (availableHeightDp - baseRequiredHeightDp).coerceAtLeast(0f)
 
-    val fitSeek = wantSeekButtons && availableHeightDp >= baseRequiredHeightDp && remaining >= seekRowHeightDp
-    if (fitSeek) remaining -= seekRowHeightDp
-
-    val fitVolume = wantVolumeBar && remaining >= volumeBarHeightDp
+    // Strict priority when vertical space is congested:
+    // 1st Volume Bar -> 2nd Seek Buttons -> 3rd Current Lyric Line -> 4th Advanced Song Info
+    val fitVolume = hasBaseRoom && wantVolumeBar && remaining >= volumeBarHeightDp
     if (fitVolume) remaining -= volumeBarHeightDp
 
-    val fitAdvancedInfo = wantAdvancedInfo && remaining >= advancedInfoHeightDp
-    if (fitAdvancedInfo) remaining -= advancedInfoHeightDp
+    val fitSeek = hasBaseRoom && wantSeekButtons && remaining >= seekRowHeightDp
+    if (fitSeek) remaining -= seekRowHeightDp
 
-    val fitLyric = wantCurrentLyric && remaining >= currentLyricHeightDp
+    val fitLyric = hasBaseRoom && wantCurrentLyric && remaining >= currentLyricHeightDp
+    if (fitLyric) remaining -= currentLyricHeightDp
+
+    val fitAdvancedInfo = hasBaseRoom && wantAdvancedInfo && remaining >= advancedInfoHeightDp
     return NowPlayingSpaceBudget(
         showSeekButtons = fitSeek,
         showVolumeBar = fitVolume,

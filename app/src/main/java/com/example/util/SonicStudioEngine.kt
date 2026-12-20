@@ -180,9 +180,23 @@ object SonicStudioEngine {
     private val bookmarksCache = ConcurrentHashMap<Long, List<TrackBookmark>>()
     private val audioSignatureCache = ConcurrentHashMap<String, SonicAudioSignature>()
     @Volatile
+    private var cachedLyricsMap: Map<Long, String> = emptyMap()
+    @Volatile
+    private var cachedLyricsLoadedAtMs: Long = 0L
+    @Volatile
     private var isBookmarksLoaded = false
     @Volatile
     private var isAudioSigLoaded = false
+
+    fun getCachedLyricsMap(): Map<Long, String> = cachedLyricsMap
+
+    fun isLyricsCacheFresh(maxAgeMs: Long = 120_000L): Boolean =
+        cachedLyricsMap.isNotEmpty() && (System.currentTimeMillis() - cachedLyricsLoadedAtMs) < maxAgeMs
+
+    fun updateCachedLyricsMap(lyrics: Map<Long, String>) {
+        cachedLyricsMap = lyrics
+        cachedLyricsLoadedAtMs = System.currentTimeMillis()
+    }
 
     val bookmarksUpdateSignal = mutableLongStateOf(0L)
 
@@ -520,6 +534,67 @@ object SonicStudioEngine {
         "music", "song", "songs", "audio", "track", "tracks", "album", "mp3", "m4a",
         "flac", "wav", "unknown", "other", "misc", "soundtrack", "ost", "general", "various"
     )
+    private val LYRIC_STOPWORDS = setOf(
+        "the", "and", "for", "that", "this", "with", "you", "your", "from", "are", "was",
+        "were", "have", "has", "had", "not", "but", "all", "can", "will", "just", "now",
+        "out", "one", "too", "let", "got", "get", "yeah", "ooh", "ohh", "laa", "nan", "naa"
+    )
+
+    private enum class TrackLanguageFamily {
+        TAMIL, HINDI, MALAYALAM, TELUGU, KANNADA, ENGLISH, OTHER
+    }
+
+    private fun detectTrackLanguageFamily(song: Song, lyricText: String?): TrackLanguageFamily {
+        val sample = (lyricText?.take(1200).orEmpty() + " " + song.displayTitle + " " + song.displayAlbum)
+        var tamil = 0
+        var devanagari = 0
+        var malayalam = 0
+        var telugu = 0
+        var kannada = 0
+        for (ch in sample) {
+            when (ch.code) {
+                in 0x0B80..0x0BFF -> tamil++
+                in 0x0900..0x097F -> devanagari++
+                in 0x0D00..0x0D7F -> malayalam++
+                in 0x0C00..0x0C7F -> telugu++
+                in 0x0C80..0x0CFF -> kannada++
+            }
+        }
+        val scriptMax = maxOf(tamil, devanagari, malayalam, telugu, kannada)
+        if (scriptMax >= 3) {
+            return when (scriptMax) {
+                tamil -> TrackLanguageFamily.TAMIL
+                devanagari -> TrackLanguageFamily.HINDI
+                malayalam -> TrackLanguageFamily.MALAYALAM
+                telugu -> TrackLanguageFamily.TELUGU
+                else -> TrackLanguageFamily.KANNADA
+            }
+        }
+        val pathLower = song.path.lowercase(Locale.ROOT)
+        val metaLower = sample.lowercase(Locale.ROOT)
+        return when {
+            pathLower.contains("tamil") || metaLower.contains("kadhal") || metaLower.contains("kaadhal") || metaLower.contains("kaathal") || metaLower.contains("uyire") || metaLower.contains("nenj") -> TrackLanguageFamily.TAMIL
+            pathLower.contains("hindi") || pathLower.contains("bollywood") || metaLower.contains("pyaar") || metaLower.contains("ishq") || metaLower.contains("mohabbat") -> TrackLanguageFamily.HINDI
+            pathLower.contains("malayalam") || metaLower.contains("pranayam") || metaLower.contains("malare") -> TrackLanguageFamily.MALAYALAM
+            pathLower.contains("telugu") || metaLower.contains("prema") || metaLower.contains("cheliya") -> TrackLanguageFamily.TELUGU
+            pathLower.contains("kannada") || metaLower.contains("preethi") -> TrackLanguageFamily.KANNADA
+            lyricText != null && lyricText.length >= 24 && lyricText.count { it in 'a'..'z' || it in 'A'..'Z' } > lyricText.length / 2 -> TrackLanguageFamily.ENGLISH
+            else -> TrackLanguageFamily.OTHER
+        }
+    }
+
+    private fun extractDistinctLyricTokens(lyricText: String?): Set<String> {
+        if (lyricText.isNullOrBlank()) return emptySet()
+        return lyricText
+            .replace(LYRIC_TIMESTAMP_STRIP_REGEX, " ")
+            .lowercase(Locale.ROOT)
+            .take(3000)
+            .split(Regex("""[\s,.;:!?()\[\]"'/\-]+"""))
+            .asSequence()
+            .filter { it.length >= 4 && it !in LYRIC_STOPWORDS }
+            .take(120)
+            .toSet()
+    }
 
     private val MOOD_KEYWORDS: Array<List<String>> = arrayOf(
         // ROMANCE
@@ -1009,7 +1084,10 @@ object SonicStudioEngine {
         val seedDuration = seedSong.durationMs.coerceAtLeast(1L)
 
         val seedAudio = audioSignaturesBySongId[seedSong.id]
-        val seedMood = buildMoodProfile(seedSong, lyricsBySongId[seedSong.id], seedAudio)
+        val seedLyricText = lyricsBySongId[seedSong.id]
+        val seedMood = buildMoodProfile(seedSong, seedLyricText, seedAudio)
+        val seedLang = detectTrackLanguageFamily(seedSong, seedLyricText)
+        val seedLyricTokens = extractDistinctLyricTokens(seedLyricText)
 
         val scoredCandidates = ArrayList<SonicDnaMatch>(candidateSongs.size)
         val seenKeys = HashSet<String>(candidateSongs.size)
@@ -1026,7 +1104,9 @@ object SonicStudioEngine {
             var matchedArtistCount = 0
 
             val candAudio = audioSignaturesBySongId[candidate.id]
-            val candMood = buildMoodProfile(candidate, lyricsBySongId[candidate.id], candAudio)
+            val candLyricText = lyricsBySongId[candidate.id]
+            val candMood = buildMoodProfile(candidate, candLyricText, candAudio)
+            val candLang = detectTrackLanguageFamily(candidate, candLyricText)
 
             // 1. Emotional / Lyric Mood Feel (up to 36 pts — matches Love ↔ Love, Sad ↔ Sad across artists!)
             if (seedMood.dominantMood != null && candMood.dominantMood != null) {
@@ -1047,6 +1127,27 @@ object SonicStudioEngine {
                 if (sim >= 0.50f) {
                     rawScore += (sim * 18f).toInt()
                     reasons.add(seedMood.dominantMood.displayLabel)
+                }
+            }
+
+            // 1b. Language / Script Family & Poetic Lyric Theme Affinity (up to +14 pts)
+            if (seedLang != TrackLanguageFamily.OTHER && candLang != TrackLanguageFamily.OTHER) {
+                if (seedLang == candLang) {
+                    rawScore += 8
+                } else {
+                    rawScore -= 3
+                }
+            }
+            if (seedLyricTokens.isNotEmpty() && !candLyricText.isNullOrBlank()) {
+                val candTokens = extractDistinctLyricTokens(candLyricText)
+                if (candTokens.isNotEmpty()) {
+                    val overlap = seedLyricTokens.count { it in candTokens }
+                    if (overlap >= 3) {
+                        val unionSize = (seedLyricTokens.size + candTokens.size - overlap).coerceAtLeast(1)
+                        val bonus = ((overlap.toFloat() / unionSize.toFloat()) * 28f).toInt().coerceIn(2, 8)
+                        rawScore += bonus
+                        if (reasons.size < 2 && overlap >= 5) reasons.add("Shared Theme")
+                    }
                 }
             }
 
@@ -1187,20 +1288,37 @@ object SonicStudioEngine {
         val remaining = scoredCandidates.toMutableList()
         var lastArtist = seedPrimaryArtistKey
         var consecutiveSameArtist = 1
+        var lastAlbum = seedAlbum.orEmpty()
+        var consecutiveSameAlbum = if (lastAlbum.isNotEmpty()) 1 else 0
 
         while (result.size < maxTracks && remaining.isNotEmpty()) {
             val nextIdx = remaining.indexOfFirst { match ->
                 val art = ArtistUtils.normalizeArtistKey(ArtistUtils.primaryArtist(match.song.displayArtist))
-                !(art.isNotEmpty() && art == lastArtist && consecutiveSameArtist >= 2)
-            }.let { if (it >= 0) it else 0 }
+                val alb = match.song.displayAlbum.trim().lowercase(Locale.ROOT)
+                val artistOk = !(art.isNotEmpty() && art == lastArtist && consecutiveSameArtist >= 2)
+                val albumOk = !(alb.isNotEmpty() && alb != "unknown album" && alb == lastAlbum && consecutiveSameAlbum >= 2)
+                artistOk && albumOk
+            }.let { strictIdx ->
+                if (strictIdx >= 0) strictIdx else remaining.indexOfFirst { match ->
+                    val art = ArtistUtils.normalizeArtistKey(ArtistUtils.primaryArtist(match.song.displayArtist))
+                    !(art.isNotEmpty() && art == lastArtist && consecutiveSameArtist >= 2)
+                }.let { if (it >= 0) it else 0 }
+            }
 
             val chosen = remaining.removeAt(nextIdx)
             val chosenArtist = ArtistUtils.normalizeArtistKey(ArtistUtils.primaryArtist(chosen.song.displayArtist))
+            val chosenAlbum = chosen.song.displayAlbum.trim().lowercase(Locale.ROOT)
             if (chosenArtist.isNotEmpty() && chosenArtist == lastArtist) {
                 consecutiveSameArtist++
             } else {
                 lastArtist = chosenArtist
                 consecutiveSameArtist = 1
+            }
+            if (chosenAlbum.isNotEmpty() && chosenAlbum != "unknown album" && chosenAlbum == lastAlbum) {
+                consecutiveSameAlbum++
+            } else {
+                lastAlbum = chosenAlbum
+                consecutiveSameAlbum = if (chosenAlbum.isNotEmpty() && chosenAlbum != "unknown album") 1 else 0
             }
             result.add(chosen)
         }

@@ -2972,7 +2972,7 @@ fun SettingsScreen(
                                                 )
                                                 Text(
                                                     text = if (autoFetchLyricsControl.enabled) {
-                                                        "ON by default — automatically looks up lyrics online when no local lyrics are found"
+                                                        "Automatically looks up lyrics online when no local lyrics are found"
                                                     } else {
                                                         "OFF — skips automatic online lookups to save data (local .lrc & manual search still work)"
                                                     },
@@ -3909,7 +3909,7 @@ fun SettingsScreen(
                                 if (!isSearching || matchUiAdvancedSongInfo || broadUiMatch) {
                                     SettingsToggleRow(
                                         title = "Display advanced song information in the Now-Playing screen",
-                                        subtitle = "Show audio codec, bit depth, sample frequency, and bitrate in small typography",
+                                        subtitle = "Show audio codec, bit depth, sample frequency, and bitrate in small typography. Reveals only when enough space is available.",
                                         checked = showAdvancedSongInfo,
                                         onCheckedChange = onSetShowAdvancedSongInfo,
                                         icon = Icons.Default.GraphicEq,
@@ -3939,9 +3939,9 @@ fun SettingsScreen(
                                         SettingsToggleRow(
                                             title = "Forward & Backward Seek Buttons",
                                             subtitle = if (showNowPlayingSeekButtons) {
-                                                "Showing -${nowPlayingBackwardSeconds}s / +${nowPlayingForwardSeconds}s jump controls across all 4 Now Playing screens"
+                                                "Showing -${nowPlayingBackwardSeconds}s / +${nowPlayingForwardSeconds}s jump controls across all 4 Now Playing screens. Reveals only when enough space is available."
                                             } else {
-                                                "Add quick rewind and fast-forward buttons across all 4 Now Playing screens"
+                                                "Add quick rewind and fast-forward buttons across all 4 Now Playing screens. Reveals only when enough space is available."
                                             },
                                             checked = showNowPlayingSeekButtons,
                                             onCheckedChange = onSetShowNowPlayingSeekButtons,
@@ -4893,7 +4893,7 @@ fun SettingsScreen(
                                 if (!isSearching || matchPlaybackKeepAwake || broadPlaybackMatch) {
                                     SettingsToggleRow(
                                         title = "Keep Screen Awake",
-                                        subtitle = "Prevent device display from sleeping while lyrics or player is active",
+                                        subtitle = "Prevent display from sleeping while Now Playing or Lyrics screen is visible. Doesn't work when Battery Saver is turned on.",
                                         checked = keepScreenAwake,
                                         onCheckedChange = onSetKeepScreenAwake,
                                         icon = Icons.Default.WbSunny,

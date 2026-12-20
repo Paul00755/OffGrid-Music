@@ -52,6 +52,7 @@ import com.example.util.SonicDnaMatch
 import com.example.util.SonicStudioEngine
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.util.Locale
 
@@ -109,47 +110,65 @@ fun SonicStudioBottomSheet(
     var selectedTab by remember { mutableIntStateOf(0) } // 0 = A-B Loop & Pins, 1 = Sonic DNA Radio
     var customBookmarkLabel by remember { mutableStateOf("") }
 
-    var lyricsBySongId by remember(song.id) { mutableStateOf<Map<Long, String>>(emptyMap()) }
+    var lyricsBySongId by remember(song.id) { mutableStateOf(SonicStudioEngine.getCachedLyricsMap()) }
     var audioSignaturesBySongId by remember(song.id) { mutableStateOf<Map<Long, com.example.util.SonicAudioSignature>>(emptyMap()) }
     var isAnalyzingFeel by remember(song.id) { mutableStateOf(false) }
 
+    // Defer Room lyrics scan & MediaCodec vocal fingerprinting until user actually opens the Sonic DNA tab
+    // so opening A-B Loop & Pins is instant and zero-jank.
     LaunchedEffect(song.id, candidateSongs.size, selectedTab) {
-        if (selectedTab != 1 && lyricsBySongId.isNotEmpty()) return@LaunchedEffect
+        if (selectedTab != 1) return@LaunchedEffect
         isAnalyzingFeel = true
         try {
             val (loadedLyrics, loadedSigs) = withContext(Dispatchers.IO) {
-                val lyricsMap = HashMap<Long, String>()
-                try {
-                    val entities = com.example.data.local.AppDatabase.getInstance(context)
-                        .lyricsDao()
-                        .getAllLyricsOnce()
-                    for (e in entities) {
-                        val combined = buildString {
-                            if (!e.plainLyrics.isNullOrBlank()) append(e.plainLyrics).append(' ')
-                            if (!e.syncedLyricsJson.isNullOrBlank()) append(e.syncedLyricsJson)
-                        }.trim()
-                        if (combined.isNotEmpty()) {
-                            lyricsMap[e.songId] = combined
+                val lyricsMap = if (SonicStudioEngine.isLyricsCacheFresh()) {
+                    SonicStudioEngine.getCachedLyricsMap()
+                } else {
+                    val fresh = HashMap<Long, String>()
+                    try {
+                        val entities = com.example.data.local.AppDatabase.getInstance(context)
+                            .lyricsDao()
+                            .getAllLyricsOnce()
+                        for (e in entities) {
+                            val combined = buildString {
+                                if (!e.plainLyrics.isNullOrBlank()) append(e.plainLyrics).append(' ')
+                                if (!e.syncedLyricsJson.isNullOrBlank()) append(e.syncedLyricsJson)
+                            }.trim()
+                            if (combined.isNotEmpty()) {
+                                fresh[e.songId] = combined
+                            }
                         }
-                    }
-                } catch (_: Throwable) {}
+                        SonicStudioEngine.updateCachedLyricsMap(fresh)
+                    } catch (_: Throwable) {}
+                    fresh
+                }
 
                 val sigMap = HashMap<Long, com.example.util.SonicAudioSignature>()
-                // Extract/read cached offline vocal-band signature for seed + up to 40 diverse candidates
                 try {
-                    com.example.util.SonicStudioEngine.extractOrGetAudioSignature(context, song)?.let {
+                    SonicStudioEngine.extractOrGetAudioSignature(context, song)?.let {
                         sigMap[song.id] = it
                     }
-                    val quickSeedRanked = SonicStudioEngine.buildSonicDnaRadioQueue(
+                    // Diverse candidate pool: top metadata/mood matches + evenly sampled library picks
+                    val moodTop = SonicStudioEngine.buildSonicDnaRadioQueue(
                         seedSong = song,
                         candidateSongs = candidateSongs,
-                        maxTracks = 40,
+                        maxTracks = 30,
                         lyricsBySongId = lyricsMap
-                    )
-                    for (m in quickSeedRanked) {
-                        if (m.song.id == song.id) continue
-                        SonicStudioEngine.extractOrGetAudioSignature(context, m.song)?.let {
-                            sigMap[m.song.id] = it
+                    ).map { it.song }
+                    val pool = LinkedHashSet<Song>(moodTop)
+                    if (candidateSongs.size > 30) {
+                        val step = (candidateSongs.size / 20).coerceAtLeast(1)
+                        var idx = 0
+                        while (idx < candidateSongs.size && pool.size < 50) {
+                            val s = candidateSongs[idx]
+                            if (s.id != song.id) pool.add(s)
+                            idx += step
+                        }
+                    }
+                    for (cand in pool) {
+                        if (cand.id == song.id) continue
+                        SonicStudioEngine.extractOrGetAudioSignature(context, cand)?.let {
+                            sigMap[cand.id] = it
                         }
                     }
                 } catch (_: Throwable) {}
@@ -163,16 +182,16 @@ fun SonicStudioBottomSheet(
         }
     }
 
-    val detectedSeedFeel = remember(song, lyricsBySongId, audioSignaturesBySongId) {
-        SonicStudioEngine.describeSeedFeel(
+    val detectedSeedFeel = remember(song, lyricsBySongId, audioSignaturesBySongId, selectedTab) {
+        if (selectedTab != 1) null else SonicStudioEngine.describeSeedFeel(
             seedSong = song,
             lyricText = lyricsBySongId[song.id],
             audioSignature = audioSignaturesBySongId[song.id]
         )
     }
 
-    val dnaMatches = remember(song.id, candidateSongs, lyricsBySongId, audioSignaturesBySongId) {
-        SonicStudioEngine.buildSonicDnaRadioQueue(
+    val dnaMatches = remember(song.id, candidateSongs, lyricsBySongId, audioSignaturesBySongId, selectedTab) {
+        if (selectedTab != 1) emptyList() else SonicStudioEngine.buildSonicDnaRadioQueue(
             seedSong = song,
             candidateSongs = candidateSongs,
             maxTracks = 25,
@@ -186,13 +205,14 @@ fun SonicStudioBottomSheet(
     val density = LocalDensity.current
     val screenHeightDp = configuration.screenHeightDp.coerceAtLeast(520).dp
     val screenHeightPx = with(density) { screenHeightDp.toPx() }.coerceAtLeast(1f)
+    val sheetScope = rememberCoroutineScope()
 
     // Smooth draggable sheet fraction: holds smoothly between half-screen (56%) and expanded full-screen (92%)
     var isDraggingSheet by remember { mutableStateOf(false) }
     var targetSheetFraction by remember { mutableFloatStateOf(SONIC_SHEET_HALF_FRACTION) }
     val animatedSheetFraction by animateFloatAsState(
         targetValue = targetSheetFraction,
-        animationSpec = spring(dampingRatio = 0.84f, stiffness = 420f),
+        animationSpec = spring(dampingRatio = 0.88f, stiffness = 480f),
         label = "sonicSheetFraction"
     )
     val effectiveSheetFraction = if (isDraggingSheet) targetSheetFraction else animatedSheetFraction
@@ -236,6 +256,48 @@ fun SonicStudioBottomSheet(
     }
 
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
+    val dismissSmoothly: () -> Unit = {
+        sheetScope.launch {
+            runCatching { sheetState.hide() }
+            onDismiss()
+        }
+    }
+    val sheetDragModifier = Modifier.pointerInput(screenHeightPx) {
+        var cumulativeDragPx = 0f
+        detectVerticalDragGestures(
+            onDragStart = {
+                isDraggingSheet = true
+                cumulativeDragPx = 0f
+            },
+            onVerticalDrag = { change, dragAmount ->
+                change.consume()
+                cumulativeDragPx += dragAmount
+                val nextFraction = (targetSheetFraction - (dragAmount / screenHeightPx))
+                    .coerceIn(0.28f, SONIC_SHEET_FULL_FRACTION)
+                targetSheetFraction = nextFraction
+            },
+            onDragEnd = {
+                isDraggingSheet = false
+                when {
+                    targetSheetFraction < 0.40f || (targetSheetFraction < 0.47f && cumulativeDragPx > 80f) -> {
+                        dismissSmoothly()
+                    }
+                    cumulativeDragPx < -45f -> targetSheetFraction = SONIC_SHEET_FULL_FRACTION
+                    cumulativeDragPx > 45f -> targetSheetFraction = SONIC_SHEET_HALF_FRACTION
+                    targetSheetFraction >= 0.74f -> targetSheetFraction = SONIC_SHEET_FULL_FRACTION
+                    else -> targetSheetFraction = SONIC_SHEET_HALF_FRACTION
+                }
+            },
+            onDragCancel = {
+                isDraggingSheet = false
+                targetSheetFraction = if (targetSheetFraction >= 0.74f) {
+                    SONIC_SHEET_FULL_FRACTION
+                } else {
+                    SONIC_SHEET_HALF_FRACTION
+                }
+            }
+        )
+    }
 
     ModalBottomSheet(
         onDismissRequest = onDismiss,
@@ -257,50 +319,14 @@ fun SonicStudioBottomSheet(
                 .padding(bottom = if (metrics.isShortScreen) 10.dp else 14.dp)
                 .testTag("sonic_studio_sheet_root")
         ) {
-            // Sleek interactive drag handle: drag UP to expand smoothly to full screen,
-            // drag DOWN to snap back to half screen (or dismiss when pulled far below half),
-            // or tap to toggle half <-> full.
+            // Sleek interactive drag handle AND header area both support dragging UP to expand
+            // smoothly to full screen, or DOWN to snap to half / dismiss.
             Box(
                 modifier = Modifier
                     .fillMaxWidth()
                     .height(28.dp)
                     .testTag("sonic_studio_drag_handle")
-                    .pointerInput(screenHeightPx) {
-                        var cumulativeDragPx = 0f
-                        detectVerticalDragGestures(
-                            onDragStart = {
-                                isDraggingSheet = true
-                                cumulativeDragPx = 0f
-                            },
-                            onVerticalDrag = { change, dragAmount ->
-                                change.consume()
-                                cumulativeDragPx += dragAmount
-                                val nextFraction = (targetSheetFraction - (dragAmount / screenHeightPx))
-                                    .coerceIn(0.28f, SONIC_SHEET_FULL_FRACTION)
-                                targetSheetFraction = nextFraction
-                            },
-                            onDragEnd = {
-                                isDraggingSheet = false
-                                when {
-                                    targetSheetFraction < 0.40f || (targetSheetFraction < 0.47f && cumulativeDragPx > 80f) -> {
-                                        onDismiss()
-                                    }
-                                    cumulativeDragPx < -45f -> targetSheetFraction = SONIC_SHEET_FULL_FRACTION
-                                    cumulativeDragPx > 45f -> targetSheetFraction = SONIC_SHEET_HALF_FRACTION
-                                    targetSheetFraction >= 0.74f -> targetSheetFraction = SONIC_SHEET_FULL_FRACTION
-                                    else -> targetSheetFraction = SONIC_SHEET_HALF_FRACTION
-                                }
-                            },
-                            onDragCancel = {
-                                isDraggingSheet = false
-                                targetSheetFraction = if (targetSheetFraction >= 0.74f) {
-                                    SONIC_SHEET_FULL_FRACTION
-                                } else {
-                                    SONIC_SHEET_HALF_FRACTION
-                                }
-                            }
-                        )
-                    }
+                    .then(sheetDragModifier)
                     .pointerInput(Unit) {
                         detectTapGestures {
                             HapticUtils.performClickHaptic(context)
@@ -322,9 +348,12 @@ fun SonicStudioBottomSheet(
                 )
             }
 
-            // Header
+            // Header (dragging up/down anywhere on the title/subtitle area also resizes smoothly)
             Row(
-                modifier = Modifier.fillMaxWidth(),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .then(sheetDragModifier)
+                    .testTag("sonic_studio_header_drag_area"),
                 horizontalArrangement = Arrangement.SpaceBetween,
                 verticalAlignment = Alignment.CenterVertically
             ) {
@@ -392,7 +421,7 @@ fun SonicStudioBottomSheet(
                     }
 
                     IconButton(
-                        onClick = onDismiss,
+                        onClick = dismissSmoothly,
                         modifier = Modifier
                             .size(32.dp)
                             .clip(CircleShape)

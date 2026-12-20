@@ -213,7 +213,8 @@ fun NowPlayingMinimalGlass(
                 }
             }
 
-            // Glass Frosted Card Artwork (stays centered and full-size, with the current lyric tucked cleanly below)
+            // Glass Frosted Card Artwork (stays centered and full-size; centers lyric in bottom slack when uncongested)
+            var lyricRenderedInsideArtSlack = false
             BoxWithConstraints(
                 modifier = Modifier
                     .fillMaxWidth()
@@ -221,6 +222,10 @@ fun NowPlayingMinimalGlass(
                 contentAlignment = Alignment.Center
             ) {
                 val cardSize = minOf(maxHeight * 0.96f, maxWidth * 0.90f, 324.dp).coerceAtLeast(116.dp)
+                val bottomSlack = ((maxHeight - cardSize) * 0.5f).coerceAtLeast(0.dp)
+                val centerLyricInSlack = spaceBudget.showCurrentLyric && bottomSlack >= 40.dp
+                lyricRenderedInsideArtSlack = centerLyricInSlack
+
                 com.example.ui.components.AlbumArtGestureBox(
                     enabled = gesturePlaybackEnabled,
                     isPlaying = playbackState.isPlaying,
@@ -248,29 +253,62 @@ fun NowPlayingMinimalGlass(
                         }
                     }
                 }
+
+                if (centerLyricInSlack) {
+                    Box(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(bottomSlack)
+                            .align(Alignment.BottomCenter),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        com.example.ui.components.NowPlayingCurrentLyricBanner(
+                            enabled = true,
+                            hasSufficientSpace = true,
+                            currentLyrics = currentLyrics,
+                            positionMs = positionMs,
+                            playbackPositionFlow = playbackPositionFlow,
+                            lyricsSyncOffsetMs = lyricsSyncOffsetMs,
+                            onClick = {
+                                HapticUtils.performClickHaptic(context)
+                                onOpenLyricsSheet()
+                            },
+                            inkColor = BentoTextPrimary,
+                            accentColor = BentoPrimary,
+                            containerColor = Color.Transparent,
+                            style = com.example.ui.components.NowPlayingLyricBannerStyle.CAST_ACCENT_BAR,
+                            emphasizedSingleLine = true,
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(start = 10.dp, end = 4.dp)
+                        )
+                    }
+                }
             }
 
-            // Current Lyric Banner tucked in a slight gap right above Title & Artist (accent bar + bold text, no box)
-            com.example.ui.components.NowPlayingCurrentLyricBanner(
-                enabled = showCurrentLyricLineInNowPlaying,
-                hasSufficientSpace = spaceBudget.showCurrentLyric,
-                currentLyrics = currentLyrics,
-                positionMs = positionMs,
-                playbackPositionFlow = playbackPositionFlow,
-                lyricsSyncOffsetMs = lyricsSyncOffsetMs,
-                onClick = {
-                    HapticUtils.performClickHaptic(context)
-                    onOpenLyricsSheet()
-                },
-                inkColor = BentoTextPrimary,
-                accentColor = BentoPrimary,
-                containerColor = Color.Transparent,
-                style = com.example.ui.components.NowPlayingLyricBannerStyle.CAST_ACCENT_BAR,
-                emphasizedSingleLine = true,
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(start = 10.dp, end = 4.dp, bottom = if (isCompactGlass) 0.dp else 2.dp)
-            )
+            // Fallback congested-space slot right above Title & Artist when slack wasn't tall enough to center it
+            if (!lyricRenderedInsideArtSlack) {
+                com.example.ui.components.NowPlayingCurrentLyricBanner(
+                    enabled = showCurrentLyricLineInNowPlaying,
+                    hasSufficientSpace = spaceBudget.showCurrentLyric,
+                    currentLyrics = currentLyrics,
+                    positionMs = positionMs,
+                    playbackPositionFlow = playbackPositionFlow,
+                    lyricsSyncOffsetMs = lyricsSyncOffsetMs,
+                    onClick = {
+                        HapticUtils.performClickHaptic(context)
+                        onOpenLyricsSheet()
+                    },
+                    inkColor = BentoTextPrimary,
+                    accentColor = BentoPrimary,
+                    containerColor = Color.Transparent,
+                    style = com.example.ui.components.NowPlayingLyricBannerStyle.CAST_ACCENT_BAR,
+                    emphasizedSingleLine = true,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(start = 10.dp, end = 4.dp, bottom = if (isCompactGlass) 0.dp else 2.dp)
+                )
+            }
 
             // Title & Artist
             Column(

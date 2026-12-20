@@ -54,8 +54,13 @@ fun NowPlayingWaveformVisualizer(
     val context = LocalContext.current
     val isDarkTheme = MaterialTheme.colorScheme.background.luminance() < 0.5f
     val defaultInk = if (isDarkTheme) Color.White else Color(0xFF141622)
+    val isWhiteOnLight = accentColor == Color.White && !isDarkTheme
     val waveformColor = if (accentColor == Color.White || accentColor != BentoPrimary) accentColor else defaultInk
-    val inactiveTrackColor = waveformColor.copy(alpha = 0.26f)
+    val inactiveTrackColor = if (isWhiteOnLight) {
+        Color(0xFF141622).copy(alpha = 0.22f)
+    } else {
+        waveformColor.copy(alpha = 0.26f)
+    }
 
     val abLoopState by SonicStudioEngine.abLoopState.collectAsStateWithLifecycle()
     val effectiveLoopStartMs = loopStartMs ?: if (trackId != null && abLoopState.songId == trackId) abLoopState.startMs else null
@@ -250,17 +255,36 @@ fun NowPlayingWaveformVisualizer(
                         }
                     }
 
+                    if (isWhiteOnLight) {
+                        drawPath(
+                            path = reusablePath,
+                            color = Color(0xFF141622).copy(alpha = 0.20f),
+                            style = Stroke(
+                                width = trackStroke + 2.6.dp.toPx(),
+                                cap = StrokeCap.Round,
+                                join = StrokeJoin.Round
+                            )
+                        )
+                    }
                     drawPath(
                         path = reusablePath,
                         color = waveformColor,
                         style = Stroke(
-                            width = trackStroke,
+                            width = if (isWhiteOnLight) trackStroke + 0.8.dp.toPx() else trackStroke,
                             cap = StrokeCap.Round,
                             join = StrokeJoin.Round
                         )
                     )
                 }
 
+                if (isWhiteOnLight) {
+                    drawRoundRect(
+                        color = Color(0xFF141622).copy(alpha = 0.22f),
+                        topLeft = Offset(activeWidth - (thumbWidth / 2f) - 1.dp.toPx(), centerY - (thumbHeight / 2f) - 1.dp.toPx()),
+                        size = Size(thumbWidth + 2.dp.toPx(), thumbHeight + 2.dp.toPx()),
+                        cornerRadius = CornerRadius(4.dp.toPx(), 4.dp.toPx())
+                    )
+                }
                 drawRoundRect(
                     color = waveformColor,
                     topLeft = Offset(activeWidth - (thumbWidth / 2f), centerY - (thumbHeight / 2f)),
@@ -428,11 +452,22 @@ fun NowPlayingWaveformVisualizer(
                         if (i == 0) reusablePath.moveTo(x, y) else reusablePath.lineTo(x, y)
                     }
 
+                    if (isWhiteOnLight) {
+                        drawPath(
+                            path = reusablePath,
+                            color = Color(0xFF141622).copy(alpha = 0.20f),
+                            style = Stroke(
+                                width = squiggleStroke + 2.6.dp.toPx(),
+                                cap = StrokeCap.Round,
+                                join = StrokeJoin.Round
+                            )
+                        )
+                    }
                     drawPath(
                         path = reusablePath,
                         color = waveformColor,
                         style = Stroke(
-                            width = squiggleStroke,
+                            width = if (isWhiteOnLight) squiggleStroke + 0.6.dp.toPx() else squiggleStroke,
                             cap = StrokeCap.Round,
                             join = StrokeJoin.Round
                         )
@@ -489,17 +524,35 @@ fun NowPlayingWaveformVisualizer(
                         if (i == 0) reusablePath.moveTo(x, y) else reusablePath.lineTo(x, y)
                     }
 
+                    if (isWhiteOnLight) {
+                        drawPath(
+                            path = reusablePath,
+                            color = Color(0xFF141622).copy(alpha = 0.20f),
+                            style = Stroke(
+                                width = waveStroke + 2.6.dp.toPx(),
+                                cap = StrokeCap.Round,
+                                join = StrokeJoin.Round
+                            )
+                        )
+                    }
                     drawPath(
                         path = reusablePath,
                         color = waveformColor,
                         style = Stroke(
-                            width = waveStroke,
+                            width = if (isWhiteOnLight) waveStroke + 0.8.dp.toPx() else waveStroke,
                             cap = StrokeCap.Round,
                             join = StrokeJoin.Round
                         )
                     )
                 }
 
+                if (isWhiteOnLight) {
+                    drawCircle(
+                        color = Color(0xFF141622).copy(alpha = 0.22f),
+                        radius = knobRadius + 1.4.dp.toPx(),
+                        center = Offset(activeWidth, centerY)
+                    )
+                }
                 drawCircle(
                     color = waveformColor,
                     radius = knobRadius,

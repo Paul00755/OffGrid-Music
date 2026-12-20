@@ -203,7 +203,7 @@ fun LazyListScope.renderHomeFeedSections(
                                 val heroAlbumColor = if (isDarkSurface) Color.White.copy(alpha = 0.76f) else BentoTextSecondary
                                 val glassIconBg = if (isDarkSurface) Color.White.copy(alpha = 0.15f) else Color.White.copy(alpha = 0.72f)
                                 val glassIconBorder = if (isDarkSurface) Color.White.copy(alpha = 0.22f) else pillAccent.copy(alpha = 0.28f)
-                                val waveformAccent = if (isDarkSurface) Color.White else pillAccent
+                                val waveformAccent = Color.White
                                 val shuffleBg = if (isDarkSurface) {
                                     Color(0xFF14151C).copy(alpha = 0.72f)
                                 } else {
@@ -238,18 +238,18 @@ fun LazyListScope.renderHomeFeedSections(
                                         0.0f to androidx.compose.ui.graphics.lerp(
                                             Color.White,
                                             pillAccent,
-                                            0.16f
-                                        ).copy(alpha = 0.76f),
+                                            0.28f
+                                        ).copy(alpha = 0.78f),
                                         0.50f to androidx.compose.ui.graphics.lerp(
                                             BentoCardSurface,
                                             resolvedBotAccent,
-                                            0.12f
-                                        ).copy(alpha = 0.84f),
+                                            0.26f
+                                        ).copy(alpha = 0.85f),
                                         1.0f to androidx.compose.ui.graphics.lerp(
                                             Color.White,
                                             pillAccent,
-                                            0.10f
-                                        ).copy(alpha = 0.91f)
+                                            0.22f
+                                        ).copy(alpha = 0.90f)
                                     )
                                 }
 

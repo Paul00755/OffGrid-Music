@@ -376,7 +376,20 @@ class BatchFourFixesVerificationTest {
         )
         assertTrue(fullScreen.showSeekButtons && fullScreen.showVolumeBar && fullScreen.showAdvancedInfo && fullScreen.showCurrentLyric)
 
-        val compact = resolveNowPlayingSpaceBudget(
+        val compactVolumeOnly = resolveNowPlayingSpaceBudget(
+            availableHeightDp = 545f,
+            baseRequiredHeightDp = 505f,
+            wantSeekButtons = true,
+            wantVolumeBar = true,
+            wantAdvancedInfo = true,
+            wantCurrentLyric = true
+        )
+        assertTrue(compactVolumeOnly.showVolumeBar)
+        assertTrue(!compactVolumeOnly.showSeekButtons)
+        assertTrue(!compactVolumeOnly.showCurrentLyric)
+        assertTrue(!compactVolumeOnly.showAdvancedInfo)
+
+        val compactVolumeAndSeek = resolveNowPlayingSpaceBudget(
             availableHeightDp = 595f,
             baseRequiredHeightDp = 505f,
             wantSeekButtons = true,
@@ -384,9 +397,10 @@ class BatchFourFixesVerificationTest {
             wantAdvancedInfo = true,
             wantCurrentLyric = true
         )
-        assertTrue(compact.showSeekButtons)
-        assertTrue(compact.showVolumeBar)
-        assertTrue(!compact.showCurrentLyric)
+        assertTrue(compactVolumeAndSeek.showVolumeBar)
+        assertTrue(compactVolumeAndSeek.showSeekButtons)
+        assertTrue(!compactVolumeAndSeek.showCurrentLyric)
+        assertTrue(!compactVolumeAndSeek.showAdvancedInfo)
 
         val splitScreen = resolveNowPlayingSpaceBudget(
             availableHeightDp = 460f,
