@@ -6,15 +6,18 @@ import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.FastOutSlowInEasing
 import androidx.compose.animation.core.RepeatMode
-import androidx.compose.animation.core.animateDpAsState
 import androidx.compose.animation.core.animateFloat
+import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.infiniteRepeatable
 import androidx.compose.animation.core.rememberInfiniteTransition
+import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
+import androidx.compose.animation.scaleIn
 import androidx.compose.animation.slideInHorizontally
 import androidx.compose.animation.slideOutHorizontally
 import androidx.compose.animation.togetherWith
@@ -39,6 +42,7 @@ import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.scale
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
@@ -56,7 +60,7 @@ import androidx.compose.ui.unit.sp
 import com.example.R
 import com.example.data.model.FolderInfo
 import com.example.scanner.ScanProgress
-import com.example.ui.components.BentoCard
+import com.example.ui.components.OnboardingLaunchIntro
 import com.example.ui.theme.*
 import com.example.util.HapticUtils
 import kotlin.math.roundToInt
@@ -71,7 +75,7 @@ private data class OnboardingThemeOption(
     val title: String,
     val subtitle: String,
     val previewBg: Color,
-    val previewCard: Color,
+    val previewSurface: Color,
     val previewAccent: Color,
     val previewInk: Color,
     val icon: ImageVector
@@ -83,6 +87,13 @@ private data class OnboardingFeatureHighlight(
     val subtitle: String
 )
 
+/**
+ * Editorial, open-canvas 4-step Onboarding experience for OffGrid Music:
+ * - Zero nested box-inside-box cards: generous breathing room, hairline dividers, luminous aurora stage
+ * - Preserves 100% of original options, theme picker, UI Layout Studio shadow mode, storage access,
+ *   full-device scan toggle + confirmations, short-clip duration slider/presets, folder picker, and scan progress
+ * - Finishing Step 4 plays a silky 3.4s native [OnboardingLaunchIntro] ("Your Music. Your Way.") before opening Home
+ */
 @Composable
 fun OnboardingScreen(
     scanProgress: ScanProgress,
@@ -117,6 +128,7 @@ fun OnboardingScreen(
     var isPickingForExclusion by remember { mutableStateOf(false) }
     var showOnboardingLayoutStudio by remember { mutableStateOf(false) }
     var hasCustomizedLayouts by remember { mutableStateOf(false) }
+    var showLaunchIntro by remember { mutableStateOf(false) }
 
     // Confirmation dialogs when Full-Device Scan is toggled or started while folders are configured
     var showFullScanToggleConfirmDialog by remember { mutableStateOf(false) }
@@ -124,6 +136,15 @@ fun OnboardingScreen(
 
     val includedFolders = remember(folders) { folders.filter { !it.isExcluded } }
     val excludedFolders = remember(folders) { folders.filter { it.isExcluded } }
+
+    // Cinematic post-onboarding launch animation (plays right after tapping Get Started on Step 4)
+    if (showLaunchIntro) {
+        OnboardingLaunchIntro(
+            onFinished = onComplete,
+            modifier = modifier
+        )
+        return
+    }
 
     // Full-screen structural shadow UI Layout Studio during Onboarding Step 2
     if (showOnboardingLayoutStudio) {
@@ -217,6 +238,14 @@ fun OnboardingScreen(
     val displayDuration = (if (isDraggingSlider) currentSliderValue.roundToInt() else ignoreDurationSec).coerceIn(0, 180)
 
     val isDarkTheme = BentoBackground.luminance() < 0.5f
+    val animatedBg by animateColorAsState(
+        targetValue = BentoBackground,
+        animationSpec = tween(360, easing = FastOutSlowInEasing),
+        label = "onboarding_bg"
+    )
+    val secondaryAmbient = LocalGlassThemeConfig.current.secondaryTintColor
+    val hairlineColor = if (isDarkTheme) Color.White.copy(alpha = 0.09f) else Color.Black.copy(alpha = 0.08f)
+
     val stepTitle = remember(currentStep) {
         when (currentStep) {
             1 -> "Welcome"
@@ -225,9 +254,8 @@ fun OnboardingScreen(
             else -> "Library Setup"
         }
     }
-    val cardMaxWidth = minOf(adaptiveMetrics.formContentMaxWidth, 560.dp)
-    val outerHorizontalPad = if (adaptiveMetrics.isCompactNarrow) 14.dp else 20.dp
-    val cardInnerPad = if (adaptiveMetrics.isCompactNarrow || adaptiveMetrics.isShortScreen) 18.dp else 24.dp
+    val contentMaxWidth = minOf(adaptiveMetrics.formContentMaxWidth, 540.dp)
+    val horizontalPad = if (adaptiveMetrics.isCompactNarrow) 20.dp else 26.dp
 
     val welcomeHighlights = remember {
         listOf(
@@ -249,80 +277,84 @@ fun OnboardingScreen(
         )
     }
 
-    val pulseTransition = rememberInfiniteTransition(label = "onboarding_hero_glow")
-    val glowAlpha by pulseTransition.animateFloat(
-        initialValue = if (isDarkTheme) 0.16f else 0.11f,
-        targetValue = if (isDarkTheme) 0.28f else 0.20f,
+    val ambientTransition = rememberInfiniteTransition(label = "onboarding_aurora")
+    val glowAlpha by ambientTransition.animateFloat(
+        initialValue = if (isDarkTheme) 0.16f else 0.10f,
+        targetValue = if (isDarkTheme) 0.28f else 0.18f,
         animationSpec = infiniteRepeatable(
-            animation = tween(durationMillis = 2800, easing = FastOutSlowInEasing),
+            animation = tween(durationMillis = 3200, easing = FastOutSlowInEasing),
             repeatMode = RepeatMode.Reverse
         ),
-        label = "glow_alpha"
+        label = "aurora_alpha"
     )
 
     Box(
         modifier = modifier
             .fillMaxSize()
-            .background(BentoBackground)
+            .background(animatedBg)
     ) {
-        // Subtle ambient atmospheric backdrop tuned to current Light / Dark / AMOLED theme
-        val secondaryAmbient = LocalGlassThemeConfig.current.secondaryTintColor
-        Box(
-            modifier = Modifier
-                .fillMaxSize()
-                .background(
-                    Brush.radialGradient(
-                        colors = listOf(
-                            BentoPrimary.copy(alpha = glowAlpha),
-                            secondaryAmbient.copy(alpha = glowAlpha * 0.42f),
-                            Color.Transparent
-                        ),
-                        center = Offset(0.5f, 0.12f),
-                        radius = 1200f
-                    )
-                )
-        )
+        // Atmospheric open-canvas dual aurora glow — breathes smoothly with zero boxed chrome
+        val primaryAmbient = BentoPrimary
+        androidx.compose.foundation.Canvas(modifier = Modifier.fillMaxSize()) {
+            drawCircle(
+                brush = Brush.radialGradient(
+                    colors = listOf(
+                        primaryAmbient.copy(alpha = glowAlpha),
+                        Color.Transparent
+                    ),
+                    center = Offset(size.width * 0.22f, size.height * 0.08f),
+                    radius = size.maxDimension * 0.56f
+                ),
+                radius = size.maxDimension * 0.56f,
+                center = Offset(size.width * 0.22f, size.height * 0.08f)
+            )
+            drawCircle(
+                brush = Brush.radialGradient(
+                    colors = listOf(
+                        secondaryAmbient.copy(alpha = glowAlpha * 0.55f),
+                        Color.Transparent
+                    ),
+                    center = Offset(size.width * 0.88f, size.height * 0.84f),
+                    radius = size.maxDimension * 0.52f
+                ),
+                radius = size.maxDimension * 0.52f,
+                center = Offset(size.width * 0.88f, size.height * 0.84f)
+            )
+        }
 
         Column(
             modifier = Modifier
                 .fillMaxSize()
-                .systemBarsPadding()
-                .padding(horizontal = outerHorizontalPad, vertical = if (adaptiveMetrics.isShortScreen) 10.dp else 16.dp),
-            horizontalAlignment = Alignment.CenterHorizontally,
-            verticalArrangement = Arrangement.SpaceBetween
+                .statusBarsPadding()
+                .navigationBarsPadding()
+                .padding(horizontal = horizontalPad, vertical = if (adaptiveMetrics.isShortScreen) 10.dp else 16.dp),
+            horizontalAlignment = Alignment.CenterHorizontally
         ) {
-            // Top Step Indicator Header
+            // Minimal hairline step header (no heavy badge boxes)
             Column(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .widthIn(max = cardMaxWidth)
-                    .padding(top = if (adaptiveMetrics.isShortScreen) 4.dp else 8.dp, bottom = 10.dp),
-                horizontalAlignment = Alignment.CenterHorizontally,
-                verticalArrangement = Arrangement.spacedBy(8.dp)
+                    .widthIn(max = contentMaxWidth)
+                    .padding(top = if (adaptiveMetrics.isShortScreen) 2.dp else 8.dp, bottom = 10.dp),
+                verticalArrangement = Arrangement.spacedBy(10.dp)
             ) {
                 Row(
                     modifier = Modifier.fillMaxWidth(),
                     horizontalArrangement = Arrangement.SpaceBetween,
                     verticalAlignment = Alignment.CenterVertically
                 ) {
-                    Surface(
-                        shape = RoundedCornerShape(50),
-                        color = BentoPrimary.copy(alpha = if (isDarkTheme) 0.16f else 0.12f),
-                        border = BorderStroke(1.dp, BentoPrimary.copy(alpha = 0.28f))
-                    ) {
-                        Text(
-                            text = "STEP $currentStep OF $totalSteps",
-                            fontSize = 10.5.sp,
-                            fontWeight = FontWeight.Bold,
-                            letterSpacing = 0.8.sp,
-                            color = BentoPrimary,
-                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp)
-                        )
-                    }
                     Text(
-                        text = stepTitle,
-                        fontSize = 12.5.sp,
+                        text = "$currentStep / $totalSteps",
+                        fontSize = 12.sp,
+                        fontWeight = FontWeight.Bold,
+                        letterSpacing = 1.2.sp,
+                        color = BentoPrimary
+                    )
+                    Text(
+                        text = stepTitle.uppercase(),
+                        fontSize = 11.sp,
                         fontWeight = FontWeight.SemiBold,
+                        letterSpacing = 1.6.sp,
                         color = BentoTextSecondary
                     )
                 }
@@ -335,30 +367,27 @@ fun OnboardingScreen(
                     for (i in 1..totalSteps) {
                         val isActive = i == currentStep
                         val isCompleted = i < currentStep
-                        val targetWeight = if (isActive) 2.2f else 1f
-                        val dotHeight by animateDpAsState(
-                            targetValue = if (isActive) 6.dp else 5.dp,
+                        val segColor by animateColorAsState(
+                            targetValue = when {
+                                isActive -> BentoPrimary
+                                isCompleted -> BentoPrimary.copy(alpha = 0.48f)
+                                else -> hairlineColor
+                            },
                             animationSpec = tween(260),
-                            label = "step_dot_height_$i"
+                            label = "seg_color_$i"
                         )
                         Box(
                             modifier = Modifier
-                                .weight(targetWeight)
-                                .height(dotHeight)
+                                .weight(if (isActive) 1.9f else 1f)
+                                .height(3.5.dp)
                                 .clip(CircleShape)
-                                .background(
-                                    when {
-                                        isActive -> BentoPrimary
-                                        isCompleted -> BentoPrimary.copy(alpha = 0.45f)
-                                        else -> BentoCardBorder.copy(alpha = if (isDarkTheme) 0.55f else 0.8f)
-                                    }
-                                )
+                                .background(segColor)
                         )
                     }
                 }
             }
 
-            // Animated Step Content Stage
+            // Open-Canvas Animated Step Content
             Box(
                 modifier = Modifier
                     .weight(1f)
@@ -370,141 +399,139 @@ fun OnboardingScreen(
                     transitionSpec = {
                         val forward = targetState >= initialState
                         val slideIn = slideInHorizontally(
-                            animationSpec = tween(280, easing = FastOutSlowInEasing),
-                            initialOffsetX = { fullWidth -> if (forward) fullWidth / 5 else -fullWidth / 5 }
-                        ) + fadeIn(animationSpec = tween(240))
+                            animationSpec = tween(320, easing = FastOutSlowInEasing),
+                            initialOffsetX = { fullWidth -> if (forward) fullWidth / 4 else -fullWidth / 4 }
+                        ) + fadeIn(animationSpec = tween(260)) + scaleIn(
+                            initialScale = 0.97f,
+                            animationSpec = tween(300, easing = FastOutSlowInEasing)
+                        )
                         val slideOut = slideOutHorizontally(
-                            animationSpec = tween(220, easing = FastOutSlowInEasing),
-                            targetOffsetX = { fullWidth -> if (forward) -fullWidth / 6 else fullWidth / 6 }
-                        ) + fadeOut(animationSpec = tween(180))
+                            animationSpec = tween(240, easing = FastOutSlowInEasing),
+                            targetOffsetX = { fullWidth -> if (forward) -fullWidth / 5 else fullWidth / 5 }
+                        ) + fadeOut(animationSpec = tween(190))
                         slideIn togetherWith slideOut
                     },
                     label = "onboarding_step_transition"
                 ) { step ->
                     Box(
-                        modifier = Modifier.fillMaxSize(),
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .widthIn(max = contentMaxWidth),
                         contentAlignment = Alignment.Center
                     ) {
                         when (step) {
                             1 -> {
-                                BentoCard(
+                                Column(
                                     modifier = Modifier
                                         .fillMaxWidth()
-                                        .widthIn(max = cardMaxWidth)
-                                        .verticalScroll(rememberScrollState()),
-                                    backgroundColor = BentoCardSurface.copy(alpha = if (isDarkTheme) 0.92f else 0.97f),
-                                    padding = cardInnerPad
+                                        .widthIn(max = contentMaxWidth)
+                                        .verticalScroll(rememberScrollState())
+                                        .padding(vertical = 8.dp),
+                                    horizontalAlignment = Alignment.CenterHorizontally,
+                                    verticalArrangement = Arrangement.spacedBy(if (adaptiveMetrics.isShortScreen) 18.dp else 26.dp)
                                 ) {
-                                    Column(
-                                        modifier = Modifier.fillMaxWidth(),
-                                        horizontalAlignment = Alignment.CenterHorizontally,
-                                        verticalArrangement = Arrangement.spacedBy(if (adaptiveMetrics.isShortScreen) 12.dp else 16.dp)
+                                    // Floating Emblem with luminous radial aura (no boxy frame)
+                                    Box(
+                                        contentAlignment = Alignment.Center,
+                                        modifier = Modifier.size(if (adaptiveMetrics.isShortScreen) 104.dp else 128.dp)
                                     ) {
-                                        // Luminous Brand Halo + App Emblem
                                         Box(
-                                            contentAlignment = Alignment.Center,
-                                            modifier = Modifier.size(if (adaptiveMetrics.isShortScreen) 92.dp else 110.dp)
-                                        ) {
-                                            Box(
-                                                modifier = Modifier
-                                                    .fillMaxSize()
-                                                    .clip(CircleShape)
-                                                    .background(
-                                                        Brush.radialGradient(
-                                                            colors = listOf(
-                                                                BentoPrimary.copy(alpha = glowAlpha + 0.12f),
-                                                                Color.Transparent
-                                                            )
+                                            modifier = Modifier
+                                                .fillMaxSize()
+                                                .clip(CircleShape)
+                                                .background(
+                                                    Brush.radialGradient(
+                                                        colors = listOf(
+                                                            BentoPrimary.copy(alpha = glowAlpha + 0.14f),
+                                                            secondaryAmbient.copy(alpha = glowAlpha * 0.45f),
+                                                            Color.Transparent
                                                         )
                                                     )
-                                            )
-                                            Surface(
-                                                shape = RoundedCornerShape(24.dp),
-                                                color = Color.Transparent,
-                                                border = BorderStroke(1.5.dp, BentoPrimary.copy(alpha = 0.55f)),
-                                                shadowElevation = 8.dp,
-                                                modifier = Modifier.size(if (adaptiveMetrics.isShortScreen) 76.dp else 88.dp)
-                                            ) {
-                                                Image(
-                                                    painter = painterResource(id = R.drawable.app_logo),
-                                                    contentDescription = "OffGrid Music Logo",
-                                                    contentScale = ContentScale.Crop,
-                                                    modifier = Modifier.fillMaxSize()
+                                                )
+                                        )
+                                        Image(
+                                            painter = painterResource(id = R.drawable.app_logo),
+                                            contentDescription = "OffGrid Music Logo",
+                                            contentScale = ContentScale.Crop,
+                                            modifier = Modifier
+                                                .size(if (adaptiveMetrics.isShortScreen) 80.dp else 94.dp)
+                                                .clip(RoundedCornerShape(26.dp))
+                                        )
+                                    }
+
+                                    // Editorial Headline & Subtitle directly on open canvas
+                                    Column(
+                                        horizontalAlignment = Alignment.CenterHorizontally,
+                                        verticalArrangement = Arrangement.spacedBy(10.dp)
+                                    ) {
+                                        Text(
+                                            text = "Welcome to OffGrid Music",
+                                            fontSize = if (adaptiveMetrics.isCompactNarrow) 24.sp else 29.sp,
+                                            fontWeight = FontWeight.Black,
+                                            letterSpacing = (-0.5).sp,
+                                            lineHeight = if (adaptiveMetrics.isCompactNarrow) 29.sp else 34.sp,
+                                            color = BentoTextPrimary,
+                                            textAlign = TextAlign.Center
+                                        )
+                                        Text(
+                                            text = "Your offline-first studio music player built for effortless listening and rich visual craft.",
+                                            fontSize = 14.5.sp,
+                                            color = BentoTextSecondary,
+                                            textAlign = TextAlign.Center,
+                                            lineHeight = 21.sp,
+                                            modifier = Modifier.padding(horizontal = 6.dp)
+                                        )
+                                    }
+
+                                    // Open hairline-separated editorial highlight list (no nested boxes)
+                                    Column(modifier = Modifier.fillMaxWidth()) {
+                                        welcomeHighlights.forEachIndexed { idx, highlight ->
+                                            if (idx > 0) {
+                                                HorizontalDivider(
+                                                    color = hairlineColor,
+                                                    thickness = 0.75.dp,
+                                                    modifier = Modifier.padding(start = 52.dp)
                                                 )
                                             }
-                                        }
-
-                                        Column(
-                                            horizontalAlignment = Alignment.CenterHorizontally,
-                                            verticalArrangement = Arrangement.spacedBy(6.dp)
-                                        ) {
-                                            Text(
-                                                text = "Welcome to OffGrid Music",
-                                                fontSize = if (adaptiveMetrics.isCompactNarrow) 20.sp else 23.sp,
-                                                fontWeight = FontWeight.ExtraBold,
-                                                color = BentoTextPrimary,
-                                                textAlign = TextAlign.Center
-                                            )
-                                            Text(
-                                                text = "Your offline-first studio music player built for effortless listening and rich visual craft.",
-                                                fontSize = 13.5.sp,
-                                                color = BentoTextSecondary,
-                                                textAlign = TextAlign.Center,
-                                                lineHeight = 19.sp
-                                            )
-                                        }
-
-                                        Column(
-                                            modifier = Modifier.fillMaxWidth(),
-                                            verticalArrangement = Arrangement.spacedBy(8.dp)
-                                        ) {
-                                            welcomeHighlights.forEach { highlight ->
-                                                Surface(
-                                                    shape = RoundedCornerShape(14.dp),
-                                                    color = BentoCardPurple.copy(alpha = if (isDarkTheme) 0.72f else 0.85f),
-                                                    border = BorderStroke(1.dp, BentoCardBorder.copy(alpha = 0.45f)),
-                                                    modifier = Modifier.fillMaxWidth()
+                                            Row(
+                                                modifier = Modifier
+                                                    .fillMaxWidth()
+                                                    .padding(vertical = 14.dp),
+                                                verticalAlignment = Alignment.CenterVertically,
+                                                horizontalArrangement = Arrangement.spacedBy(14.dp)
+                                            ) {
+                                                Box(
+                                                    modifier = Modifier
+                                                        .size(38.dp)
+                                                        .clip(CircleShape)
+                                                        .background(BentoPrimary.copy(alpha = if (isDarkTheme) 0.16f else 0.12f)),
+                                                    contentAlignment = Alignment.Center
                                                 ) {
-                                                    Row(
-                                                        modifier = Modifier
-                                                            .fillMaxWidth()
-                                                            .padding(horizontal = 12.dp, vertical = 10.dp),
-                                                        verticalAlignment = Alignment.CenterVertically,
-                                                        horizontalArrangement = Arrangement.spacedBy(12.dp)
-                                                    ) {
-                                                        Box(
-                                                            modifier = Modifier
-                                                                .size(36.dp)
-                                                                .clip(RoundedCornerShape(10.dp))
-                                                                .background(BentoPrimary.copy(alpha = 0.15f)),
-                                                            contentAlignment = Alignment.Center
-                                                        ) {
-                                                            Icon(
-                                                                imageVector = highlight.icon,
-                                                                contentDescription = null,
-                                                                tint = BentoPrimary,
-                                                                modifier = Modifier.size(19.dp)
-                                                            )
-                                                        }
-                                                        Column(modifier = Modifier.weight(1f)) {
-                                                            Text(
-                                                                text = highlight.title,
-                                                                fontSize = 13.5.sp,
-                                                                fontWeight = FontWeight.Bold,
-                                                                color = BentoTextPrimary,
-                                                                maxLines = 1,
-                                                                overflow = TextOverflow.Ellipsis
-                                                            )
-                                                            Text(
-                                                                text = highlight.subtitle,
-                                                                fontSize = 11.5.sp,
-                                                                color = BentoTextSecondary,
-                                                                maxLines = 2,
-                                                                overflow = TextOverflow.Ellipsis,
-                                                                lineHeight = 15.sp
-                                                            )
-                                                        }
-                                                    }
+                                                    Icon(
+                                                        imageVector = highlight.icon,
+                                                        contentDescription = null,
+                                                        tint = BentoPrimary,
+                                                        modifier = Modifier.size(19.dp)
+                                                    )
+                                                }
+                                                Column(modifier = Modifier.weight(1f)) {
+                                                    Text(
+                                                        text = highlight.title,
+                                                        fontSize = 15.sp,
+                                                        fontWeight = FontWeight.Bold,
+                                                        color = BentoTextPrimary,
+                                                        maxLines = 1,
+                                                        overflow = TextOverflow.Ellipsis
+                                                    )
+                                                    Spacer(modifier = Modifier.height(2.dp))
+                                                    Text(
+                                                        text = highlight.subtitle,
+                                                        fontSize = 12.5.sp,
+                                                        color = BentoTextSecondary,
+                                                        maxLines = 2,
+                                                        overflow = TextOverflow.Ellipsis,
+                                                        lineHeight = 17.sp
+                                                    )
                                                 }
                                             }
                                         }
@@ -520,7 +547,7 @@ fun OnboardingScreen(
                                             title = "Dark",
                                             subtitle = "Midnight Obsidian",
                                             previewBg = Color(0xFF0E111A),
-                                            previewCard = Color(0xFF1A1F30),
+                                            previewSurface = Color(0xFF1A1F30),
                                             previewAccent = Color(0xFFA78BFA),
                                             previewInk = Color.White,
                                             icon = Icons.Default.DarkMode
@@ -530,7 +557,7 @@ fun OnboardingScreen(
                                             title = "Light",
                                             subtitle = "Crisp daylight UI",
                                             previewBg = Color(0xFFF6F7FB),
-                                            previewCard = Color(0xFFFFFFFF),
+                                            previewSurface = Color(0xFFFFFFFF),
                                             previewAccent = Color(0xFF6D28D9),
                                             previewInk = Color(0xFF0F172A),
                                             icon = Icons.Default.LightMode
@@ -540,7 +567,7 @@ fun OnboardingScreen(
                                             title = "AMOLED",
                                             subtitle = "True pitch black",
                                             previewBg = Color(0xFF000000),
-                                            previewCard = Color(0xFF0E0E14),
+                                            previewSurface = Color(0xFF101016),
                                             previewAccent = Color(0xFF38BDF8),
                                             previewInk = Color.White,
                                             icon = Icons.Default.Contrast
@@ -550,7 +577,7 @@ fun OnboardingScreen(
                                             title = "System",
                                             subtitle = if (isSystemDark) "Follows OS (Dark)" else "Follows OS (Light)",
                                             previewBg = if (isSystemDark) Color(0xFF141824) else Color(0xFFEDF2FA),
-                                            previewCard = if (isSystemDark) Color(0xFF202638) else Color(0xFFFFFFFF),
+                                            previewSurface = if (isSystemDark) Color(0xFF22283A) else Color(0xFFFFFFFF),
                                             previewAccent = Color(0xFF8B5CF6),
                                             previewInk = if (isSystemDark) Color.White else Color(0xFF0F172A),
                                             icon = Icons.Default.BrightnessAuto
@@ -562,415 +589,372 @@ fun OnboardingScreen(
                                     "${NowPlayingLayout.fromId(nowPlayingLayout).displayName} • ${HomeScreenLayout.fromId(homeScreenLayout).displayName}"
                                 }
 
-                                BentoCard(
+                                Column(
                                     modifier = Modifier
                                         .fillMaxWidth()
-                                        .widthIn(max = cardMaxWidth)
-                                        .verticalScroll(rememberScrollState()),
-                                    backgroundColor = BentoCardSurface.copy(alpha = if (isDarkTheme) 0.92f else 0.97f),
-                                    padding = cardInnerPad
+                                        .widthIn(max = contentMaxWidth)
+                                        .verticalScroll(rememberScrollState())
+                                        .padding(vertical = 8.dp),
+                                    horizontalAlignment = Alignment.CenterHorizontally,
+                                    verticalArrangement = Arrangement.spacedBy(if (adaptiveMetrics.isShortScreen) 14.dp else 20.dp)
                                 ) {
                                     Column(
-                                        modifier = Modifier.fillMaxWidth(),
                                         horizontalAlignment = Alignment.CenterHorizontally,
-                                        verticalArrangement = Arrangement.spacedBy(if (adaptiveMetrics.isShortScreen) 10.dp else 14.dp)
+                                        verticalArrangement = Arrangement.spacedBy(8.dp)
                                     ) {
-                                        Box(
-                                            modifier = Modifier
-                                                .size(if (adaptiveMetrics.isShortScreen) 52.dp else 60.dp)
-                                                .clip(CircleShape)
-                                                .background(BentoPrimary.copy(alpha = 0.16f))
-                                                .border(1.dp, BentoPrimary.copy(alpha = 0.30f), CircleShape),
-                                            contentAlignment = Alignment.Center
-                                        ) {
-                                            Icon(
-                                                imageVector = Icons.Default.Palette,
-                                                contentDescription = null,
-                                                tint = BentoPrimary,
-                                                modifier = Modifier.size(if (adaptiveMetrics.isShortScreen) 26.dp else 30.dp)
-                                            )
-                                        }
+                                        Text(
+                                            text = "Choose Your Look",
+                                            fontSize = if (adaptiveMetrics.isCompactNarrow) 23.sp else 27.sp,
+                                            fontWeight = FontWeight.Black,
+                                            letterSpacing = (-0.4).sp,
+                                            color = BentoTextPrimary,
+                                            textAlign = TextAlign.Center
+                                        )
+                                        Text(
+                                            text = "Pick the theme that fits your vibe. Neon Studio is set as your default Now Playing screen across every mode.",
+                                            fontSize = 13.5.sp,
+                                            color = BentoTextSecondary,
+                                            textAlign = TextAlign.Center,
+                                            lineHeight = 19.sp
+                                        )
+                                    }
 
-                                        Column(
-                                            horizontalAlignment = Alignment.CenterHorizontally,
-                                            verticalArrangement = Arrangement.spacedBy(4.dp)
-                                        ) {
-                                            Text(
-                                                text = "Choose Your Look",
-                                                fontSize = if (adaptiveMetrics.isCompactNarrow) 19.sp else 21.sp,
-                                                fontWeight = FontWeight.ExtraBold,
-                                                color = BentoTextPrimary,
-                                                textAlign = TextAlign.Center
-                                            )
-                                            Text(
-                                                text = "Pick the theme that fits your vibe. Neon Studio is set as your default Now Playing screen across every mode.",
-                                                fontSize = 12.5.sp,
-                                                color = BentoTextSecondary,
-                                                textAlign = TextAlign.Center,
-                                                lineHeight = 18.sp
-                                            )
-                                        }
-
-                                        // 2x2 Visual Theme Cards
-                                        Column(
-                                            modifier = Modifier.fillMaxWidth(),
-                                            verticalArrangement = Arrangement.spacedBy(10.dp)
-                                        ) {
-                                            themeOptions.chunked(2).forEach { rowOptions ->
-                                                Row(
-                                                    modifier = Modifier.fillMaxWidth(),
-                                                    horizontalArrangement = Arrangement.spacedBy(10.dp)
-                                                ) {
-                                                    rowOptions.forEach { option ->
-                                                        val isSelected = normalizedMode == option.id
-                                                        Surface(
-                                                            onClick = {
+                                    // 2x2 Tactile Visual Theme Swatches (clean, elevated, borderless when unselected)
+                                    Column(
+                                        modifier = Modifier.fillMaxWidth(),
+                                        verticalArrangement = Arrangement.spacedBy(12.dp)
+                                    ) {
+                                        themeOptions.chunked(2).forEach { rowOptions ->
+                                            Row(
+                                                modifier = Modifier.fillMaxWidth(),
+                                                horizontalArrangement = Arrangement.spacedBy(12.dp)
+                                            ) {
+                                                rowOptions.forEach { option ->
+                                                    val isSelected = normalizedMode == option.id
+                                                    val tileScale by animateFloatAsState(
+                                                        targetValue = if (isSelected) 1.0f else 0.975f,
+                                                        animationSpec = spring(dampingRatio = 0.72f, stiffness = 420f),
+                                                        label = "theme_tile_scale_${option.id}"
+                                                    )
+                                                    Column(
+                                                        modifier = Modifier
+                                                            .weight(1f)
+                                                            .scale(tileScale)
+                                                            .clip(RoundedCornerShape(20.dp))
+                                                            .clickable {
                                                                 HapticUtils.performClickHaptic(context)
                                                                 onSelectThemeMode(option.id)
-                                                            },
-                                                            shape = RoundedCornerShape(16.dp),
-                                                            color = if (isSelected) BentoPrimary.copy(alpha = if (isDarkTheme) 0.16f else 0.11f) else BentoCardPurple,
-                                                            border = BorderStroke(
-                                                                width = if (isSelected) 2.dp else 1.dp,
-                                                                color = if (isSelected) BentoPrimary else BentoCardBorder.copy(alpha = 0.65f)
-                                                            ),
+                                                            }
+                                                            .testTag("onboarding_theme_${option.id.lowercase()}"),
+                                                        verticalArrangement = Arrangement.spacedBy(8.dp)
+                                                    ) {
+                                                        Box(
                                                             modifier = Modifier
-                                                                .weight(1f)
-                                                                .testTag("onboarding_theme_${option.id.lowercase()}")
+                                                                .fillMaxWidth()
+                                                                .height(if (adaptiveMetrics.isShortScreen) 66.dp else 82.dp)
+                                                                .clip(RoundedCornerShape(20.dp))
+                                                                .background(
+                                                                    Brush.linearGradient(
+                                                                        colors = listOf(option.previewBg, option.previewSurface)
+                                                                    )
+                                                                )
+                                                                .border(
+                                                                    width = if (isSelected) 2.2.dp else 0.8.dp,
+                                                                    color = if (isSelected) BentoPrimary else option.previewInk.copy(alpha = 0.12f),
+                                                                    shape = RoundedCornerShape(20.dp)
+                                                                )
+                                                                .padding(12.dp)
                                                         ) {
+                                                            // Mini abstract player waveform artwork inside swatch
                                                             Column(
-                                                                modifier = Modifier
-                                                                    .fillMaxWidth()
-                                                                    .padding(11.dp),
-                                                                verticalArrangement = Arrangement.spacedBy(8.dp)
+                                                                modifier = Modifier.fillMaxSize(),
+                                                                verticalArrangement = Arrangement.SpaceBetween
                                                             ) {
-                                                                // Mini visual surface swatch with Neon Studio bar cue
-                                                                Box(
-                                                                    modifier = Modifier
-                                                                        .fillMaxWidth()
-                                                                        .height(48.dp)
-                                                                        .clip(RoundedCornerShape(11.dp))
-                                                                        .background(
-                                                                            Brush.linearGradient(
-                                                                                colors = listOf(
-                                                                                    option.previewBg,
-                                                                                    option.previewCard
-                                                                                )
-                                                                            )
-                                                                        )
-                                                                        .border(
-                                                                            width = 1.dp,
-                                                                            color = option.previewInk.copy(alpha = 0.12f),
-                                                                            shape = RoundedCornerShape(11.dp)
-                                                                        )
-                                                                        .padding(horizontal = 8.dp, vertical = 7.dp)
-                                                                ) {
-                                                                    Row(
-                                                                        modifier = Modifier.fillMaxSize(),
-                                                                        horizontalArrangement = Arrangement.SpaceBetween,
-                                                                        verticalAlignment = Alignment.CenterVertically
-                                                                    ) {
-                                                                        Box(
-                                                                            modifier = Modifier
-                                                                                .size(28.dp)
-                                                                                .clip(CircleShape)
-                                                                                .background(option.previewAccent.copy(alpha = 0.18f)),
-                                                                            contentAlignment = Alignment.Center
-                                                                        ) {
-                                                                            Icon(
-                                                                                imageVector = option.icon,
-                                                                                contentDescription = null,
-                                                                                tint = option.previewAccent,
-                                                                                modifier = Modifier.size(16.dp)
-                                                                            )
-                                                                        }
-                                                                        Column(
-                                                                            modifier = Modifier
-                                                                                .weight(1f)
-                                                                                .padding(start = 8.dp),
-                                                                            verticalArrangement = Arrangement.spacedBy(4.dp)
-                                                                        ) {
-                                                                            Box(
-                                                                                modifier = Modifier
-                                                                                    .fillMaxWidth(0.78f)
-                                                                                    .height(5.dp)
-                                                                                    .clip(CircleShape)
-                                                                                    .background(option.previewInk.copy(alpha = 0.78f))
-                                                                            )
-                                                                            Box(
-                                                                                modifier = Modifier
-                                                                                    .fillMaxWidth(0.55f)
-                                                                                    .height(4.dp)
-                                                                                    .clip(CircleShape)
-                                                                                    .background(option.previewAccent.copy(alpha = 0.85f))
-                                                                            )
-                                                                        }
-                                                                    }
-                                                                }
-
                                                                 Row(
                                                                     modifier = Modifier.fillMaxWidth(),
                                                                     horizontalArrangement = Arrangement.SpaceBetween,
                                                                     verticalAlignment = Alignment.CenterVertically
                                                                 ) {
-                                                                    Column(modifier = Modifier.weight(1f)) {
-                                                                        Text(
-                                                                            text = option.title,
-                                                                            fontSize = 14.sp,
-                                                                            fontWeight = FontWeight.Bold,
-                                                                            color = if (isSelected) BentoPrimary else BentoTextPrimary,
-                                                                            maxLines = 1
-                                                                        )
-                                                                        Text(
-                                                                            text = option.subtitle,
-                                                                            fontSize = 10.5.sp,
-                                                                            color = BentoTextSecondary,
-                                                                            maxLines = 1,
-                                                                            overflow = TextOverflow.Ellipsis
-                                                                        )
-                                                                    }
+                                                                    Icon(
+                                                                        imageVector = option.icon,
+                                                                        contentDescription = null,
+                                                                        tint = option.previewAccent,
+                                                                        modifier = Modifier.size(18.dp)
+                                                                    )
                                                                     if (isSelected) {
                                                                         Icon(
                                                                             imageVector = Icons.Default.CheckCircle,
                                                                             contentDescription = "Selected",
-                                                                            tint = BentoPrimary,
+                                                                            tint = option.previewAccent,
                                                                             modifier = Modifier.size(18.dp)
                                                                         )
                                                                     }
                                                                 }
+                                                                Column(verticalArrangement = Arrangement.spacedBy(5.dp)) {
+                                                                    Box(
+                                                                        modifier = Modifier
+                                                                            .fillMaxWidth(0.72f)
+                                                                            .height(5.dp)
+                                                                            .clip(CircleShape)
+                                                                            .background(option.previewInk.copy(alpha = 0.78f))
+                                                                    )
+                                                                    Box(
+                                                                        modifier = Modifier
+                                                                            .fillMaxWidth(0.46f)
+                                                                            .height(4.dp)
+                                                                            .clip(CircleShape)
+                                                                            .background(option.previewAccent)
+                                                                    )
+                                                                }
                                                             }
+                                                        }
+
+                                                        Column(modifier = Modifier.padding(horizontal = 4.dp)) {
+                                                            Text(
+                                                                text = option.title,
+                                                                fontSize = 14.5.sp,
+                                                                fontWeight = FontWeight.Bold,
+                                                                color = if (isSelected) BentoPrimary else BentoTextPrimary,
+                                                                maxLines = 1
+                                                            )
+                                                            Text(
+                                                                text = option.subtitle,
+                                                                fontSize = 11.5.sp,
+                                                                color = BentoTextSecondary,
+                                                                maxLines = 1,
+                                                                overflow = TextOverflow.Ellipsis
+                                                            )
                                                         }
                                                     }
                                                 }
                                             }
                                         }
+                                    }
 
-                                        // Screen Layout & Feel Studio Entry inside Onboarding
-                                        Surface(
-                                            onClick = {
-                                                HapticUtils.performClickHaptic(context)
-                                                showOnboardingLayoutStudio = true
-                                            },
-                                            shape = RoundedCornerShape(16.dp),
-                                            color = BentoPrimary.copy(alpha = if (isDarkTheme) 0.13f else 0.09f),
-                                            border = BorderStroke(1.dp, BentoPrimary.copy(alpha = 0.34f)),
+                                    // Open editorial Screen Layout Studio link (hairline-separated, no chunky box)
+                                    Column(modifier = Modifier.fillMaxWidth()) {
+                                        HorizontalDivider(color = hairlineColor, thickness = 0.75.dp)
+                                        Row(
                                             modifier = Modifier
                                                 .fillMaxWidth()
-                                                .testTag("onboarding_customize_layouts_button")
+                                                .clip(RoundedCornerShape(14.dp))
+                                                .clickable {
+                                                    HapticUtils.performClickHaptic(context)
+                                                    showOnboardingLayoutStudio = true
+                                                }
+                                                .padding(vertical = 15.dp, horizontal = 2.dp)
+                                                .testTag("onboarding_customize_layouts_button"),
+                                            verticalAlignment = Alignment.CenterVertically,
+                                            horizontalArrangement = Arrangement.spacedBy(12.dp)
                                         ) {
-                                            Row(
+                                            Box(
                                                 modifier = Modifier
-                                                    .fillMaxWidth()
-                                                    .padding(horizontal = 14.dp, vertical = 12.dp),
-                                                verticalAlignment = Alignment.CenterVertically,
-                                                horizontalArrangement = Arrangement.spacedBy(10.dp)
+                                                    .size(38.dp)
+                                                    .clip(CircleShape)
+                                                    .background(BentoPrimary.copy(alpha = 0.16f)),
+                                                contentAlignment = Alignment.Center
                                             ) {
-                                                Box(
-                                                    modifier = Modifier
-                                                        .size(36.dp)
-                                                        .clip(CircleShape)
-                                                        .background(BentoPrimary.copy(alpha = 0.2f)),
-                                                    contentAlignment = Alignment.Center
-                                                ) {
-                                                    Icon(
-                                                        imageVector = Icons.Default.AutoAwesomeMosaic,
-                                                        contentDescription = null,
-                                                        tint = BentoPrimary,
-                                                        modifier = Modifier.size(18.dp)
-                                                    )
-                                                }
-                                                Column(modifier = Modifier.weight(1f)) {
-                                                    Text(
-                                                        text = if (hasCustomizedLayouts) "Screen Layouts Customized" else "Choose Screen UI & Feel",
-                                                        fontSize = 13.5.sp,
-                                                        fontWeight = FontWeight.Bold,
-                                                        color = BentoTextPrimary
-                                                    )
-                                                    Text(
-                                                        text = activeLayoutSummary,
-                                                        fontSize = 11.5.sp,
-                                                        color = BentoTextSecondary,
-                                                        maxLines = 1,
-                                                        overflow = TextOverflow.Ellipsis
-                                                    )
-                                                }
                                                 Icon(
-                                                    imageVector = Icons.Default.ChevronRight,
-                                                    contentDescription = "Open Layout Studio",
+                                                    imageVector = Icons.Default.AutoAwesomeMosaic,
+                                                    contentDescription = null,
                                                     tint = BentoPrimary,
-                                                    modifier = Modifier.size(20.dp)
+                                                    modifier = Modifier.size(19.dp)
                                                 )
                                             }
-                                        }
-
-                                        // Skip for now option -> advances smoothly to next onboarding step
-                                        TextButton(
-                                            onClick = {
-                                                HapticUtils.performClickHaptic(context)
-                                                currentStep++
-                                            },
-                                            modifier = Modifier.testTag("onboarding_skip_ui_feel_button")
-                                        ) {
-                                            Text(
-                                                text = "Skip for now — I'll do it later in Settings",
-                                                fontSize = 12.sp,
-                                                fontWeight = FontWeight.Medium,
-                                                color = BentoTextSecondary
+                                            Column(modifier = Modifier.weight(1f)) {
+                                                Text(
+                                                    text = if (hasCustomizedLayouts) "Screen Layouts Customized" else "Choose Screen UI & Feel",
+                                                    fontSize = 14.5.sp,
+                                                    fontWeight = FontWeight.Bold,
+                                                    color = BentoTextPrimary
+                                                )
+                                                Text(
+                                                    text = activeLayoutSummary,
+                                                    fontSize = 12.sp,
+                                                    color = BentoTextSecondary,
+                                                    maxLines = 1,
+                                                    overflow = TextOverflow.Ellipsis
+                                                )
+                                            }
+                                            Icon(
+                                                imageVector = Icons.Default.ChevronRight,
+                                                contentDescription = "Open Layout Studio",
+                                                tint = BentoPrimary,
+                                                modifier = Modifier.size(22.dp)
                                             )
                                         }
+                                        HorizontalDivider(color = hairlineColor, thickness = 0.75.dp)
+                                    }
+
+                                    TextButton(
+                                        onClick = {
+                                            HapticUtils.performClickHaptic(context)
+                                            currentStep++
+                                        },
+                                        modifier = Modifier.testTag("onboarding_skip_ui_feel_button")
+                                    ) {
+                                        Text(
+                                            text = "Skip for now — I'll do it later in Settings",
+                                            fontSize = 12.5.sp,
+                                            fontWeight = FontWeight.Medium,
+                                            color = BentoTextSecondary
+                                        )
                                     }
                                 }
                             }
                             3 -> {
-                                BentoCard(
+                                val grantAccent = if (hasAllFilesAccess) Color(0xFF22C55E) else BentoPrimary
+                                Column(
                                     modifier = Modifier
                                         .fillMaxWidth()
-                                        .widthIn(max = cardMaxWidth)
-                                        .verticalScroll(rememberScrollState()),
-                                    backgroundColor = BentoCardSurface.copy(alpha = if (isDarkTheme) 0.92f else 0.97f),
-                                    padding = cardInnerPad
+                                        .widthIn(max = contentMaxWidth)
+                                        .verticalScroll(rememberScrollState())
+                                        .padding(vertical = 8.dp),
+                                    horizontalAlignment = Alignment.CenterHorizontally,
+                                    verticalArrangement = Arrangement.spacedBy(24.dp)
                                 ) {
-                                    Column(
-                                        modifier = Modifier.fillMaxWidth(),
-                                        horizontalAlignment = Alignment.CenterHorizontally,
-                                        verticalArrangement = Arrangement.spacedBy(16.dp)
+                                    // Luminous circular crest
+                                    Box(
+                                        modifier = Modifier
+                                            .size(96.dp)
+                                            .clip(CircleShape)
+                                            .background(
+                                                Brush.radialGradient(
+                                                    listOf(
+                                                        grantAccent.copy(alpha = 0.24f),
+                                                        grantAccent.copy(alpha = 0.06f),
+                                                        Color.Transparent
+                                                    )
+                                                )
+                                            ),
+                                        contentAlignment = Alignment.Center
                                     ) {
                                         Box(
                                             modifier = Modifier
                                                 .size(72.dp)
                                                 .clip(CircleShape)
-                                                .background(BentoPrimary.copy(alpha = 0.16f))
-                                                .border(1.dp, BentoPrimary.copy(alpha = 0.30f), CircleShape),
+                                                .background(grantAccent.copy(alpha = 0.16f)),
                                             contentAlignment = Alignment.Center
                                         ) {
                                             Icon(
                                                 imageVector = if (hasAllFilesAccess) Icons.Default.VerifiedUser else Icons.Default.FolderSpecial,
                                                 contentDescription = null,
-                                                tint = if (hasAllFilesAccess) Color(0xFF4CAF50) else BentoPrimary,
-                                                modifier = Modifier.size(36.dp)
+                                                tint = grantAccent,
+                                                modifier = Modifier.size(34.dp)
                                             )
                                         }
+                                    }
 
-                                        Column(
-                                            horizontalAlignment = Alignment.CenterHorizontally,
-                                            verticalArrangement = Arrangement.spacedBy(6.dp)
+                                    Column(
+                                        horizontalAlignment = Alignment.CenterHorizontally,
+                                        verticalArrangement = Arrangement.spacedBy(10.dp)
+                                    ) {
+                                        Text(
+                                            text = "Allow Storage Access",
+                                            fontSize = if (adaptiveMetrics.isCompactNarrow) 23.sp else 27.sp,
+                                            fontWeight = FontWeight.Black,
+                                            letterSpacing = (-0.4).sp,
+                                            color = BentoTextPrimary,
+                                            textAlign = TextAlign.Center
+                                        )
+                                        Text(
+                                            text = "To discover songs, albums, and downloads across your device without missing folders, OffGrid Music requires Storage Access.",
+                                            fontSize = 14.sp,
+                                            color = BentoTextSecondary,
+                                            textAlign = TextAlign.Center,
+                                            lineHeight = 20.sp
+                                        )
+                                    }
+
+                                    // Clean open trust points (no bordered rectangle)
+                                    Column(modifier = Modifier.fillMaxWidth()) {
+                                        HorizontalDivider(color = hairlineColor, thickness = 0.75.dp)
+                                        Row(
+                                            modifier = Modifier
+                                                .fillMaxWidth()
+                                                .padding(vertical = 13.dp),
+                                            verticalAlignment = Alignment.CenterVertically,
+                                            horizontalArrangement = Arrangement.spacedBy(12.dp)
                                         ) {
+                                            Icon(Icons.Default.MusicNote, contentDescription = null, tint = BentoPrimary, modifier = Modifier.size(19.dp))
                                             Text(
-                                                text = "Allow Storage Access",
-                                                fontSize = 21.sp,
-                                                fontWeight = FontWeight.ExtraBold,
-                                                color = BentoTextPrimary,
-                                                textAlign = TextAlign.Center
-                                            )
-                                            Text(
-                                                text = "To discover songs, albums, and downloads across your device without missing folders, OffGrid Music requires Storage Access.",
-                                                fontSize = 13.sp,
-                                                color = BentoTextSecondary,
-                                                textAlign = TextAlign.Center,
-                                                lineHeight = 19.sp
+                                                text = "Reads local audio files & embedded cover art only",
+                                                fontSize = 13.5.sp,
+                                                color = BentoTextPrimary
                                             )
                                         }
+                                        HorizontalDivider(color = hairlineColor, thickness = 0.75.dp, modifier = Modifier.padding(start = 31.dp))
+                                        Row(
+                                            modifier = Modifier
+                                                .fillMaxWidth()
+                                                .padding(vertical = 13.dp),
+                                            verticalAlignment = Alignment.CenterVertically,
+                                            horizontalArrangement = Arrangement.spacedBy(12.dp)
+                                        ) {
+                                            Icon(Icons.Default.Lock, contentDescription = null, tint = BentoPrimary, modifier = Modifier.size(19.dp))
+                                            Text(
+                                                text = "Your tracks stay 100% private on this device",
+                                                fontSize = 13.5.sp,
+                                                color = BentoTextPrimary
+                                            )
+                                        }
+                                        HorizontalDivider(color = hairlineColor, thickness = 0.75.dp)
+                                    }
 
+                                    if (hasAllFilesAccess) {
                                         Surface(
-                                            shape = RoundedCornerShape(14.dp),
-                                            color = BentoCardPurple.copy(alpha = if (isDarkTheme) 0.72f else 0.85f),
-                                            border = BorderStroke(1.dp, BentoCardBorder.copy(alpha = 0.45f)),
-                                            modifier = Modifier.fillMaxWidth()
+                                            color = Color(0xFF16A34A),
+                                            shape = CircleShape,
+                                            modifier = Modifier
+                                                .fillMaxWidth()
+                                                .heightIn(min = 52.dp)
                                         ) {
-                                            Column(
-                                                modifier = Modifier.padding(12.dp),
-                                                verticalArrangement = Arrangement.spacedBy(8.dp)
-                                            ) {
-                                                Row(
-                                                    verticalAlignment = Alignment.CenterVertically,
-                                                    horizontalArrangement = Arrangement.spacedBy(8.dp)
-                                                ) {
-                                                    Icon(
-                                                        imageVector = Icons.Default.MusicNote,
-                                                        contentDescription = null,
-                                                        tint = BentoPrimary,
-                                                        modifier = Modifier.size(16.dp)
-                                                    )
-                                                    Text(
-                                                        text = "Reads local audio files & embedded cover art only",
-                                                        fontSize = 12.sp,
-                                                        color = BentoTextPrimary
-                                                    )
-                                                }
-                                                Row(
-                                                    verticalAlignment = Alignment.CenterVertically,
-                                                    horizontalArrangement = Arrangement.spacedBy(8.dp)
-                                                ) {
-                                                    Icon(
-                                                        imageVector = Icons.Default.Lock,
-                                                        contentDescription = null,
-                                                        tint = BentoPrimary,
-                                                        modifier = Modifier.size(16.dp)
-                                                    )
-                                                    Text(
-                                                        text = "Your tracks stay 100% private on this device",
-                                                        fontSize = 12.sp,
-                                                        color = BentoTextPrimary
-                                                    )
-                                                }
-                                            }
-                                        }
-
-                                        if (hasAllFilesAccess) {
-                                            Surface(
-                                                color = Color(0xFF1B5E20),
-                                                shape = RoundedCornerShape(14.dp),
-                                                modifier = Modifier
-                                                    .fillMaxWidth()
-                                                    .heightIn(min = 48.dp)
-                                            ) {
-                                                Row(
-                                                    modifier = Modifier.padding(horizontal = 16.dp, vertical = 12.dp),
-                                                    verticalAlignment = Alignment.CenterVertically,
-                                                    horizontalArrangement = Arrangement.Center
-                                                ) {
-                                                    Icon(
-                                                        imageVector = Icons.Default.CheckCircle,
-                                                        contentDescription = null,
-                                                        tint = Color.White,
-                                                        modifier = Modifier.size(20.dp)
-                                                    )
-                                                    Spacer(modifier = Modifier.width(8.dp))
-                                                    Text(
-                                                        text = "Storage Permission Granted",
-                                                        color = Color.White,
-                                                        fontSize = 13.5.sp,
-                                                        fontWeight = FontWeight.Bold
-                                                    )
-                                                }
-                                            }
-                                        } else {
-                                            Button(
-                                                onClick = {
-                                                    HapticUtils.performClickHaptic(context)
-                                                    onRequestStoragePermission()
-                                                },
-                                                colors = ButtonDefaults.buttonColors(containerColor = BentoPrimary),
-                                                shape = RoundedCornerShape(14.dp),
-                                                modifier = Modifier
-                                                    .fillMaxWidth()
-                                                    .heightIn(min = 50.dp)
-                                                    .testTag("onboarding_grant_storage_button")
+                                            Row(
+                                                modifier = Modifier.padding(horizontal = 20.dp, vertical = 14.dp),
+                                                verticalAlignment = Alignment.CenterVertically,
+                                                horizontalArrangement = Arrangement.Center
                                             ) {
                                                 Icon(
-                                                    imageVector = Icons.Default.Security,
+                                                    imageVector = Icons.Default.CheckCircle,
                                                     contentDescription = null,
-                                                    tint = BentoOnPrimary,
-                                                    modifier = Modifier.size(18.dp)
+                                                    tint = Color.White,
+                                                    modifier = Modifier.size(20.dp)
                                                 )
                                                 Spacer(modifier = Modifier.width(8.dp))
                                                 Text(
-                                                    text = "Grant Storage Permission",
-                                                    color = BentoOnPrimary,
-                                                    fontWeight = FontWeight.Bold,
-                                                    fontSize = 14.sp
+                                                    text = "Storage Permission Granted",
+                                                    color = Color.White,
+                                                    fontSize = 14.5.sp,
+                                                    fontWeight = FontWeight.Bold
                                                 )
                                             }
+                                        }
+                                    } else {
+                                        Button(
+                                            onClick = {
+                                                HapticUtils.performClickHaptic(context)
+                                                onRequestStoragePermission()
+                                            },
+                                            colors = ButtonDefaults.buttonColors(containerColor = BentoPrimary),
+                                            shape = CircleShape,
+                                            modifier = Modifier
+                                                .fillMaxWidth()
+                                                .heightIn(min = 52.dp)
+                                                .testTag("onboarding_grant_storage_button")
+                                        ) {
+                                            Icon(
+                                                imageVector = Icons.Default.Security,
+                                                contentDescription = null,
+                                                tint = BentoOnPrimary,
+                                                modifier = Modifier.size(18.dp)
+                                            )
+                                            Spacer(modifier = Modifier.width(8.dp))
+                                            Text(
+                                                text = "Grant Storage Permission",
+                                                color = BentoOnPrimary,
+                                                fontWeight = FontWeight.Bold,
+                                                fontSize = 14.5.sp
+                                            )
                                         }
                                     }
                                 }
@@ -980,510 +964,393 @@ fun OnboardingScreen(
                                 Column(
                                     modifier = Modifier
                                         .fillMaxWidth()
-                                        .widthIn(max = cardMaxWidth)
-                                        .verticalScroll(scrollState),
-                                    verticalArrangement = Arrangement.spacedBy(14.dp)
+                                        .widthIn(max = contentMaxWidth)
+                                        .verticalScroll(scrollState)
+                                        .padding(vertical = 4.dp),
+                                    verticalArrangement = Arrangement.spacedBy(18.dp)
                                 ) {
-                                    BentoCard(
+                                    // Editorial Header
+                                    Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                                        Text(
+                                            text = "Library Setup",
+                                            fontSize = if (adaptiveMetrics.isCompactNarrow) 23.sp else 26.sp,
+                                            fontWeight = FontWeight.Black,
+                                            letterSpacing = (-0.4).sp,
+                                            color = BentoTextPrimary
+                                        )
+                                        Text(
+                                            text = "Configure scan options, folders & short audio filter before scanning",
+                                            fontSize = 13.sp,
+                                            color = BentoTextSecondary,
+                                            lineHeight = 18.sp
+                                        )
+                                    }
+
+                                    // 1. Full-Device Scan (clean open row, no nested box)
+                                    Row(
                                         modifier = Modifier.fillMaxWidth(),
-                                        backgroundColor = BentoCardSurface.copy(alpha = if (isDarkTheme) 0.92f else 0.97f),
-                                        padding = if (adaptiveMetrics.isCompactNarrow) 14.dp else 18.dp
+                                        horizontalArrangement = Arrangement.SpaceBetween,
+                                        verticalAlignment = Alignment.CenterVertically
                                     ) {
-                                        Column(
-                                            verticalArrangement = Arrangement.spacedBy(14.dp)
+                                        Row(
+                                            modifier = Modifier.weight(1f).padding(end = 12.dp),
+                                            verticalAlignment = Alignment.CenterVertically,
+                                            horizontalArrangement = Arrangement.spacedBy(12.dp)
                                         ) {
-                                            // Header
+                                            Box(
+                                                modifier = Modifier
+                                                    .size(36.dp)
+                                                    .clip(CircleShape)
+                                                    .background(BentoPrimary.copy(alpha = 0.14f)),
+                                                contentAlignment = Alignment.Center
+                                            ) {
+                                                Icon(Icons.Default.Devices, contentDescription = null, tint = BentoPrimary, modifier = Modifier.size(19.dp))
+                                            }
+                                            Column {
+                                                Text(
+                                                    text = "Full-Device Scan",
+                                                    fontSize = 15.sp,
+                                                    fontWeight = FontWeight.Bold,
+                                                    color = BentoTextPrimary
+                                                )
+                                                Text(
+                                                    text = if (localFullScan) {
+                                                        "Search the entire device file system for audio tracks"
+                                                    } else {
+                                                        "Restricted strictly to configured music directories"
+                                                    },
+                                                    fontSize = 12.sp,
+                                                    color = BentoTextSecondary,
+                                                    lineHeight = 16.sp
+                                                )
+                                            }
+                                        }
+                                        Switch(
+                                            checked = localFullScan,
+                                            onCheckedChange = { isChecked ->
+                                                if (isChecked && folders.isNotEmpty()) {
+                                                    showFullScanToggleConfirmDialog = true
+                                                } else {
+                                                    localFullScan = isChecked
+                                                    onSetFullDeviceScan(isChecked)
+                                                }
+                                            },
+                                            colors = SwitchDefaults.colors(
+                                                checkedThumbColor = BentoOnPrimary,
+                                                checkedTrackColor = BentoPrimary,
+                                                uncheckedThumbColor = BentoTextSecondary,
+                                                uncheckedTrackColor = BentoCardDarkPurple
+                                            )
+                                        )
+                                    }
+
+                                    HorizontalDivider(color = hairlineColor, thickness = 0.75.dp)
+
+                                    // 2. Filter Short Audio Clips (open layout with pill chips + smooth 0..180s slider)
+                                    Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                                        Row(
+                                            modifier = Modifier.fillMaxWidth(),
+                                            horizontalArrangement = Arrangement.SpaceBetween,
+                                            verticalAlignment = Alignment.CenterVertically
+                                        ) {
                                             Row(
                                                 verticalAlignment = Alignment.CenterVertically,
-                                                horizontalArrangement = Arrangement.spacedBy(12.dp)
+                                                horizontalArrangement = Arrangement.spacedBy(12.dp),
+                                                modifier = Modifier.weight(1f).padding(end = 8.dp)
                                             ) {
                                                 Box(
                                                     modifier = Modifier
-                                                        .size(44.dp)
+                                                        .size(36.dp)
                                                         .clip(CircleShape)
-                                                        .background(BentoPrimary.copy(alpha = 0.16f)),
+                                                        .background(BentoPrimary.copy(alpha = 0.14f)),
                                                     contentAlignment = Alignment.Center
                                                 ) {
-                                                    Icon(
-                                                        imageVector = Icons.Default.Tune,
-                                                        contentDescription = null,
-                                                        tint = BentoPrimary,
-                                                        modifier = Modifier.size(22.dp)
-                                                    )
+                                                    Icon(Icons.Default.FilterList, contentDescription = null, tint = BentoPrimary, modifier = Modifier.size(19.dp))
                                                 }
-                                                Column(modifier = Modifier.weight(1f)) {
+                                                Column {
                                                     Text(
-                                                        text = "Library Setup",
-                                                        fontSize = 18.sp,
-                                                        fontWeight = FontWeight.ExtraBold,
+                                                        text = "Filter Short Audio Clips",
+                                                        fontSize = 15.sp,
+                                                        fontWeight = FontWeight.Bold,
                                                         color = BentoTextPrimary
                                                     )
                                                     Text(
-                                                        text = "Configure scan options, folders & short audio filter before scanning",
+                                                        text = "Ignore audio files shorter than the selected duration",
                                                         fontSize = 12.sp,
                                                         color = BentoTextSecondary
                                                     )
                                                 }
                                             }
-
-                                            // 1. Full-Device Scan Toggle
-                                            Surface(
-                                                modifier = Modifier.fillMaxWidth(),
-                                                shape = RoundedCornerShape(14.dp),
-                                                color = BentoCardPurple,
-                                                border = BorderStroke(
-                                                    1.dp,
-                                                    if (localFullScan) BentoPrimary.copy(alpha = 0.55f) else BentoCardBorder.copy(alpha = 0.45f)
-                                                )
-                                            ) {
-                                                Row(
-                                                    modifier = Modifier
-                                                        .fillMaxWidth()
-                                                        .padding(horizontal = 14.dp, vertical = 12.dp),
-                                                    horizontalArrangement = Arrangement.SpaceBetween,
-                                                    verticalAlignment = Alignment.CenterVertically
-                                                ) {
-                                                    Row(
-                                                        modifier = Modifier.weight(1f),
-                                                        verticalAlignment = Alignment.CenterVertically,
-                                                        horizontalArrangement = Arrangement.spacedBy(12.dp)
-                                                    ) {
-                                                        Box(
-                                                            modifier = Modifier
-                                                                .size(36.dp)
-                                                                .clip(RoundedCornerShape(10.dp))
-                                                                .background(BentoPrimary.copy(alpha = 0.15f)),
-                                                            contentAlignment = Alignment.Center
-                                                        ) {
-                                                            Icon(
-                                                                imageVector = Icons.Default.Devices,
-                                                                contentDescription = null,
-                                                                tint = BentoPrimary,
-                                                                modifier = Modifier.size(20.dp)
-                                                            )
-                                                        }
-                                                        Column {
-                                                            Text(
-                                                                text = "Full-Device Scan",
-                                                                fontSize = 14.5.sp,
-                                                                fontWeight = FontWeight.Bold,
-                                                                color = BentoTextPrimary
-                                                            )
-                                                            Text(
-                                                                text = if (localFullScan) {
-                                                                    "Search the entire device file system for audio tracks"
-                                                                } else {
-                                                                    "Restricted strictly to configured music directories"
-                                                                },
-                                                                fontSize = 11.5.sp,
-                                                                color = BentoTextSecondary
-                                                            )
-                                                        }
-                                                    }
-
-                                                    Switch(
-                                                        checked = localFullScan,
-                                                        onCheckedChange = { isChecked ->
-                                                            if (isChecked && folders.isNotEmpty()) {
-                                                                showFullScanToggleConfirmDialog = true
-                                                            } else {
-                                                                localFullScan = isChecked
-                                                                onSetFullDeviceScan(isChecked)
-                                                            }
-                                                        },
-                                                        colors = SwitchDefaults.colors(
-                                                            checkedThumbColor = BentoOnPrimary,
-                                                            checkedTrackColor = BentoPrimary,
-                                                            uncheckedThumbColor = BentoTextSecondary,
-                                                            uncheckedTrackColor = BentoCardDarkPurple
-                                                        )
-                                                    )
-                                                }
-                                            }
-
-                                            // 2. Filter Short Audio Clips (Identical to Settings UI: Presets + 0..180s Slider)
-                                            Surface(
-                                                modifier = Modifier.fillMaxWidth(),
-                                                shape = RoundedCornerShape(14.dp),
-                                                color = BentoCardPurple,
-                                                border = BorderStroke(1.dp, BentoCardBorder.copy(alpha = 0.45f))
-                                            ) {
-                                                Column(
-                                                    modifier = Modifier
-                                                        .fillMaxWidth()
-                                                        .padding(14.dp),
-                                                    verticalArrangement = Arrangement.spacedBy(10.dp)
-                                                ) {
-                                                    Row(
-                                                        modifier = Modifier.fillMaxWidth(),
-                                                        horizontalArrangement = Arrangement.SpaceBetween,
-                                                        verticalAlignment = Alignment.CenterVertically
-                                                    ) {
-                                                        Row(
-                                                            verticalAlignment = Alignment.CenterVertically,
-                                                            horizontalArrangement = Arrangement.spacedBy(12.dp),
-                                                            modifier = Modifier.weight(1f)
-                                                        ) {
-                                                            Box(
-                                                                modifier = Modifier
-                                                                    .size(36.dp)
-                                                                    .clip(RoundedCornerShape(10.dp))
-                                                                    .background(BentoPrimary.copy(alpha = 0.15f)),
-                                                                contentAlignment = Alignment.Center
-                                                            ) {
-                                                                Icon(
-                                                                    imageVector = Icons.Default.FilterList,
-                                                                    contentDescription = null,
-                                                                    tint = BentoPrimary,
-                                                                    modifier = Modifier.size(20.dp)
-                                                                )
-                                                            }
-                                                            Column {
-                                                                Text(
-                                                                    text = "Filter Short Audio Clips",
-                                                                    fontSize = 14.5.sp,
-                                                                    fontWeight = FontWeight.Bold,
-                                                                    color = BentoTextPrimary
-                                                                )
-                                                                Text(
-                                                                    text = "Ignore audio files shorter than the selected duration during library scan",
-                                                                    fontSize = 11.5.sp,
-                                                                    color = BentoTextSecondary
-                                                                )
-                                                            }
-                                                        }
-
-                                                        Box(
-                                                            modifier = Modifier
-                                                                .clip(RoundedCornerShape(8.dp))
-                                                                .background(if (displayDuration > 0) BentoPrimary.copy(alpha = 0.2f) else BentoCardDarkPurple)
-                                                                .padding(horizontal = 8.dp, vertical = 4.dp)
-                                                        ) {
-                                                            Text(
-                                                                text = when {
-                                                                    displayDuration == 0 -> "All Files"
-                                                                    displayDuration < 60 -> "< ${displayDuration}s"
-                                                                    displayDuration % 60 == 0 -> "< ${displayDuration / 60}m"
-                                                                    else -> "< ${displayDuration / 60}m ${displayDuration % 60}s"
-                                                                },
-                                                                fontSize = 12.sp,
-                                                                fontWeight = FontWeight.Bold,
-                                                                color = if (displayDuration > 0) BentoPrimary else BentoTextSecondary
-                                                            )
-                                                        }
-                                                    }
-
-                                                    // Quick Preset Chips (0s, 15s, 30s, 45s, 1m, 2m)
-                                                    LazyRow(
-                                                        horizontalArrangement = Arrangement.spacedBy(8.dp),
-                                                        modifier = Modifier.fillMaxWidth()
-                                                    ) {
-                                                        items(durationPresets, key = { it.first }) { (sec, label) ->
-                                                            val isSelected = displayDuration == sec
-                                                            Surface(
-                                                                shape = RoundedCornerShape(12.dp),
-                                                                color = if (isSelected) BentoPrimary else BentoCardDarkPurple,
-                                                                border = BorderStroke(1.dp, if (isSelected) BentoPrimary else BentoBorder.copy(alpha = 0.5f)),
-                                                                modifier = Modifier.clickable {
-                                                                    HapticUtils.performClickHaptic(context)
-                                                                    isDraggingSlider = false
-                                                                    currentSliderValue = sec.toFloat()
-                                                                    onSetIgnoreAudioDuration(sec)
-                                                                }
-                                                            ) {
-                                                                Text(
-                                                                    text = label,
-                                                                    fontSize = 12.sp,
-                                                                    fontWeight = if (isSelected) FontWeight.Bold else FontWeight.Medium,
-                                                                    color = if (isSelected) BentoOnPrimary else BentoTextSecondary,
-                                                                    modifier = Modifier.padding(horizontal = 14.dp, vertical = 8.dp)
-                                                                )
-                                                            }
-                                                        }
-                                                    }
-
-                                                    // Continuous Smooth Slider (0s .. 180s) matching Settings
-                                                    Slider(
-                                                        value = currentSliderValue,
-                                                        onValueChange = { newVal ->
-                                                            isDraggingSlider = true
-                                                            currentSliderValue = newVal
-                                                        },
-                                                        onValueChangeFinished = {
-                                                            isDraggingSlider = false
-                                                            val finalSec = currentSliderValue.roundToInt().coerceIn(0, 180)
-                                                            onSetIgnoreAudioDuration(finalSec)
-                                                        },
-                                                        valueRange = 0f..180f,
-                                                        colors = SliderDefaults.colors(
-                                                            thumbColor = BentoPrimary,
-                                                            activeTrackColor = BentoPrimary,
-                                                            inactiveTrackColor = BentoCardBorder
-                                                        ),
-                                                        modifier = Modifier.fillMaxWidth()
-                                                    )
-                                                }
-                                            }
-
-                                            // 3. Custom Music Directories (Uses System File Manager via OpenDocumentTree, identical to Settings UI)
-                                            Surface(
-                                                modifier = Modifier.fillMaxWidth(),
-                                                shape = RoundedCornerShape(14.dp),
-                                                color = BentoCardPurple,
-                                                border = BorderStroke(1.dp, BentoCardBorder.copy(alpha = 0.45f))
-                                            ) {
-                                                Column(
-                                                    modifier = Modifier.padding(14.dp),
-                                                    verticalArrangement = Arrangement.spacedBy(10.dp)
-                                                ) {
-                                                    Row(
-                                                        modifier = Modifier.fillMaxWidth(),
-                                                        horizontalArrangement = Arrangement.SpaceBetween,
-                                                        verticalAlignment = Alignment.CenterVertically
-                                                    ) {
-                                                        Column(modifier = Modifier.weight(1f)) {
-                                                            Text(
-                                                                text = "Custom Music Directories",
-                                                                fontSize = 14.5.sp,
-                                                                fontWeight = FontWeight.Bold,
-                                                                color = BentoTextPrimary
-                                                            )
-                                                            Text(
-                                                                text = "Select explicit directories to include (+) or exclude (⊘) using your system file manager",
-                                                                fontSize = 11.5.sp,
-                                                                color = BentoTextSecondary
-                                                            )
-                                                        }
-                                                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                                                            IconButton(
-                                                                onClick = {
-                                                                    isPickingForExclusion = false
-                                                                    try {
-                                                                        folderPickerLauncher.launch(null)
-                                                                    } catch (_: Exception) {
-                                                                        Toast.makeText(context, "Unable to open system folder picker", Toast.LENGTH_SHORT).show()
-                                                                    }
-                                                                },
-                                                                modifier = Modifier
-                                                                    .size(44.dp)
-                                                                    .clip(CircleShape)
-                                                                    .background(BentoCardDarkPurple)
-                                                            ) {
-                                                                Icon(
-                                                                    imageVector = Icons.Default.Add,
-                                                                    contentDescription = "Include Folder",
-                                                                    tint = BentoPrimary
-                                                                )
-                                                            }
-                                                            IconButton(
-                                                                onClick = {
-                                                                    isPickingForExclusion = true
-                                                                    try {
-                                                                        folderPickerLauncher.launch(null)
-                                                                    } catch (_: Exception) {
-                                                                        Toast.makeText(context, "Unable to open system folder picker", Toast.LENGTH_SHORT).show()
-                                                                    }
-                                                                },
-                                                                modifier = Modifier
-                                                                    .size(44.dp)
-                                                                    .clip(CircleShape)
-                                                                    .background(BentoCardDarkPurple)
-                                                            ) {
-                                                                Icon(
-                                                                    imageVector = Icons.Default.Block,
-                                                                    contentDescription = "Exclude Folder",
-                                                                    tint = Color(0xFFEF5350)
-                                                                )
-                                                            }
-                                                        }
-                                                    }
-
-                                                    if (folders.isNotEmpty()) {
-                                                        Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                                                            folders.forEach { folder ->
-                                                                Row(
-                                                                    modifier = Modifier
-                                                                        .fillMaxWidth()
-                                                                        .clip(RoundedCornerShape(10.dp))
-                                                                        .background(BentoCardDarkPurple.copy(alpha = 0.7f))
-                                                                        .border(BorderStroke(1.dp, BentoBorder.copy(alpha = 0.4f)), RoundedCornerShape(10.dp))
-                                                                        .padding(horizontal = 12.dp, vertical = 8.dp),
-                                                                    horizontalArrangement = Arrangement.SpaceBetween,
-                                                                    verticalAlignment = Alignment.CenterVertically
-                                                                ) {
-                                                                    Row(
-                                                                        verticalAlignment = Alignment.CenterVertically,
-                                                                        modifier = Modifier.weight(1f)
-                                                                    ) {
-                                                                        Icon(
-                                                                            imageVector = if (folder.isExcluded) Icons.Default.Block else Icons.Default.Folder,
-                                                                            contentDescription = null,
-                                                                            tint = if (folder.isExcluded) Color(0xFFEF5350) else BentoPrimary,
-                                                                            modifier = Modifier.size(18.dp)
-                                                                        )
-                                                                        Spacer(modifier = Modifier.width(10.dp))
-                                                                        Column {
-                                                                            Row(
-                                                                                verticalAlignment = Alignment.CenterVertically,
-                                                                                horizontalArrangement = Arrangement.spacedBy(6.dp)
-                                                                            ) {
-                                                                                Text(
-                                                                                    text = folder.name,
-                                                                                    fontSize = 13.sp,
-                                                                                    fontWeight = FontWeight.SemiBold,
-                                                                                    color = BentoTextPrimary
-                                                                                )
-                                                                                Surface(
-                                                                                    shape = RoundedCornerShape(4.dp),
-                                                                                    color = if (folder.isExcluded) Color(0xFFEF5350).copy(alpha = 0.2f) else BentoPrimary.copy(alpha = 0.2f)
-                                                                                ) {
-                                                                                    Text(
-                                                                                        text = if (folder.isExcluded) "EXCLUDED" else "INCLUDED",
-                                                                                        fontSize = 9.sp,
-                                                                                        fontWeight = FontWeight.Bold,
-                                                                                        color = if (folder.isExcluded) Color(0xFFEF5350) else BentoPrimary,
-                                                                                        modifier = Modifier.padding(horizontal = 5.dp, vertical = 1.dp)
-                                                                                    )
-                                                                                }
-                                                                            }
-                                                                            Text(
-                                                                                text = folder.path,
-                                                                                fontSize = 11.sp,
-                                                                                color = BentoTextSubtle,
-                                                                                maxLines = 1,
-                                                                                overflow = TextOverflow.Ellipsis
-                                                                            )
-                                                                        }
-                                                                    }
-                                                                    IconButton(
-                                                                        onClick = { onRemoveFolder(folder.path) },
-                                                                        modifier = Modifier.size(32.dp)
-                                                                    ) {
-                                                                        Icon(
-                                                                            imageVector = Icons.Default.Close,
-                                                                            contentDescription = "Remove",
-                                                                            tint = BentoTextSecondary,
-                                                                            modifier = Modifier.size(16.dp)
-                                                                        )
-                                                                    }
-                                                                }
-                                                            }
-                                                        }
-                                                    } else {
-                                                        Surface(
-                                                            shape = RoundedCornerShape(8.dp),
-                                                            color = BentoCardDarkPurple.copy(alpha = 0.5f),
-                                                            modifier = Modifier.fillMaxWidth()
-                                                        ) {
-                                                            Text(
-                                                                text = "Tap '+' to include specific folders or '⊘' to exclude folders via your device file manager.",
-                                                                fontSize = 11.sp,
-                                                                color = BentoTextSubtle,
-                                                                modifier = Modifier.padding(horizontal = 8.dp, vertical = 6.dp)
-                                                            )
-                                                        }
-                                                    }
-                                                }
-                                            }
-
-                                            HorizontalDivider(color = BentoCardBorder.copy(alpha = 0.3f), thickness = 1.dp)
-
-                                            // 4. Start Library Scan Button (Only scans when clicked!)
-                                            Button(
-                                                onClick = {
-                                                    HapticUtils.performClickHaptic(context)
-                                                    if (localFullScan && folders.isNotEmpty()) {
-                                                        showFullScanStartConfirmDialog = true
-                                                    } else {
-                                                        onStartScan(localFullScan)
-                                                    }
+                                            Text(
+                                                text = when {
+                                                    displayDuration == 0 -> "All Files"
+                                                    displayDuration < 60 -> "< ${displayDuration}s"
+                                                    displayDuration % 60 == 0 -> "< ${displayDuration / 60}m"
+                                                    else -> "< ${displayDuration / 60}m ${displayDuration % 60}s"
                                                 },
-                                                modifier = Modifier
-                                                    .fillMaxWidth()
-                                                    .heightIn(min = 50.dp)
-                                                    .testTag("onboarding_start_scan_button"),
-                                                enabled = !scanProgress.isScanning,
-                                                colors = ButtonDefaults.buttonColors(containerColor = BentoPrimary),
-                                                shape = RoundedCornerShape(14.dp)
-                                            ) {
-                                                Icon(
-                                                    imageVector = if (scanProgress.isScanning) Icons.Default.Refresh else Icons.Default.PlayArrow,
-                                                    contentDescription = null,
-                                                    modifier = Modifier.size(18.dp),
-                                                    tint = BentoOnPrimary
-                                                )
-                                                Spacer(modifier = Modifier.width(8.dp))
+                                                fontSize = 12.5.sp,
+                                                fontWeight = FontWeight.ExtraBold,
+                                                color = if (displayDuration > 0) BentoPrimary else BentoTextSecondary
+                                            )
+                                        }
+
+                                        LazyRow(
+                                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                            modifier = Modifier.fillMaxWidth()
+                                        ) {
+                                            items(durationPresets, key = { it.first }) { (sec, label) ->
+                                                val isSelected = displayDuration == sec
+                                                Surface(
+                                                    shape = CircleShape,
+                                                    color = if (isSelected) BentoPrimary else BentoTextPrimary.copy(alpha = if (isDarkTheme) 0.08f else 0.06f),
+                                                    modifier = Modifier.clickable {
+                                                        HapticUtils.performClickHaptic(context)
+                                                        isDraggingSlider = false
+                                                        currentSliderValue = sec.toFloat()
+                                                        onSetIgnoreAudioDuration(sec)
+                                                    }
+                                                ) {
+                                                    Text(
+                                                        text = label,
+                                                        fontSize = 12.sp,
+                                                        fontWeight = if (isSelected) FontWeight.Bold else FontWeight.Medium,
+                                                        color = if (isSelected) BentoOnPrimary else BentoTextSecondary,
+                                                        modifier = Modifier.padding(horizontal = 14.dp, vertical = 7.dp)
+                                                    )
+                                                }
+                                            }
+                                        }
+
+                                        Slider(
+                                            value = currentSliderValue,
+                                            onValueChange = { newVal ->
+                                                isDraggingSlider = true
+                                                currentSliderValue = newVal
+                                            },
+                                            onValueChangeFinished = {
+                                                isDraggingSlider = false
+                                                val finalSec = currentSliderValue.roundToInt().coerceIn(0, 180)
+                                                onSetIgnoreAudioDuration(finalSec)
+                                            },
+                                            valueRange = 0f..180f,
+                                            colors = SliderDefaults.colors(
+                                                thumbColor = BentoPrimary,
+                                                activeTrackColor = BentoPrimary,
+                                                inactiveTrackColor = hairlineColor
+                                            ),
+                                            modifier = Modifier.fillMaxWidth()
+                                        )
+                                    }
+
+                                    HorizontalDivider(color = hairlineColor, thickness = 0.75.dp)
+
+                                    // 3. Custom Music Directories (clean header + action icons + hairline list)
+                                    Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                                        Row(
+                                            modifier = Modifier.fillMaxWidth(),
+                                            horizontalArrangement = Arrangement.SpaceBetween,
+                                            verticalAlignment = Alignment.CenterVertically
+                                        ) {
+                                            Column(modifier = Modifier.weight(1f).padding(end = 10.dp)) {
                                                 Text(
-                                                    text = if (scanProgress.isScanning) "Scanning Audio Files..." else "Start Library Scan",
-                                                    color = BentoOnPrimary,
+                                                    text = "Custom Music Directories",
+                                                    fontSize = 15.sp,
                                                     fontWeight = FontWeight.Bold,
-                                                    fontSize = 14.sp
+                                                    color = BentoTextPrimary
+                                                )
+                                                Text(
+                                                    text = "Include (+) or exclude (⊘) folders via your file manager",
+                                                    fontSize = 12.sp,
+                                                    color = BentoTextSecondary
                                                 )
                                             }
-
-                                            // Scan Progress Display (Accurate, Genuine Counts)
-                                            if (scanProgress.isScanning) {
-                                                Column(
-                                                    modifier = Modifier.fillMaxWidth(),
-                                                    verticalArrangement = Arrangement.spacedBy(6.dp),
-                                                    horizontalAlignment = Alignment.CenterHorizontally
+                                            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                                IconButton(
+                                                    onClick = {
+                                                        isPickingForExclusion = false
+                                                        try {
+                                                            folderPickerLauncher.launch(null)
+                                                        } catch (_: Exception) {
+                                                            Toast.makeText(context, "Unable to open system folder picker", Toast.LENGTH_SHORT).show()
+                                                        }
+                                                    },
+                                                    modifier = Modifier
+                                                        .size(40.dp)
+                                                        .clip(CircleShape)
+                                                        .background(BentoPrimary.copy(alpha = 0.14f))
                                                 ) {
-                                                    LinearProgressIndicator(
+                                                    Icon(Icons.Default.Add, contentDescription = "Include Folder", tint = BentoPrimary, modifier = Modifier.size(20.dp))
+                                                }
+                                                IconButton(
+                                                    onClick = {
+                                                        isPickingForExclusion = true
+                                                        try {
+                                                            folderPickerLauncher.launch(null)
+                                                        } catch (_: Exception) {
+                                                            Toast.makeText(context, "Unable to open system folder picker", Toast.LENGTH_SHORT).show()
+                                                        }
+                                                    },
+                                                    modifier = Modifier
+                                                        .size(40.dp)
+                                                        .clip(CircleShape)
+                                                        .background(Color(0xFFEF5350).copy(alpha = 0.14f))
+                                                ) {
+                                                    Icon(Icons.Default.Block, contentDescription = "Exclude Folder", tint = Color(0xFFEF5350), modifier = Modifier.size(19.dp))
+                                                }
+                                            }
+                                        }
+
+                                        if (folders.isNotEmpty()) {
+                                            Column {
+                                                folders.forEachIndexed { fIdx, folder ->
+                                                    if (fIdx > 0) {
+                                                        HorizontalDivider(color = hairlineColor, thickness = 0.6.dp, modifier = Modifier.padding(start = 30.dp))
+                                                    }
+                                                    Row(
                                                         modifier = Modifier
                                                             .fillMaxWidth()
-                                                            .height(6.dp)
-                                                            .clip(CircleShape),
-                                                        color = BentoPrimary
-                                                    )
-                                                    Text(
-                                                        text = if (scanProgress.currentFolder.isNotBlank()) {
-                                                            "Scanning ${scanProgress.currentFolder} (${scanProgress.validTracksFound} tracks found)..."
-                                                        } else {
-                                                            "${scanProgress.validTracksFound} tracks found..."
-                                                        },
-                                                        fontSize = 12.sp,
-                                                        color = BentoTextSecondary,
-                                                        textAlign = TextAlign.Center
-                                                    )
-                                                }
-                                            } else if (scanProgress.isFinished) {
-                                                Surface(
-                                                    modifier = Modifier.fillMaxWidth(),
-                                                    shape = RoundedCornerShape(12.dp),
-                                                    color = Color(0xFF1B5E20).copy(alpha = 0.28f),
-                                                    border = BorderStroke(1.dp, Color(0xFF4CAF50).copy(alpha = 0.55f))
-                                                ) {
-                                                    Column(
-                                                        modifier = Modifier.padding(12.dp),
-                                                        horizontalAlignment = Alignment.CenterHorizontally,
-                                                        verticalArrangement = Arrangement.spacedBy(4.dp)
+                                                            .padding(vertical = 8.dp),
+                                                        horizontalArrangement = Arrangement.SpaceBetween,
+                                                        verticalAlignment = Alignment.CenterVertically
                                                     ) {
                                                         Row(
                                                             verticalAlignment = Alignment.CenterVertically,
-                                                            horizontalArrangement = Arrangement.spacedBy(6.dp)
+                                                            modifier = Modifier.weight(1f)
                                                         ) {
                                                             Icon(
-                                                                imageVector = Icons.Default.CheckCircle,
+                                                                imageVector = if (folder.isExcluded) Icons.Default.Block else Icons.Default.Folder,
                                                                 contentDescription = null,
-                                                                tint = Color(0xFF4CAF50),
-                                                                modifier = Modifier.size(20.dp)
+                                                                tint = if (folder.isExcluded) Color(0xFFEF5350) else BentoPrimary,
+                                                                modifier = Modifier.size(18.dp)
                                                             )
-                                                            Text(
-                                                                text = "${scanProgress.validTracksFound} tracks found",
-                                                                fontSize = 14.sp,
-                                                                fontWeight = FontWeight.Bold,
-                                                                color = Color(0xFF4CAF50)
-                                                            )
+                                                            Spacer(modifier = Modifier.width(12.dp))
+                                                            Column {
+                                                                Row(
+                                                                    verticalAlignment = Alignment.CenterVertically,
+                                                                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                                                ) {
+                                                                    Text(
+                                                                        text = folder.name,
+                                                                        fontSize = 13.5.sp,
+                                                                        fontWeight = FontWeight.SemiBold,
+                                                                        color = BentoTextPrimary
+                                                                    )
+                                                                    Text(
+                                                                        text = if (folder.isExcluded) "EXCLUDED" else "INCLUDED",
+                                                                        fontSize = 9.5.sp,
+                                                                        fontWeight = FontWeight.Bold,
+                                                                        letterSpacing = 0.6.sp,
+                                                                        color = if (folder.isExcluded) Color(0xFFEF5350) else BentoPrimary
+                                                                    )
+                                                                }
+                                                                Text(
+                                                                    text = folder.path,
+                                                                    fontSize = 11.sp,
+                                                                    color = BentoTextSubtle,
+                                                                    maxLines = 1,
+                                                                    overflow = TextOverflow.Ellipsis
+                                                                )
+                                                            }
                                                         }
-                                                        Text(
-                                                            text = "Matching your selected folders & duration filter",
-                                                            fontSize = 11.sp,
-                                                            color = BentoTextSecondary,
-                                                            textAlign = TextAlign.Center
-                                                        )
+                                                        IconButton(
+                                                            onClick = { onRemoveFolder(folder.path) },
+                                                            modifier = Modifier.size(32.dp)
+                                                        ) {
+                                                            Icon(Icons.Default.Close, contentDescription = "Remove", tint = BentoTextSecondary, modifier = Modifier.size(16.dp))
+                                                        }
                                                     }
                                                 }
                                             }
+                                        } else {
+                                            Text(
+                                                text = "Tap '+' to include specific folders or '⊘' to exclude folders via your device file manager.",
+                                                fontSize = 11.5.sp,
+                                                color = BentoTextSubtle,
+                                                lineHeight = 16.sp
+                                            )
+                                        }
+                                    }
+
+                                    // 4. Primary Action: Start Library Scan (Stadium Pill)
+                                    Button(
+                                        onClick = {
+                                            HapticUtils.performClickHaptic(context)
+                                            if (localFullScan && folders.isNotEmpty()) {
+                                                showFullScanStartConfirmDialog = true
+                                            } else {
+                                                onStartScan(localFullScan)
+                                            }
+                                        },
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .heightIn(min = 50.dp)
+                                            .testTag("onboarding_start_scan_button"),
+                                        enabled = !scanProgress.isScanning,
+                                        colors = ButtonDefaults.buttonColors(containerColor = BentoPrimary),
+                                        shape = CircleShape
+                                    ) {
+                                        Icon(
+                                            imageVector = if (scanProgress.isScanning) Icons.Default.Refresh else Icons.Default.PlayArrow,
+                                            contentDescription = null,
+                                            modifier = Modifier.size(18.dp),
+                                            tint = BentoOnPrimary
+                                        )
+                                        Spacer(modifier = Modifier.width(8.dp))
+                                        Text(
+                                            text = if (scanProgress.isScanning) "Scanning Audio Files..." else "Start Library Scan",
+                                            color = BentoOnPrimary,
+                                            fontWeight = FontWeight.Bold,
+                                            fontSize = 14.5.sp
+                                        )
+                                    }
+
+                                    // Scan Progress / Completed Feedback
+                                    if (scanProgress.isScanning) {
+                                        Column(
+                                            modifier = Modifier.fillMaxWidth(),
+                                            verticalArrangement = Arrangement.spacedBy(8.dp),
+                                            horizontalAlignment = Alignment.CenterHorizontally
+                                        ) {
+                                            LinearProgressIndicator(
+                                                modifier = Modifier
+                                                    .fillMaxWidth()
+                                                    .height(4.dp)
+                                                    .clip(CircleShape),
+                                                color = BentoPrimary,
+                                                trackColor = hairlineColor
+                                            )
+                                            Text(
+                                                text = if (scanProgress.currentFolder.isNotBlank()) {
+                                                    "Scanning ${scanProgress.currentFolder} (${scanProgress.validTracksFound} tracks found)..."
+                                                } else {
+                                                    "${scanProgress.validTracksFound} tracks found..."
+                                                },
+                                                fontSize = 12.sp,
+                                                color = BentoTextSecondary,
+                                                textAlign = TextAlign.Center
+                                            )
+                                        }
+                                    } else if (scanProgress.isFinished) {
+                                        Row(
+                                            modifier = Modifier
+                                                .fillMaxWidth()
+                                                .padding(vertical = 4.dp),
+                                            verticalAlignment = Alignment.CenterVertically,
+                                            horizontalArrangement = Arrangement.Center
+                                        ) {
+                                            Icon(
+                                                imageVector = Icons.Default.CheckCircle,
+                                                contentDescription = null,
+                                                tint = Color(0xFF22C55E),
+                                                modifier = Modifier.size(18.dp)
+                                            )
+                                            Spacer(modifier = Modifier.width(8.dp))
+                                            Text(
+                                                text = "${scanProgress.validTracksFound} tracks found · Matching your folders & filter",
+                                                fontSize = 12.5.sp,
+                                                fontWeight = FontWeight.SemiBold,
+                                                color = Color(0xFF22C55E)
+                                            )
                                         }
                                     }
                                 }
@@ -1493,23 +1360,21 @@ fun OnboardingScreen(
                 }
             }
 
-            // Bottom Navigation Buttons (Centered & Adaptive)
+            // Minimal Open-Canvas Bottom Navigation Controls
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .widthIn(max = cardMaxWidth)
-                    .padding(top = 10.dp, bottom = 4.dp),
+                    .widthIn(max = contentMaxWidth)
+                    .padding(top = 12.dp, bottom = 2.dp),
                 horizontalArrangement = Arrangement.SpaceBetween,
                 verticalAlignment = Alignment.CenterVertically
             ) {
                 if (currentStep > 1) {
-                    OutlinedButton(
+                    TextButton(
                         onClick = {
                             HapticUtils.performClickHaptic(context)
                             currentStep--
                         },
-                        shape = RoundedCornerShape(14.dp),
-                        border = BorderStroke(1.dp, BentoCardBorder.copy(alpha = 0.7f)),
                         modifier = Modifier
                             .heightIn(min = 48.dp)
                             .testTag("onboarding_back_button")
@@ -1517,11 +1382,16 @@ fun OnboardingScreen(
                         Icon(
                             imageVector = Icons.AutoMirrored.Filled.ArrowBack,
                             contentDescription = null,
-                            tint = BentoTextPrimary,
-                            modifier = Modifier.size(16.dp)
+                            tint = BentoTextSecondary,
+                            modifier = Modifier.size(17.dp)
                         )
                         Spacer(modifier = Modifier.width(6.dp))
-                        Text("Back", color = BentoTextPrimary, fontWeight = FontWeight.SemiBold)
+                        Text(
+                            "Back",
+                            color = BentoTextPrimary,
+                            fontWeight = FontWeight.SemiBold,
+                            fontSize = 14.5.sp
+                        )
                     }
                 } else {
                     Spacer(modifier = Modifier.width(1.dp))
@@ -1533,25 +1403,26 @@ fun OnboardingScreen(
                         if (currentStep < totalSteps) {
                             currentStep++
                         } else {
-                            onComplete()
+                            // Play cinematic 3.4s OffGrid Music logo & "Your Music. Your Way." launch intro
+                            showLaunchIntro = true
                         }
                     },
                     colors = ButtonDefaults.buttonColors(containerColor = BentoPrimary),
-                    shape = RoundedCornerShape(14.dp),
-                    contentPadding = PaddingValues(horizontal = 22.dp, vertical = 12.dp),
+                    shape = CircleShape,
+                    contentPadding = PaddingValues(horizontal = 26.dp, vertical = 13.dp),
                     modifier = Modifier
-                        .heightIn(min = 48.dp)
+                        .heightIn(min = 50.dp)
                         .testTag("onboarding_next_button")
                 ) {
                     Text(
-                        text = if (currentStep == totalSteps) "Get Started" else "Next",
+                        text = if (currentStep == totalSteps) "Get Started" else "Continue",
                         color = BentoOnPrimary,
                         fontWeight = FontWeight.Bold,
                         fontSize = 14.5.sp
                     )
-                    Spacer(modifier = Modifier.width(6.dp))
+                    Spacer(modifier = Modifier.width(8.dp))
                     Icon(
-                        imageVector = if (currentStep == totalSteps) Icons.Default.Check else Icons.AutoMirrored.Filled.ArrowForward,
+                        imageVector = if (currentStep == totalSteps) Icons.Default.AutoAwesome else Icons.AutoMirrored.Filled.ArrowForward,
                         contentDescription = null,
                         tint = BentoOnPrimary,
                         modifier = Modifier.size(17.dp)
@@ -1599,7 +1470,7 @@ fun OnboardingScreen(
                     }
                 },
                 containerColor = BentoCardSurface,
-                shape = RoundedCornerShape(20.dp)
+                shape = RoundedCornerShape(24.dp)
             )
         }
 
@@ -1648,7 +1519,7 @@ fun OnboardingScreen(
                     }
                 },
                 containerColor = BentoCardSurface,
-                shape = RoundedCornerShape(20.dp)
+                shape = RoundedCornerShape(24.dp)
             )
         }
     }

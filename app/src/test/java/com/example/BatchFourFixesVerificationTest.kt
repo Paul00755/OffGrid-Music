@@ -17,7 +17,10 @@ import androidx.compose.ui.unit.dp
 import androidx.test.core.app.ApplicationProvider
 import com.example.data.model.Lyrics
 import com.example.data.model.Song
+import com.example.scanner.ScanProgress
 import com.example.service.PlaybackState
+import com.example.ui.components.OnboardingLaunchIntro
+import com.example.ui.screens.OnboardingScreen
 import com.example.ui.components.resolveNowPlayingSpaceBudget
 import com.example.ui.screens.NowPlayingScreen
 import com.example.ui.screens.layouts.NowPlayingMinimalGlass
@@ -533,5 +536,37 @@ class BatchFourFixesVerificationTest {
             bottomInsetDp = 340.dp
         )
         assertEquals(511.dp, nestedHeight)
+    }
+
+    @Test
+    fun onboardingFinishesIntoLaunchIntroAndAllowsTapToEnterHome() {
+        var completedCount = 0
+        composeTestRule.setContent {
+            MyApplicationTheme(themeMode = "DARK") {
+                ProvideAdaptiveLayoutMetrics {
+                    OnboardingScreen(
+                        scanProgress = ScanProgress(),
+                        onComplete = { completedCount++ }
+                    )
+                }
+            }
+        }
+        composeTestRule.waitForIdle()
+        // Step 1 -> Step 2 -> Step 3 -> Step 4
+        repeat(3) {
+            composeTestRule.onNodeWithTag("onboarding_next_button").performClick()
+            composeTestRule.waitForIdle()
+        }
+        composeTestRule.onNodeWithText("Library Setup").assertIsDisplayed()
+        composeTestRule.onNodeWithTag("onboarding_next_button").performClick()
+        composeTestRule.waitForIdle()
+
+        // Launch intro displays immediately after tapping Get Started (and finishes on tap-to-skip)
+        composeTestRule.onNodeWithTag("onboarding_launch_intro").assertIsDisplayed()
+        composeTestRule.onNodeWithTag("onboarding_launch_intro_quote", useUnmergedTree = true).assertIsDisplayed()
+        assertEquals(0, completedCount)
+        composeTestRule.onNodeWithTag("onboarding_launch_intro").performClick()
+        composeTestRule.waitForIdle()
+        assertEquals(1, completedCount)
     }
 }
